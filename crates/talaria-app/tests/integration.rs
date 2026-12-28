@@ -159,6 +159,9 @@ mod context_replay;
 #[path = "integration/context_wiring.rs"]
 mod context_wiring;
 
+#[path = "integration/cron_inbox_service.rs"]
+mod cron_inbox_service;
+
 #[path = "integration/cron_service.rs"]
 mod cron_service;
 
@@ -323,6 +326,9 @@ mod profiles_service;
 #[path = "integration/prompt_history.rs"]
 mod prompt_history;
 
+#[path = "integration/prompt_skills.rs"]
+mod prompt_skills;
+
 #[path = "integration/prompts_props.rs"]
 mod prompts_props;
 
@@ -354,6 +360,9 @@ mod queue_service;
 
 #[path = "integration/queue_waiting_age.rs"]
 mod queue_waiting_age;
+
+#[path = "integration/remote_sign_out.rs"]
+mod remote_sign_out;
 
 #[path = "integration/review_draft.rs"]
 mod review_draft;

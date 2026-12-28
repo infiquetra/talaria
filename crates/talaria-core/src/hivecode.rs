@@ -149,8 +149,8 @@ fn split_session_model(text: &str) -> (&str, Option<&str>) {
 pub fn loads_skill(text: &str) -> bool {
     !text.starts_with(FOLLOW_UP_REMINDER) && typed_text(text).is_some()
 }
-/// What the screen shows for text a prompt sent: what the person typed for a routed prompt,
-/// the text itself otherwise.
+/// What the screen shows for text a prompt sent: what the person typed for a routed prompt and
+/// for one that loads a skill it names after the first word, the text itself otherwise.
 pub fn shown_text(text: &str) -> &str {
     display_request(text).unwrap_or(text)
 }
@@ -175,7 +175,7 @@ pub(crate) fn display_request(text: &str) -> Option<&str> {
     }) {
         return Some(PLAN_STARTED);
     }
-    typed_text(text)
+    typed_text(text).or_else(|| crate::commands::skill_message::typed(text))
 }
 /// The request of a replayed `/talaria-workflows <request>` row. Hermes writes a routed
 /// prompt that way when it replays a session.

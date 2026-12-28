@@ -618,6 +618,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("cron_reload", &["ctrl+r"][..]),
         ("cron_save", &["ctrl+s"][..]),
         ("cron_open_run", &["o"][..]),
+        ("cron_mark_unread", &["ctrl+u"][..]),
         ("connectors_next_tab", &["tab"][..]),
         ("connectors_prev_tab", &["shift+tab"][..]),
         ("connectors_up", &["up", "k"][..]),

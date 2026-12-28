@@ -97,7 +97,7 @@ use talaria_tui::markdown::MarkdownOptions;
 use talaria_tui::markdown::cells::MarkdownCellLines;
 use talaria_tui::markdown::section::MarkdownTailSection;
 use talaria_tui::mention::MentionSection;
-use talaria_tui::model_picker::ModelConfirmSection;
+use talaria_tui::model_picker::{ModelConfirmSection, Readiness};
 use talaria_tui::pager::{
     ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerOutcome,
     SearchIndex, SearchInput,
@@ -130,9 +130,8 @@ use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
 };
 use talaria_tui::terminal::{
-    InlineTerminal, InputThread, ScrollbackZone, TerminalError, TerminalFeatures, TerminalGuard,
-    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup_full, spawn_input,
-    terminal_size,
+    InlineTerminal, InputThread, ScreenCast, ScrollbackZone, TerminalError, TerminalFeatures,
+    TerminalGuard, ZonedLines, probe_startup_full, spawn_input, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -283,7 +282,11 @@ struct ScreenFlight {
     drawn_overlay: &'static str,
     input_seq: Option<u64>,
     frame_revision: u64,
-    last_cast: Option<String>,
+    /// What the recording shows now.
+    shown: ScreenCast,
+    /// The frame on the terminal holds a draft or a private view. It stays there until the
+    /// next one is drawn, also when the draft is gone.
+    withheld_frame: bool,
     milestones: Vec<&'static str>,
 }
 
@@ -301,7 +304,8 @@ impl ScreenFlight {
             drawn_overlay: "composer",
             input_seq: None,
             frame_revision: 0,
-            last_cast: None,
+            shown: ScreenCast::default(),
+            withheld_frame: false,
             milestones: vec!["startup"],
         }
     }
@@ -320,6 +324,23 @@ impl ScreenFlight {
             event = event.with_cast(cast);
         }
         self.writer.enqueue(event)
+    }
+
+    /// Whether the frame on the terminal must not be recorded: it holds something private, or
+    /// it was drawn since the last look at what it holds.
+    fn withholds<W: io::Write>(&self, terminal: &InlineTerminal<W>) -> bool {
+        self.withheld_frame || terminal.frame_revision() != self.frame_revision
+    }
+
+    /// Record what the screen shows now. The next record is a whole screen when this one is
+    /// lost.
+    fn record_screen(&mut self, cast: CastEvent) {
+        if self
+            .record(FlightEvent::new("screen.output"), Some(cast))
+            .is_none()
+        {
+            self.shown.lost();
+        }
     }
 
     fn keyframe<W: io::Write>(
@@ -647,6 +668,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     launch_seen: u64,
     confirmation: Option<Confirmation>,
     confirmation_focused: Option<Instant>,
+    /// The same for the question before the first message into a scheduled run.
+    first_reply_focused: Option<Instant>,
     confirmation_wake: Option<Instant>,
     /// The rewind overlay holds the alternate screen. Issue #233.
     rewind_open: bool,
@@ -792,6 +815,7 @@ fn cron_hints(keymap: &KeyMap, hints: &str) -> String {
                 "Ctrl+D" => CronAction::Remove,
                 "Ctrl+R" => CronAction::Reload,
                 "Ctrl+S" => CronAction::Save,
+                "Ctrl+U" => CronAction::MarkUnread,
                 "o" => CronAction::OpenRun,
                 _ => return hint.to_owned(),
             };
@@ -954,8 +978,9 @@ fn attachment_key(
         (Action::DeleteForward, AttachmentAction::DeleteForward),
     ] {
         if bound(key_action)
-            && view.highlights.iter().any(|(range, _)| {
-                draft.get(range.clone()).is_some()
+            && view.highlights.iter().any(|(range, style)| {
+                *style != LabelStyle::Name
+                    && draft.get(range.clone()).is_some()
                     && if key_action == Action::DeleteBackward {
                         range.end == caret
                     } else {
@@ -2541,22 +2566,44 @@ impl<W: io::Write> TuiScreen<W> {
         if chunks.is_empty() {
             return;
         }
-        let cast = self.flight.as_ref().and_then(|flight| {
-            let flat: Vec<Line<'static>> = chunks
+        let withheld = self.flight.as_ref().is_some_and(|flight| {
+            flight.private_submission || hermes_client::record::flight_content_hidden()
+        });
+        if withheld {
+            let _ = self.terminal.commit_withheld(chunks);
+            self.record_shown_screen();
+            return;
+        }
+        let rows: Vec<Line<'static>> = if self.flight.as_ref().is_some_and(|flight| flight.cast) {
+            chunks
                 .iter()
                 .flat_map(|chunk| chunk.lines.iter().cloned())
-                .collect();
-            (flight.cast
-                && !flat.is_empty()
-                && !flight.private_submission
-                && !hermes_client::record::flight_content_hidden())
-            .then(|| flight_cast_scrollback(&flat, self.rows))
-        });
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.terminal.commit_zoned(chunks).is_ok()
-            && let (Some(flight), Some(cast)) = (&mut self.flight, cast)
+            && !rows.is_empty()
+            && let Some(flight) = &mut self.flight
         {
-            flight.record(FlightEvent::new("screen.output"), Some(cast));
-            flight.last_cast = None;
+            // The rows and the screen that follows them are one record: a player shows no
+            // screen in between that nobody saw.
+            let withhold = flight.withholds(&self.terminal);
+            let cast = flight
+                .shown
+                .commit(&rows, self.terminal.cast_screen(withhold));
+            flight.record_screen(cast);
+        }
+    }
+
+    /// Record the screen as it is now, unless the recording shows it already.
+    fn record_shown_screen(&mut self) {
+        let Some(flight) = self.flight.as_mut().filter(|flight| flight.cast) else {
+            return;
+        };
+        let withhold = flight.withholds(&self.terminal);
+        if let Some(cast) = flight.shown.frame(self.terminal.cast_screen(withhold)) {
+            flight.record_screen(cast);
         }
     }
 
@@ -2639,7 +2686,7 @@ impl<W: io::Write> TuiScreen<W> {
     }
     fn confirmation_takes_keys(&self, view: &View<'_>) -> bool {
         self.overlay == Overlay::Live
-            && self.confirmation.is_some()
+            && (self.confirmation.is_some() || view.first_reply)
             && !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !view.pager_open
@@ -2774,6 +2821,7 @@ impl<W: io::Write> TuiScreen<W> {
                 && (view.palette.open
                     || self.mention_list_open()
                     || self.confirmation.is_some()
+                    || view.first_reply
                     || view.choice.is_some()
                     || view.effort_scale.is_some()
                     || view.hivecode_plan.is_some()
@@ -2912,6 +2960,9 @@ impl<W: io::Write> TuiScreen<W> {
         {
             lines.extend(help.lines().map(str::to_owned));
             ("Prompt card", KeyContext::Composer)
+        } else if self.confirmation_takes_keys(view) && self.confirmation.is_none() {
+            lines.push("Esc returns to the question. When its keys appear, y sends the message and Esc or n puts it back into the composer.".to_owned());
+            ("First message to a scheduled run", KeyContext::Composer)
         } else if self.confirmation_takes_keys(view) {
             lines.push("Esc returns to the confirmation card. When its keys appear, Enter or y switches models and Esc or n keeps the current model.".to_owned());
             ("Model confirmation", KeyContext::Composer)
@@ -3031,10 +3082,17 @@ impl<W: io::Write> TuiScreen<W> {
     }
 
     fn sync_confirmation_focus(&mut self, view: &View<'_>, now: Instant) {
-        if self.confirmation_takes_keys(view) {
-            self.confirmation_focused.get_or_insert(now);
-        } else {
-            self.confirmation_focused = None;
+        let takes_keys = self.confirmation_takes_keys(view);
+        let model = takes_keys && self.confirmation.is_some();
+        for (takes_keys, focused) in [
+            (model, &mut self.confirmation_focused),
+            (takes_keys && !model, &mut self.first_reply_focused),
+        ] {
+            if takes_keys {
+                focused.get_or_insert(now);
+            } else {
+                *focused = None;
+            }
         }
     }
 
@@ -3923,6 +3981,10 @@ impl<W: io::Write> TuiScreen<W> {
                 actions.push(UserAction::Queue(QueueIntent::SaveEdit(text)));
                 return Some(actions);
             }
+            // An open list of skills takes its keys first, so Esc closes it and not the edit.
+            if view.palette.in_prompt() && self.keymap.completion(&key).is_some() {
+                return None;
+            }
             if let Some(intent) = handle_selection_key(raw, &queue, &self.keymap) {
                 self.edit_closing = true;
                 return Some(vec![UserAction::Queue(intent)]);
@@ -3973,7 +4035,8 @@ impl<W: io::Write> TuiScreen<W> {
         let produced = composer_key_actions(&mut self.composer, key, ctx, now);
         for action in interrupt_key_actions(&self.keymap, &key, produced) {
             match action {
-                UserAction::Submit(text) if view.palette.open => {
+                // The list inside a prompt leaves Enter to the prompt.
+                UserAction::Submit(text) if view.palette.open && !view.palette.in_prompt() => {
                     actions.push(palette_submit(&mut self.composer, text));
                 }
                 UserAction::Submit(text) => actions.extend(
@@ -4432,6 +4495,12 @@ impl<W: io::Write> TuiScreen<W> {
                     actions.push(UserAction::Interrupt);
                 } else if !view.turn_running() && view.configure.is_some() {
                     actions.push(UserAction::Configure(Box::new(ConfigureInput::Interrupt)));
+                } else if view.first_reply
+                    && self.confirmation.is_none()
+                    && self.confirmation_takes_keys(view)
+                {
+                    // A second Ctrl+C may leave, so the message goes back into the composer first.
+                    actions.push(UserAction::FirstReply(ConfirmKey::Decline));
                 } else {
                     actions.push(UserAction::Interrupt);
                 }
@@ -5425,6 +5494,14 @@ impl<W: io::Write> TuiScreen<W> {
                     && !key.mods.alt
                     && !key.mods.super_key
                     && matches!(key.code, KeyCode::Char('c' | 'C'));
+                if self.first_reply_focused.is_some() && !control_c {
+                    // Enter sent the message, so a second Enter is no answer.
+                    return confirmation_key(key, self.first_reply_focused, now)
+                        .filter(|_| key.code != KeyCode::Enter)
+                        .map(UserAction::FirstReply)
+                        .into_iter()
+                        .collect();
+                }
                 if self.confirmation_takes_keys(view) && !control_c {
                     return confirmation_key(key, self.confirmation_focused, now)
                         .map(UserAction::ModelConfirm)
@@ -6475,19 +6552,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             flight.frame_revision = revision;
             // Successive unfinished drafts expose text before there is a complete field to
             // redact. Cast playback keeps their timing without storing incremental text.
-            let screen = self
-                .terminal
-                .flight_snapshot("frame", flight.private_frame || !self.composer.is_empty());
-            let CastEvent::Output(output) = flight_cast_output(&screen) else {
-                return;
-            };
-            if flight.last_cast.as_ref() != Some(&output) {
-                flight.last_cast = Some(output.clone());
-                flight.record(
-                    FlightEvent::new("screen.output"),
-                    Some(CastEvent::Output(output)),
-                );
-            }
+            flight.withheld_frame = flight.private_frame || !self.composer.is_empty();
+            self.record_shown_screen();
         }
     }
 
@@ -7926,8 +7992,21 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         });
         self.confirmation_wake = self
             .confirmation_focused
+            .or(self.first_reply_focused)
             .map(|focused| focused + CONFIRMATION_GUARD)
             .filter(|deadline| now < *deadline);
+        let first_reply = (view.first_reply && prompts.is_none() && self.confirmation.is_none())
+            .then(|| talaria_tui::cron::FirstReplySection {
+                readiness: if !self.composer.is_empty() {
+                    Readiness::Draft
+                } else if self.first_reply_focused.is_none() {
+                    Readiness::Unfocused
+                } else if self.confirmation_wake.is_some() {
+                    Readiness::Guarded
+                } else {
+                    Readiness::Ready
+                },
+            });
         let confirmation = if prompts.is_none() {
             self.confirmation.as_ref().map(|card| {
                 let section =
@@ -8235,6 +8314,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || mention.is_some()
             || prompts.is_some()
             || confirmation.is_some()
+            || first_reply.is_some()
             || choice.is_some()
             || effort_scale.is_some()
             || self.search.is_some();
@@ -8289,6 +8369,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         if let Some(confirmation) = &confirmation {
             sections.push(confirmation);
+        }
+        if let Some(first_reply) = &first_reply {
+            sections.push(first_reply);
         }
         if show_connecting_footer(self.connecting, start.is_some(), workspace_cockpit_visible) {
             sections.push(&connecting);
@@ -8693,8 +8776,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ));
         let width = self.terminal.viewport().width;
         let rows = talaria_tui::history::committed_text_rows(lines, width);
-        // Write directly to the terminal without emitting flight cast scrollback frames.
-        let _ = self.terminal.commit_lines(rows);
+        // A recording shows only that rows were withheld here.
+        let _ = self.terminal.commit_withheld(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines: rows,
+        }]);
+        self.record_shown_screen();
     }
 
     fn commit_context(&mut self, block: &ContextBlock) {
@@ -8874,7 +8961,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     (
                         range.clone(),
                         match style {
-                            LabelStyle::Accent => self.theme.views.attachment_accent(),
+                            LabelStyle::Accent | LabelStyle::Name => {
+                                self.theme.views.attachment_accent()
+                            }
                             LabelStyle::Dimmed => Style::default().add_modifier(Modifier::DIM),
                         },
                     )
@@ -9781,6 +9870,13 @@ fn session(
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
     terminal.set_inline_theme(inline_canvas, false);
+    if config.flight.cast
+        && writer
+            .as_ref()
+            .is_some_and(|writer| writer.mode() == FlightMode::Full)
+    {
+        terminal.remember_history();
+    }
     let (sender, receiver) = mpsc::unbounded_channel();
     let color = theme.color;
     let checklist_style = checklist_style(&theme);
@@ -9935,6 +10031,7 @@ fn session(
         launch_seen: 0,
         confirmation: None,
         confirmation_focused: None,
+        first_reply_focused: None,
         confirmation_wake: None,
         rewind_open: false,
         rewind_rows: 0,
@@ -10973,23 +11070,24 @@ mod tests {
     #[test]
     fn cron_footer_shows_the_bound_keys() {
         use talaria_core::cron::{CronAction, CronKey};
-        let hints =
-            "Enter details · Ctrl+N new · Ctrl+G edit · Ctrl+X stop run · Ctrl+S save · Esc close";
+        let hints = "Enter details · Ctrl+N new · Ctrl+G edit · Ctrl+X stop run · Ctrl+S save · Ctrl+U mark unread · Esc close";
         assert_eq!(super::cron_hints(&KeyMap::defaults(), hints), hints);
         let entries = BTreeMap::from([
             ("cron_edit".into(), vec!["f6".into()]),
             ("cron_stop_run".into(), vec!["f7".into()]),
+            ("cron_mark_unread".into(), vec!["f8".into()]),
             ("cron_new".into(), vec![]),
         ]);
         let (map, notices) = KeyMap::from_entries(&entries);
         assert!(notices.is_empty(), "{notices:?}");
         assert_eq!(
             super::cron_hints(&map, hints),
-            "Enter details · unbound new · F6 edit · F7 stop run · Ctrl+S save · Esc close"
+            "Enter details · unbound new · F6 edit · F7 stop run · Ctrl+S save · F8 mark unread · Esc close"
         );
         for (code, action) in [
             (KeyCode::F(6), CronAction::Edit),
             (KeyCode::F(7), CronAction::StopRun),
+            (KeyCode::F(8), CronAction::MarkUnread),
         ] {
             let key = Key::from(KeyEvent::new(code, KeyModifiers::NONE));
             assert_eq!(
@@ -11622,6 +11720,14 @@ mod tests {
             attachment_key(&map, &plain(KeyCode::Delete), &view, "[Image #1]", 0),
             Some(AttachmentAction::DeleteForward)
         );
+        view.highlights = vec![(8..16, LabelStyle::Name)];
+        for (code, caret) in [(KeyCode::Backspace, 16), (KeyCode::Delete, 8)] {
+            assert_eq!(
+                attachment_key(&map, &plain(code), &view, "look at /review-", caret),
+                None,
+                "the name of a skill is edited letter by letter"
+            );
+        }
     }
 
     #[test]
@@ -12986,6 +13092,90 @@ mod tests {
     }
 
     #[test]
+    fn a_scheduled_run_asks_before_its_first_message() {
+        use talaria_app::app::AppEffect;
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = opened_fixture(|snapshot| {
+            snapshot["running"] = json!(false);
+            snapshot["info"]["source"] = json!("cron");
+        });
+        state.attached_to_remote_gateway();
+        let start = Instant::now();
+        let press = |screen: &mut TuiScreen<Vec<u8>>, state: &mut AppState, code, ms| {
+            let event = crossterm::event::Event::Key(KeyEvent::from(code));
+            let actions = screen.terminal_input(
+                event,
+                &state.view(),
+                start + std::time::Duration::from_millis(ms),
+            );
+            let mut effects = Vec::new();
+            for action in actions {
+                effects.extend(update(state, AppMessage::ForegroundKey(action)));
+            }
+            effects
+        };
+        let sends = |effects: &[AppEffect]| {
+            effects.iter().any(|effect| {
+                matches!(effect, AppEffect::Send(talaria_core::session::Effect::SendPrompt { text, .. }) if text == "hello")
+            })
+        };
+        screen.composer.load("hello".into());
+        assert!(!sends(&press(&mut screen, &mut state, KeyCode::Enter, 0)));
+        assert!(state.view().first_reply);
+        assert!(screen.composer.is_empty());
+
+        // Neither a key that was on its way nor a second Enter answers.
+        press(&mut screen, &mut state, KeyCode::Char('y'), 100);
+        press(&mut screen, &mut state, KeyCode::Enter, 1_000);
+        assert!(state.view().first_reply);
+        let rows = draw_rows(&mut screen, &state).join("\n");
+        assert!(
+            rows.contains("This turns the scheduled run into a chat. Send?"),
+            "{rows}"
+        );
+
+        let effects = press(&mut screen, &mut state, KeyCode::Char('n'), 1_100);
+        assert!(!sends(&effects) && !state.view().first_reply);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::LoadDraft(text) if text == "hello"))
+        );
+
+        // Ctrl+C takes the message back too, and does not leave with it.
+        screen.composer.load("hello".into());
+        press(&mut screen, &mut state, KeyCode::Enter, 1_500);
+        let event = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let actions = screen.terminal_input(
+            crossterm::event::Event::Key(event),
+            &state.view(),
+            start + std::time::Duration::from_millis(1_550),
+        );
+        assert!(
+            matches!(
+                actions[..],
+                [UserAction::FirstReply(
+                    talaria_core::models::ConfirmKey::Decline
+                )]
+            ),
+            "Ctrl+C is a no"
+        );
+        for action in actions {
+            update(&mut state, AppMessage::ForegroundKey(action));
+        }
+        assert!(!state.view().first_reply);
+
+        screen.composer.load("hello".into());
+        press(&mut screen, &mut state, KeyCode::Enter, 2_000);
+        press(&mut screen, &mut state, KeyCode::Down, 2_100);
+        let effects = press(&mut screen, &mut state, KeyCode::Char('y'), 3_000);
+        assert!(sends(&effects), "{effects:?}");
+        let rows = draw_rows(&mut screen, &state).join("\n");
+        assert!(!rows.contains("into a chat"), "{rows}");
+    }
+
+    #[test]
     fn up_arrow_recalls_history_with_a_queued_prompt_then_alt_up_selects() {
         let home = tempfile::tempdir().unwrap();
         let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
@@ -13048,6 +13238,62 @@ mod tests {
                 .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Prev)))
         );
         assert_eq!(screen.composer.text(), "/");
+    }
+
+    /// The composer and the list of skills for the last word of the draft.
+    fn skill_list_open(screen: &mut TuiScreen<Vec<u8>>, state: &mut AppState, draft: &str) {
+        screen.composer.load(draft.into());
+        state.palette.open = true;
+        state.palette.draft = draft.into();
+        state.palette.stage = talaria_core::commands::PaletteStage::Skill {
+            word: draft.len() - 4..draft.len(),
+        };
+        assert!(state.palette.in_prompt());
+    }
+
+    #[test]
+    fn enter_with_the_list_inside_a_prompt_sends_the_prompt_and_keeps_it_in_history() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = running_with_queue();
+        skill_list_open(&mut screen, &mut state, "look with /rev");
+        let enter = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Enter));
+        let actions = screen.terminal_input(enter, &state.view(), Instant::now());
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::Submit(text) if text == "look with /rev")
+            )
+        );
+        assert_eq!(screen.composer.history(), ["look with /rev".to_string()]);
+    }
+
+    #[test]
+    fn escape_closes_the_list_of_skills_before_it_leaves_a_queued_edit() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = running_with_queue();
+        let queue = &mut state.opened.as_mut().unwrap().state.queue;
+        queue.selection = Some(queue.rows[0].admission_id.clone());
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Queue(super::QueueIntent::BeginEdit)),
+        );
+        let _ = draw_rows(&mut screen, &state);
+        skill_list_open(&mut screen, &mut state, "a queued /rev");
+        let escape = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Esc));
+        let actions = screen.terminal_input(escape.clone(), &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Escape)))
+        );
+        state.palette.open = false;
+        let actions = screen.terminal_input(escape, &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Queue(super::QueueIntent::CancelEdit)))
+        );
     }
 
     #[test]
@@ -15649,6 +15895,7 @@ mod tests {
             launch_seen: 0,
             confirmation: None,
             confirmation_focused: None,
+            first_reply_focused: None,
             confirmation_wake: None,
             rewind_open: false,
             rewind_rows: 0,
@@ -16922,6 +17169,7 @@ mod tests {
             launch_seen: 0,
             confirmation: None,
             confirmation_focused: None,
+            first_reply_focused: None,
             confirmation_wake: None,
             rewind_open: false,
             rewind_rows: 0,

@@ -1,6 +1,7 @@
 //! Native sign-in and serialized, persisted token refresh.
 use super::{
-    RefreshError, RemoteConfig, RemoteError, SignInError, SignInOptions, TokenSet, TokenStore,
+    RefreshError, RemoteConfig, RemoteError, Secret, SignInError, SignInOptions, TokenSet,
+    TokenStore,
 };
 use super::{http, loopback, pkce, token_store};
 use serde_json::json;
@@ -19,27 +20,131 @@ pub async fn exchange(
     code: &str,
     verifier: &str,
 ) -> Result<TokenSet, SignInError> {
-    let result = http::request(
+    let result = http::exchange(
         &cfg.base_url,
         "/auth/native/token",
         "POST",
         None,
         Some(json!({"code":code,"code_verifier":verifier})),
         None,
+        http::Limits::json(),
     )
     .await;
     match result {
-        Ok((200, value)) if value["token_type"] == "Bearer" => token_store::decode(&value)
-            .ok_or_else(|| SignInError::OutcomeUnknown("invalid response".into())),
-        Ok((400, _)) => Err(SignInError::CodeRejected),
-        Ok((422, _)) => Err(SignInError::RequestRejected),
-        Ok((status, _)) => Err(SignInError::OutcomeUnknown(format!("HTTP {status}"))),
+        Ok(answer) => match answer.status {
+            200 if answer.body["token_type"] == "Bearer" => {
+                issued(answer).ok_or_else(|| SignInError::OutcomeUnknown("invalid response".into()))
+            }
+            400 => Err(SignInError::CodeRejected),
+            422 => Err(SignInError::RequestRejected),
+            status => Err(SignInError::OutcomeUnknown(format!("HTTP {status}"))),
+        },
         Err(RemoteError::Other(cause)) if cause == "timeout" => {
             Err(SignInError::OutcomeUnknown("timeout".into()))
         }
         Err(_) => Err(SignInError::OutcomeUnknown("connection failed".into())),
     }
 }
+/// The tokens that the gateway gave out, with the login they belong to.
+fn issued(answer: http::Answer) -> Option<TokenSet> {
+    let mut tokens = token_store::decode(&answer.body)?;
+    let named = answer.headers.get("X-Hermes-Login-Id");
+    if let Some(id) = named.and_then(|id| id.to_str().ok())
+        && !id.is_empty()
+    {
+        tokens.login_id = Some(Secret(id.to_owned()));
+    }
+    Some(tokens)
+}
+
+/// How long a sign-out waits for the gateway. The tokens here are deleted in every case.
+const SIGN_OUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ask the gateway at `base` to end the login of `tokens`, which it gave out.
+///
+/// `Ok(true)` means that the login has ended, and nothing else does. An error is no answer at all.
+pub async fn sign_out(base: &Url, tokens: &TokenSet) -> Result<bool, RemoteError> {
+    let until = tokio::time::Instant::now() + SIGN_OUT_LIMIT;
+    let limits = http::Limits {
+        deadline: SIGN_OUT_LIMIT,
+        ..http::Limits::json()
+    };
+    let login_id = tokens.login_id.as_ref().map_or("", |id| id.0.as_str());
+    let body = json!({
+        "login_id": login_id,
+        "token": tokens.refresh.0,
+        "access_token": tokens.access.0,
+    });
+    let path = "/auth/native/logout";
+    let answer = http::exchange(base, path, "POST", None, Some(body), None, limits).await?;
+    if answer.status == 200 && answer.body["revoked"] == true {
+        return Ok(true);
+    }
+    // Only the web app of a gateway ends a login that way, and it says the same of a login that is
+    // already over as of one that it cannot end. `hermes serve`, `hermes dashboard` and older
+    // gateways know the sign-out of their own page, whose answer says nothing. So both are
+    // followed by a look at what became of the tokens.
+    let look = async {
+        if let Some(cookies) = page_cookies(base, tokens) {
+            let cookies = Some(http::Credential::Cookie(&cookies));
+            http::exchange(base, "/auth/logout", "POST", cookies, None, None, limits).await?;
+        }
+        refuses(base, tokens, limits).await
+    };
+    let over = tokio::time::timeout_at(until, look).await;
+    Ok(matches!(over, Ok(Ok(true))))
+}
+
+/// Whether the gateway refuses `tokens`. The access token shows it while it has time left. After
+/// that only the refresh token can; if it still works, nobody gets what it is exchanged for.
+async fn refuses(
+    base: &Url,
+    tokens: &TokenSet,
+    limits: http::Limits<'_>,
+) -> Result<bool, RemoteError> {
+    let answer = if runs_out(tokens) {
+        let body = json!({"refresh_token": tokens.refresh.0, "provider": tokens.provider});
+        let path = "/auth/native/refresh";
+        http::exchange(base, path, "POST", None, Some(body), None, limits).await?
+    } else {
+        let access = Some(http::Credential::Bearer(&tokens.access));
+        http::exchange(base, "/api/auth/me", "GET", access, None, None, limits).await?
+    };
+    Ok(answer.status == 401)
+}
+
+/// Whether the access token is about to expire, or has done so.
+fn runs_out(tokens: &TokenSet) -> bool {
+    super::now() >= tokens.expires_at.saturating_sub(60)
+}
+
+/// The tokens as the cookies of a dashboard page, or nothing when a cookie cannot hold them.
+///
+/// Over HTTPS the page puts a prefix before the names: one when the gateway knows that it is
+/// served under a path, and another when it does not. The client cannot tell which, so it sends
+/// both. The gateway reads the one it expects.
+fn page_cookies(base: &Url, tokens: &TokenSet) -> Option<Secret> {
+    let prefixes: &[&str] = if base.scheme() == "https" {
+        &["__Host-", "__Secure-"]
+    } else {
+        &[""]
+    };
+    let mut cookies = String::new();
+    for (name, token) in [("at", &tokens.access), ("rt", &tokens.refresh)] {
+        let fits = |byte: u8| byte.is_ascii_graphic() && !b"\",;\\".contains(&byte);
+        if !token.0.bytes().all(fits) {
+            return None;
+        }
+        for prefix in prefixes {
+            if !cookies.is_empty() {
+                cookies.push_str("; ");
+            }
+            cookies.push_str(&format!("{prefix}hermes_session_{name}={}", token.0));
+        }
+    }
+    Some(Secret(cookies))
+}
+
 pub async fn refresh(cfg: &RemoteConfig, store: &TokenStore) -> Result<TokenSet, RefreshError> {
     let cached = store
         .load()
@@ -95,32 +200,45 @@ pub(crate) async fn refresh_cached(
     if &current != cached && super::now() < current.expires_at.saturating_sub(60) {
         return Ok(current);
     }
-    let (status, value) = http::request(
+    let answer = http::exchange(
         &cfg.base_url,
         "/auth/native/refresh",
         "POST",
         None,
         Some(json!({"refresh_token":current.refresh.0,"provider":current.provider})),
         root,
+        http::Limits::json(),
     )
     .await
     .map_err(|_| RefreshError::Other(String::new()))?;
-    match status {
-        200 if value["token_type"] == "Bearer" => {
-            let mut tokens =
-                token_store::decode(&value).ok_or_else(|| RefreshError::Other(String::new()))?;
+    match answer.status {
+        200 if answer.body["token_type"] == "Bearer" => {
+            let mut tokens = issued(answer).ok_or_else(|| RefreshError::Other(String::new()))?;
+            // A renewal goes on with the same login, also when the gateway does not name it.
+            tokens.login_id = tokens.login_id.or(current.login_id);
             tokens.saved_at = super::now().max(current.saved_at.saturating_add(1));
             store
                 .save(&tokens)
                 .map_err(|_| RefreshError::Other(String::new()))?;
             Ok(tokens)
         }
-        401 if value["error"] == "session_expired" => {
+        // Hermes gives a reason with some of these answers only. All of them end the login.
+        401 => {
+            // The answer is about the token that was sent. A program that does not take the lock
+            // may have saved a newer one since.
+            if let Ok(Some(newer)) = store.load()
+                && newer != current
+            {
+                return Ok(newer);
+            }
             store
                 .clear()
                 .map_err(|_| RefreshError::Other(String::new()))?;
             Err(session_expired(cfg))
         }
+        409 => Err(RefreshError::TokenInUse {
+            endpoint: crate::redact_url(cfg.base_url.as_str()),
+        }),
         503 => Err(RefreshError::ProviderUnreachable),
         _ => Err(RefreshError::Other(String::new())),
     }
@@ -142,7 +260,7 @@ pub(crate) async fn fresh(
     let tokens = store.load()?.ok_or_else(|| RemoteError::NotSignedIn {
         name: cfg.name.as_str().to_owned(),
     })?;
-    if super::now() >= tokens.expires_at.saturating_sub(60) {
+    if runs_out(&tokens) {
         refresh_cached(cfg, store, &tokens, root)
             .await
             .map_err(RemoteError::Refresh)
@@ -478,19 +596,15 @@ pub async fn identity(
     cfg: &RemoteConfig,
     store: &TokenStore,
 ) -> Result<RemoteIdentity, RemoteError> {
-    let tokens = fresh(cfg, store, None).await?;
-    let (status, value) = http::request(
-        &cfg.base_url,
-        "/api/auth/me",
+    let value = super::request_authenticated(
+        cfg,
+        store,
         "GET",
-        Some(&tokens.access),
+        "/api/auth/me",
         None,
-        None,
+        http::Limits::json(),
     )
     .await?;
-    if status != 200 {
-        return Err(RemoteError::Http(status));
-    }
     serde_json::from_value(value).map_err(|_| RemoteError::Other(String::new()))
 }
 
@@ -506,7 +620,10 @@ mod mock_gated;
 #[cfg(test)]
 mod tests {
     use super::mock_gated::{MockGateway, Options};
-    use crate::remote::{CancellationToken, RemoteConfig, RemoteName, SignInError, sign_in_tui};
+    use super::page_cookies;
+    use crate::remote::{
+        CancellationToken, RemoteConfig, RemoteName, Secret, SignInError, TokenSet, sign_in_tui,
+    };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::mpsc;
     use url::Url;
@@ -646,5 +763,32 @@ mod tests {
             let url = format!("{url}{extra}");
             assert!(super::submitted_code(url.as_bytes(), "match").is_err());
         }
+    }
+
+    #[test]
+    fn a_dashboard_gets_the_tokens_under_the_cookie_names_that_it_reads() {
+        let cookies = |base: &str, refresh: &str| {
+            let tokens = TokenSet {
+                access: Secret("SENTINEL-a==".into()),
+                refresh: Secret(refresh.into()),
+                login_id: None,
+                expires_at: 0,
+                provider: "basic".into(),
+                user_id: "fixture".into(),
+                saved_at: 0,
+            };
+            page_cookies(&base.parse().unwrap(), &tokens).map(|cookies| cookies.0.clone())
+        };
+        assert_eq!(
+            cookies("http://127.0.0.1:9119/", "SENTINEL-r").unwrap(),
+            "hermes_session_at=SENTINEL-a==; hermes_session_rt=SENTINEL-r"
+        );
+        assert_eq!(
+            cookies("https://gateway.example/hermes", "SENTINEL-r").unwrap(),
+            "__Host-hermes_session_at=SENTINEL-a==; __Secure-hermes_session_at=SENTINEL-a==; \
+             __Host-hermes_session_rt=SENTINEL-r; __Secure-hermes_session_rt=SENTINEL-r"
+        );
+        // A token that would add a cookie of its own is not sent.
+        assert!(cookies("http://127.0.0.1:9119/", "r; hermes_session_at=other").is_none());
     }
 }

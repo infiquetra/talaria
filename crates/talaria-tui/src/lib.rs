@@ -40,6 +40,7 @@ pub mod profiles;
 pub mod prompts;
 pub mod providers;
 pub mod queue;
+pub mod replay;
 pub mod reply_commit;
 pub mod review_view;
 pub mod rewind;

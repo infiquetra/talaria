@@ -127,6 +127,8 @@ pub(crate) struct Planner {
     staffing: Option<PathBuf>,
     /// The session that was in front last, once its turn was over.
     front: Option<RowKey>,
+    /// A turn ran in it when this was asked last.
+    is_running: bool,
     drafts: HashMap<RowKey, Draft>,
     price_book: Option<Arc<PriceBook>>,
 }
@@ -151,6 +153,8 @@ struct Draft {
     approved: Option<String>,
     /// The start of the approved plan has no answer yet.
     is_starting: bool,
+    /// The revision that the lead wrote after the approved one, once a person was told of it.
+    told: Option<String>,
     rejected: bool,
 }
 
@@ -216,6 +220,8 @@ enum ChatAnswer {
     Unclear,
 }
 
+const NO_PLAN: &str = "This session has no Hyper plan to open.";
+
 const CHAT_USAGE: &str =
     "Type yes for this session, or with another token limit: yes for this session 900000.";
 
@@ -263,6 +269,8 @@ enum Operation {
         reopen: bool,
         previous: bool,
     },
+    /// See whether the lead wrote another plan than the approved one.
+    LookAgain,
     Save {
         source: Snapshot,
         plan: HivecodePlan,
@@ -286,6 +294,11 @@ enum Outcome {
         reopen: bool,
     },
     Absent,
+    /// The plan `name` is there.
+    Written {
+        name: String,
+        revision: String,
+    },
     ImportRefused(String),
     MarkdownForLead(String),
     ReopenPrevious(Option<String>),
@@ -626,6 +639,23 @@ impl Planner {
         is_new && front.is_some()
     }
 
+    /// Whether a turn ended since this was asked last.
+    pub(crate) fn turn_over(&mut self, is_running: bool) -> bool {
+        std::mem::replace(&mut self.is_running, is_running) && !is_running
+    }
+
+    /// The lead knows where its approved plan came from, and it can write the next one there in a
+    /// turn that nobody asked for one. Nothing starts such a plan. A person is told of it.
+    pub(crate) fn look_again(&mut self, owner: &RowKey) -> Reply {
+        let is_done = |draft: &&mut Draft| {
+            draft.approved.is_some() && !draft.is_starting && !draft.busy && draft.review.is_some()
+        };
+        let Some(draft) = self.drafts.get_mut(owner).filter(is_done) else {
+            return Reply::None;
+        };
+        draft.start(Operation::LookAgain, None)
+    }
+
     /// The plan that is waited for can be there, although no turn of its own prompt was seen to
     /// end: Hermes joined the prompt into the turn of another one, `joined`, or this window was in
     /// another session. A person looks at such a plan.
@@ -641,13 +671,13 @@ impl Planner {
     }
 
     pub(crate) fn load(&mut self, owner: &RowKey, reopen: bool) -> Reply {
-        let Some(draft) = self
-            .drafts
-            .get_mut(owner)
-            .filter(|draft| draft.approved.is_none())
-        else {
+        // The approved plan itself is done, but another one can stand at its place.
+        let is_open = |draft: &&mut Draft| {
+            draft.approved.is_none() || reopen && !draft.is_starting && draft.review.is_some()
+        };
+        let Some(draft) = self.drafts.get_mut(owner).filter(is_open) else {
             return if reopen {
-                Reply::Notice("This session has no Hyper plan to open.".into())
+                Reply::Notice(NO_PLAN.into())
             } else {
                 Reply::None
             };
@@ -671,7 +701,7 @@ impl Planner {
         draft.start(
             Operation::Load {
                 reopen,
-                previous: draft.review.is_some(),
+                previous: draft.review.is_some() && draft.approved.is_none(),
             },
             self.staffing.clone(),
         )
@@ -858,6 +888,20 @@ impl Planner {
                 }
             }
             Ok(Outcome::Absent) => Reply::None,
+            Ok(Outcome::Written { name, revision }) => {
+                let is_known = draft.told.as_ref() == Some(&revision)
+                    || draft
+                        .review
+                        .as_ref()
+                        .is_none_or(|review| review.source.revision == revision);
+                if is_known || !current {
+                    return Reply::None;
+                }
+                draft.told = Some(revision);
+                Reply::Notice(format!(
+                    "The agent wrote another plan after the one you approved: {name}. Nothing starts it by itself. /hyper plan opens it."
+                ))
+            }
             Ok(Outcome::ReopenPrevious(error)) => {
                 if let Some(review) = draft.review.as_mut().filter(|_| current) {
                     review.reopen_previous(error)
@@ -880,6 +924,15 @@ impl Planner {
                     draft.asked = Asked::File;
                     draft.approved = None;
                     draft.rejected = false;
+                }
+                if draft.approved.is_some() {
+                    let review = draft.review.as_ref();
+                    if review.is_some_and(|review| review.source.revision == source.revision) {
+                        return Reply::Notice(NO_PLAN.into());
+                    }
+                    draft.approved = None;
+                    draft.answered = None;
+                    draft.asked = Asked::Unknown;
                 }
                 let profile = &finished.binding.owner.profile;
                 if let Some(review) = draft.review.as_mut() {
@@ -1121,6 +1174,7 @@ impl Draft {
             purpose: Purpose::default(),
             approved: None,
             is_starting: false,
+            told: None,
             rejected: false,
         }
     }
@@ -1246,6 +1300,14 @@ impl Job {
                     },
                     reopen,
                 })
+            }
+            Operation::LookAgain => {
+                let plan = folder.read(path).ok().and_then(|bytes| {
+                    let name = decode(&bytes, session).ok()?.name;
+                    let revision = revision(&bytes);
+                    Some(Outcome::Written { name, revision })
+                });
+                Ok(plan.unwrap_or(Outcome::Absent))
             }
             Operation::Save { source, plan } => {
                 verify_source(&folder, &source)?;

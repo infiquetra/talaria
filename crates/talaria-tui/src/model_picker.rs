@@ -24,11 +24,27 @@ pub struct ModelConfirmSection<'a> {
     readiness: Readiness,
 }
 
-enum Readiness {
+/// Whether a card that asks takes the keys now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// The composer still has a draft, so the keys are its.
     Draft,
     Unfocused,
+    /// The card has only just appeared, and a key may have been meant for something else.
     Guarded,
     Ready,
+}
+
+impl Readiness {
+    /// What stands in the way of an answer.
+    pub(crate) fn obstacle(self) -> Option<&'static str> {
+        match self {
+            Self::Draft => Some("Clear the draft to answer"),
+            Self::Unfocused => Some("Return to the conversation to answer"),
+            Self::Guarded => Some("Confirmation keys will be available in a moment"),
+            Self::Ready => None,
+        }
+    }
 }
 
 impl<'a> ModelConfirmSection<'a> {
@@ -63,12 +79,10 @@ impl<'a> ModelConfirmSection<'a> {
         } else {
             &self.confirmation.message
         };
-        let keys = match self.readiness {
-            Readiness::Draft => "Clear the draft to answer".into(),
-            Readiness::Unfocused => "Return to the conversation to answer".into(),
-            Readiness::Guarded => "Confirmation keys will be available in a moment".into(),
-            Readiness::Ready => format!("y to confirm · Esc keep {}", sanitize(self.keep)),
-        };
+        let keys = self.readiness.obstacle().map_or_else(
+            || format!("y to confirm · Esc keep {}", sanitize(self.keep)),
+            str::to_owned,
+        );
         let mut lines: Vec<_> = word_wrapped(&title, width)
             .into_iter()
             .map(|line| Line::styled(line, Style::default().bold()))

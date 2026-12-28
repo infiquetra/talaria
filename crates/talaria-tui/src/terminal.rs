@@ -37,6 +37,17 @@ use crate::history::{CellLines, render_zoned_cells, sanitize_line, wrap_lines};
 pub use crate::history::{ScrollbackZone, ZonedLines};
 use crate::live::{FrameStats, LiveView, max_live_height};
 
+mod full_screen;
+mod recorded;
+mod recording;
+
+pub use full_screen::FullScreen;
+pub use recorded::{MAX_COLS, MAX_ROWS, RecordedScreen};
+use recording::HistoryTail;
+pub use recording::{CastScreen, ScreenCast};
+
+/// The character every escape sequence starts with.
+const ESCAPE: char = '\x1b';
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 const PASTE_ON: &[u8] = b"\x1b[?2004h";
@@ -1289,6 +1300,8 @@ pub struct InlineTerminal<W: io::Write> {
     workspace: Option<Overlay>,
     /// Lines held while an overlay is open or the screen is too small, sanitized, not wrapped.
     queued: Vec<ZonedLines>,
+    /// The finished rows above the live region, kept only while the screen is recorded.
+    tail: Option<HistoryTail>,
     /// A write failed; the next write starts by undoing whatever it left open.
     dirty: bool,
     /// `restore` ran; nothing more is written.
@@ -1362,6 +1375,7 @@ impl<W: io::Write> InlineTerminal<W> {
             overlay: None,
             workspace: None,
             queued: Vec::new(),
+            tail: None,
             dirty: false,
             closed: false,
             released: false,
@@ -1422,6 +1436,12 @@ impl<W: io::Write> InlineTerminal<W> {
     /// Enable or disable `OSC 7501` status records independently of `OSC 9;4` tab progress.
     pub fn set_status_reporting(&mut self, enabled: bool) {
         self.status_reporting = enabled;
+    }
+
+    /// Remember the finished rows above the live region from now on, so that a recording can
+    /// show the whole screen.
+    pub fn remember_history(&mut self) {
+        self.tail = Some(HistoryTail::new(self.rows));
     }
 
     /// The terminal capabilities confirmed by the latest startup or reacquire probe.
@@ -1564,6 +1584,19 @@ impl<W: io::Write> InlineTerminal<W> {
         }])
     }
 
+    /// Write lines that only the person at the terminal may see: a recording shows that rows
+    /// were withheld in their place.
+    pub fn commit_withheld(&mut self, chunks: Vec<ZonedLines>) -> io::Result<()> {
+        if let Some(tail) = &mut self.tail {
+            tail.withheld = true;
+        }
+        let result = self.commit_zoned(chunks);
+        if let Some(tail) = &mut self.tail {
+            tail.withheld = false;
+        }
+        result
+    }
+
     /// Write zone-tagged chunks into the scrollback above the viewport, once.
     ///
     /// When `features.semantic_prompts` is enabled and the terminal is inline, wraps prompt chunks
@@ -1597,6 +1630,9 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
             for chunk in &prepared {
                 self.advance_queued_zone(chunk.zone, !chunk.lines.is_empty());
+                if let Some(tail) = &mut self.tail {
+                    tail.waits(&chunk.lines);
+                }
             }
             self.queued.extend(prepared);
             return Ok(());
@@ -1620,6 +1656,11 @@ impl<W: io::Write> InlineTerminal<W> {
                 }
             }
             return Ok(());
+        }
+        if let Some(tail) = &mut self.tail {
+            for chunk in &wrapped {
+                tail.wrote(&chunk.lines);
+            }
         }
         let mut batch = self.begin();
         self.sync_on(&mut batch);
@@ -1883,6 +1924,9 @@ impl<W: io::Write> InlineTerminal<W> {
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
         if self.closed || (cols, rows) == (self.cols, self.rows) {
             return Ok(());
+        }
+        if let Some(tail) = &mut self.tail {
+            tail.resize(rows);
         }
         if self.released {
             self.cols = cols;
@@ -2251,6 +2295,26 @@ impl<W: io::Write> InlineTerminal<W> {
         screen
     }
 
+    /// What a recording may show of the screen as it is now: the last drawn frame, and above
+    /// the live region the finished rows.
+    pub fn cast_screen(&self, withhold: bool) -> CastScreen {
+        let snapshot = self.flight_snapshot("frame", withhold);
+        let hidden = withhold || flight_lines_sensitive(&snapshot.lines);
+        let screen = CastScreen {
+            cols: snapshot.cols,
+            rows: snapshot.rows,
+            lines: snapshot.lines,
+            hidden,
+        };
+        let covered = self.overlay.is_some() || self.workspace.is_some() || !self.placed;
+        match &self.tail {
+            Some(tail) if !hidden && !covered => {
+                screen.with_history(tail.visible(self.top, self.cols))
+            }
+            _ => screen,
+        }
+    }
+
     /// After a size change no earlier frame can be diffed against.
     fn forget_frames(&mut self) {
         self.previous = Buffer::empty(Rect::new(0, 0, self.cols, 0));
@@ -2515,6 +2579,10 @@ impl<W: io::Write> InlineTerminal<W> {
 
     /// Place the viewport at the bottom of a screen that has just become big enough.
     fn place_at_bottom(&mut self, batch: &mut Batch) {
+        if let Some(tail) = &mut self.tail {
+            // The rows from the old top down are blank and scroll up with the history.
+            tail.wrote_unknown(self.rows - self.top.min(self.rows));
+        }
         self.height = self.height.clamp(1, max_live_height(self.rows));
         if let Some(scrolled) = &mut self.scrolled {
             *scrolled = scrolled.saturating_add(u32::from(self.height));
@@ -2547,6 +2615,9 @@ impl<W: io::Write> InlineTerminal<W> {
                 },
             })
             .collect();
+        if let Some(tail) = &mut self.tail {
+            tail.wrote_waiting(self.cols);
+        }
         self.insert_zoned_chunks(batch, &wrapped)?;
         self.sync_queued_zone_from_live();
         Ok(())
@@ -3241,6 +3312,7 @@ impl<W: io::Write> InlineTerminal<W> {
         }
         if self.rows >= 3 {
             self.height = self.height.clamp(1, max_live_height(self.rows));
+            let old_top = self.top;
             self.cursor = reply
                 .cursor
                 .map_or(self.rows - 1, |(_, row)| row.min(self.rows - 1));
@@ -3249,6 +3321,10 @@ impl<W: io::Write> InlineTerminal<W> {
                 self.jump(&mut batch, 0, self.cursor);
                 self.newline(&mut batch);
                 self.top = self.cursor;
+            }
+            if let Some(tail) = &mut self.tail {
+                // What another program left on the screen is not known.
+                tail.wrote_unknown(self.top.saturating_sub(old_top));
             }
             self.placed = true;
             self.anchored = true;

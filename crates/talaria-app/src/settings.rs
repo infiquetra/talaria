@@ -12,7 +12,7 @@ use hermes_client::rpc::{CallError, CallOptions};
 use serde_json::{Map, Value, json};
 use talaria_core::settings::{
     ConfigSchemaView, FailReason, FieldKind, FieldView, RuntimeChoice, RuntimeList, SettingsEffect,
-    SettingsInput, SettingsSnapshot, WriteResult,
+    SettingsIndex, SettingsInput, SettingsSnapshot, WriteResult,
 };
 
 pub type MinterFactory = Arc<dyn Fn(&str) -> Arc<dyn TicketMinter> + Send + Sync>;
@@ -160,6 +160,16 @@ impl SettingsService {
         let rest = self.profile_client(profile)?;
         config_api::config_read(&rest, true)
             .await
+            .map_err(read_failure)
+    }
+
+    /// Every setting that `/config` shows for `profile`, for the search in the slash list. One
+    /// read of the schema; the values stay with Hermes.
+    pub async fn settings_index(&self, profile: &str) -> Result<SettingsIndex, FailReason> {
+        let rest = self.profile_client(profile)?;
+        config_api::config_schema(&rest)
+            .await
+            .map(|schema| SettingsIndex::new(schema_view(schema)))
             .map_err(read_failure)
     }
 

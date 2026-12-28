@@ -16,7 +16,9 @@ For the lead nothing changes: it asks before every run, and it is never told tha
    run and the limit afterwards. So the limit is an argument that Talaria gives and not one that the lead can leave out, and no
    approval can get lost on its way. A run that the lead starts has no mark of the yes, whatever its limit is.
 3. A plan counts as the person's own only when Hermes names the submission of this window for the turn, and says at the end
-   of the turn that exactly one prompt was in it ([`author.rs`](../../crates/talaria-core/src/session/author.rs)).
+   of the turn that exactly one prompt was in it ([`author.rs`](../../crates/talaria-core/src/session/author.rs)). No other turn
+   may have come after it, also none that this window missed: a plan that got ready behind another session is read on the way
+   back, and by then a scheduled job can have written to its file.
 4. A plan has no token limit of its own, so the yes comes with one. Talaria proposes the highest of 500,000, 100,000 for each
    agent and ten times the estimate, and never more than `budget.tokens` of `staffing.toml`.
 5. Before Talaria starts a plan it looks for any run of the same work
@@ -39,7 +41,8 @@ the run.
 
 **Consequence.** The lead did not start the run, so it has no notice of its end. `talaria workflow result --wait <run>` waits
 for it and starts nothing. A plan that was finished while another session was in front is kept now and opens on return, also
-without a yes; before, it was dropped. When Hermes does not take the message about a start, its text does not go to the
+without a yes; before, it was dropped. A plan that the lead writes over the approved one, in a turn that nobody asked for, is
+named in one line and opens only on `/hyper plan`, so nothing comes up over what a person types. When Hermes does not take the message about a start, its text does not go to the
 composer, where one Enter would send it as a prompt of the person. An approval of one plan by hand still goes through the lead, and
 comes back to the composer when it gets lost, as before.
 
@@ -48,6 +51,146 @@ nobody watches could start runs. To ask Hermes's transcript who wrote a prompt: 
 
 **Revisit when.** Hermes sends an event when a running turn gets another message, a plan gets a field for its limit, or the
 runner can prove who approved a script.
+
+### A skill inside a prompt is loaded by the first word of a second request
+
+**Decision.** A name that a person chose with Tab in the middle of a prompt is loaded in two steps. Talaria sends
+`slash.exec` with the names in front of the whole prompt (`humanizer rewrite this with /humanizer`) and gets the message that Hermes
+builds for a skill. It puts the person's own words back into that message, and sends it with `prompt.submit`, `session.steer` or an edit
+of the queued prompt ([`skill_message.rs`](../../crates/talaria-core/src/commands/skill_message.rs),
+[`prompt_skills.rs`](../../crates/talaria-app/src/app/prompt_skills.rs)). "Skill loaded: /humanizer" appears when the turn with that
+message has started. A name that nobody chose is plain text.
+
+**Rationale.** Stock Hermes v1.1.1 looks for a skill only in the first word of a prompt. A name in the middle reaches the model
+as plain text, and a completion alone would promise a skill that is not there. `prompt.submit` with the name in front loads
+it too, but Hermes writes a dash as two hyphens there, and the words of the person must arrive as they are.
+Loading every name that is typed would turn a path or a remark about a skill into a request.
+
+**Consequence.** Such a prompt needs one more answer from Hermes before it leaves, so later prompts wait for it. When Hermes
+refuses, the prompt comes back into the composer and nothing was sent; sent again it is plain text. Talaria reads the form of
+Hermes's message to show only the typed words in the conversation, the queue and `/rewind`. If a later Hermes changes that
+form, the prompt is not sent and Talaria says so.
+The list opens from the names that are in memory, so no key in a prompt asks Hermes anything. Hermes loads at most five skills at once.
+
+**Rejected.** Sending the names in front of the prompt as a command: the conversation would show words that nobody typed, and
+Hermes would drop a word that starts with `/` at the front of the prompt. Reading the file of the skill in Talaria: on a remote
+gateway it is not here, and Hermes also fills in the settings of a skill.
+
+**Revisit when.** Hermes loads skills that a prompt names anywhere, or gives a prompt a field for them.
+
+### The slash list finds the settings of Hermes, and says so
+
+**Decision.** A search in the slash list also shows the settings of `/config` that match, by key and description, below all commands
+and under their own heading. Each row has the tag "Hermes setting" and the whole key. The first row stays the
+command that it was, so Enter on `/theme` still runs it; a setting opens only after a person went down to it.
+The settings are read once, when somebody first types two letters, and kept until the profile or the host changes
+([`settings_search.rs`](../../crates/talaria-app/src/app/settings_search.rs)).
+
+**Rationale.** `/config` shows the settings of Hermes, not Talaria's. "theme" finds the look of Hermes's own command line and
+of its web dashboard, and "bell" its own bells. Without the tag a person would change those and wait for
+Talaria to look different. Talaria's `/theme` is what most people want, so it comes first.
+
+**Consequence.** `/config` opens on the row without a filter, so one Esc leads back to the conversation. Settings that `/config` cannot
+show are not in the list, because both read the same schema. When they cannot be read, one line under
+the commands says that they are missing, and the next time the list opens Talaria asks again.
+
+**Revisit when.** Talaria gets a screen for its own settings. They then belong in the same list, with their own tag.
+
+### A flight recording holds whole screens, and a player interprets them
+
+**Decision.** The recorder composes the finished rows above the input area and the live rows into one screen
+([`recording.rs`](../../crates/talaria-tui/src/terminal/recording.rs)) and writes what changed, with a whole screen after at
+most 64 changes. `talaria flight replay` rebuilds the screens with a small interpreter of its own
+([`recorded.rs`](../../crates/talaria-tui/src/terminal/recorded.rs)) and draws them as cells in the alternate screen. No byte of a
+recording goes to the terminal.
+
+**Rationale.** A recording was never what the person saw: each redraw cleared the finished rows above the input area. A player that passes the
+recording on to the terminal would let a tool's output, or a file somebody sent, change the title, the clipboard or the modes
+of the terminal. It could not cut a screen that is wider than the window either.
+
+**Consequence.** Older recordings are recognised by the records that hold finished rows alone, and the player puts those
+rows back above the live ones. Where the live rows began is not in them. The player takes the first row that was drawn,
+and one row more above the message box and the logo. Playback has no colours, because the recorder never kept them. When
+a window grows or gets narrower, terminals differ in which finished rows they pull back or wrap anew, and Talaria does
+not know. The recording follows the assumption of the program, so finished rows can stand higher or lower there than
+they did.
+
+**Rejected.** Recording the bytes that go to the terminal: a draft and a secret would be in them, in pieces that nobody can
+find. A complete terminal emulator in the program: it would be there for the few sequences that Talaria writes.
+
+**Revisit when.** Recordings keep colours, or people want to play recordings of other programs that use more sequences.
+
+### A clip shows all it contains before it is written
+
+**Decision.** `talaria flight clip` writes an asciicast v2 that begins with the whole screen of its first moment. The preview is
+made by playing the bytes that will be written, and lists every distinct line and every note, never shortened
+([`clip.rs`](../../crates/talaria-tui/src/replay/clip.rs)). It asks for `yes`. It uploads nothing and offers no link.
+
+**Rationale.** Only credentials are removed from a recording. What else must not leave the computer, only the person can say,
+and only of lines that were shown. A preview from another source than the file could miss some.
+
+**Consequence.** The preview of a long clip is long. Version 2 instead of 3, because more players read it.
+
+**Revisit when.** Players in common use read version 3.
+
+### The Inbox: a run is read when it is open, no timer, and a question before the first reply
+
+**Decision.** Four things about [finished runs in `/cron`](../terminal-ui.md#finished-runs-in-the-inbox) (#888), the third
+in the owner's words.
+
+1. *What counts as read.* `inbox.read` goes out after the session of the run is in front, never when Enter is pressed. A run that
+   could not be opened stays unread. A mark on its way is an overlay over the list: an answer to a list that was asked for before
+   Hermes took the mark cannot undo it, and every later list wins, because another client may have changed it.
+2. *No timer.* `inbox.list` goes out when `/cron` opens, after a reconnect, on the reload key and on `cron.changed` or
+   `sessions.changed` while it is open. Events in a row become one request, and only one is under way at a time
+   ([`inbox.rs`](../../crates/talaria-core/src/cron/inbox.rs)).
+3. *The first reply.* On a gateway reached through a sign-in, Talaria asks "This turns the scheduled run into a chat. Send?" and
+   keeps the message until the answer. The check sits in `reduce` in [`app.rs`](../../crates/talaria-app/src/app.rs), which every
+   prompt passes, so `/queue`, "send now", a pasted text and a skill cannot get round it. Enter does not answer, because
+   it has just sent the message.
+4. *What is said about replies* follows `info.source` of the session, not the place it was opened from. `cron` is a run that nobody
+   continued. After a continuation Hermes says `gui`, and then it is an ordinary chat on a local gateway too.
+
+**Rationale.** Hermes converts a run for the clients it calls `gui`, which are Hermes Desktop and everybody who signed in. A local
+terminal gets a refusal. The conversion cannot be undone and shows for every client, and nothing in Hermes announces it beforehand.
+
+**Consequence.** For a run that is not in the Inbox, Talaria asks as well, and Hermes then refuses the message. Before the list was
+loaded, Talaria cannot know which of the two it is, and says so. `talaria -p --resume` has nobody to ask and sends.
+
+**Rejected.** To mark as read on Enter: a failed open would hide a result that nobody saw. To ask before each message: after the
+first one there is nothing left to protect.
+
+**Revisit when.** Hermes converts for a local terminal too, or says in the snapshot whether a reply would convert.
+
+### A sign-out asks the gateway first, and never keeps the tokens because of its answer
+
+**Decision.** Signing out of a remote gateway, removing it, changing its address and signing in again end the login on
+the gateway that gave it out ([`sign_out.rs`](../../crates/talaria-app/src/remote_store/sign_out.rs)). The gateway is
+asked under the lock that a renewal of the same tokens takes, for at most five seconds, and then the tokens are deleted,
+whatever it said. `remotes.lock`, for which every other change of a remote waits, is never held meanwhile; what was read
+under it is checked again afterwards. A sign-out or removal keeps the record of the sign-in until the tokens are gone. A
+new address or sign-in is saved first, with the old one as `pending_retirement`, and then the old one is ended.
+
+**Rationale.** Asking needs the tokens, so they cannot go first. A sign-out that is killed while it waits leaves a whole
+sign-in, and the same command works again. A replaced login must not block the new one, and its record makes the next
+change try again. Tokens are sent to the address in the `gateway` file beside them and never to the one in
+`remotes.toml`, which may have changed.
+
+**Consequence.** `POST /auth/native/logout` exists for the web app of a gateway only; `hermes serve` and `hermes
+dashboard` answer it with `revoked: false`, and so does the web app for a login that is already over or that got no id.
+So after such an answer Talaria sends the request of a dashboard page's own sign-out, `POST /auth/logout`, with the tokens
+as its cookies, whose answer says nothing, and then looks: the login has ended if the gateway refuses an access token
+that has time left, or else the refresh token. Everything else is "not confirmed". A web app puts its own name behind
+its cookies, which a client cannot know, so the second way never ends a login there. One case looks better than it is: a
+web app that ended the login but could not write that down accepts it again if it restarts before its next write.
+
+**Rejected.** Deleting first and asking from a copy in memory: a kill in between leaves a login open that nobody can end.
+Asking under `remotes.lock`: a silent gateway would stop every other window for seconds. Renewing tokens without a login
+id first, to learn the id: it makes a login live longer that should end, and one from before the ids never gets one.
+Writing version 2 of the token file for the id: an older Talaria would call the person signed out, while it skips a key
+that it does not know.
+
+**Revisit when.** Hermes ends logins in the same way on all of its servers, or tells the client why it did not end one.
 
 ### An edit of a scheduled job looks at the job again and sends only what the person changed
 

@@ -51,7 +51,7 @@ static CAP_BINDINGS: [(KeyAction, &str, &str); 24] = [
     (KeyAction::Cancel, "capabilities_cancel", "esc"),
 ];
 
-static CRON_BINDINGS: [(CronAction, &str, &str); 9] = [
+static CRON_BINDINGS: [(CronAction, &str, &str); 10] = [
     (CronAction::New, "cron_new", "ctrl+n"),
     (CronAction::Edit, "cron_edit", "ctrl+g"),
     (CronAction::RunNow, "cron_run_now", "ctrl+t"),
@@ -61,6 +61,7 @@ static CRON_BINDINGS: [(CronAction, &str, &str); 9] = [
     (CronAction::Reload, "cron_reload", "ctrl+r"),
     (CronAction::Save, "cron_save", "ctrl+s"),
     (CronAction::OpenRun, "cron_open_run", "o"),
+    (CronAction::MarkUnread, "cron_mark_unread", "ctrl+u"),
 ];
 
 use crate::connectors::ConnectorsKey;
@@ -285,9 +286,10 @@ fn screen_description(name: &str) -> &'static str {
         "cron_stop_run" => "Stop the running attempt of the selected scheduled job, after asking.",
         "cron_toggle_pause" => "Pause or resume the selected scheduled job.",
         "cron_remove" => "Remove the selected scheduled job, after asking.",
-        "cron_reload" => "Reload the job list and run history.",
+        "cron_reload" => "Reload the job list, the Inbox and run history.",
         "cron_save" => "Save the scheduled job form.",
         "cron_open_run" => "Open the selected finished run's session from run history.",
+        "cron_mark_unread" => "Mark the selected run in the Inbox as unread.",
         "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
         "connectors_up" => "Move the selection up in the list, card or tools view.",

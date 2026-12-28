@@ -37,11 +37,6 @@ Staging first; discarding second, because it can lose work. Opening the file at 
 
 Tab completes a folder. S to M.
 
-#### I-130. A skill in the middle of a prompt, and settings in the command palette
-
-The names of skills complete only when `/` is the first character. The search of the palette finds commands, not settings: a word such as
-"theme" should lead to that row of `/config`. S each.
-
 #### I-091. Open the instruction files of a session in your editor
 
 Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
@@ -105,6 +100,18 @@ look by a person. S to M.
 Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
 Watch it once in a real pane, together with I-050, then close this entry.
 
+### Hermes group chats
+
+#### Read the group chats of Hermes, then post in them (`#885`)
+
+A person who uses group chats in Hermes Desktop cannot see them in Talaria. A [study](../explorations/hermes-group-chats.md) with a
+live v1.1.1 gateway found that Talaria's connections can do it as they are.
+
+1. `/rooms` lists the rooms of all profiles, opens one and follows it live, with waiting approvals and stuck turns. M.
+2. Post, stop and continue. It says how many members a message wakes before it goes out, because each one is a turn on a model. M.
+
+Retry, discard and answering approvals come after that. Part 1 depends on nobody; it is worth it only for people who use group chats.
+
 ### Scheduled jobs, tool servers, skills and settings
 
 #### I-099. Show webhooks, update plugins and skills
@@ -135,11 +142,8 @@ For web search, images and voice. The screen says that a key is missing and offe
 
 When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
 
-#### Small gaps with Hermes 1.1 in sign-in, skills and tool servers
+#### Small gaps with Hermes 1.1 in skills and tool servers
 
-- *Signing out of a remote gateway* deletes the tokens here only. The login stays valid on the server until it expires, although a
-  person believes that it is closed. `POST /auth/native/logout` ends it. First of all entries. S to M.
-- *A sign-in that ended on the server* must say so and name the command, not "could not refresh". S.
 - *Two skills with one name*: neither can be opened. Keep the `path` that Hermes lists and send it. S.
 - *A refused hub skill*: show the reason that Hermes puts under `error.message`. S.
 - *The tool server of a plugin* can be switched since v1.1. Talaria still stops it. S.

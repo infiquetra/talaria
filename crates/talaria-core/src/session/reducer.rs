@@ -103,6 +103,9 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 if let Some(cwd) = raw["payload"]["cwd"].as_str() {
                     state.tool_folder = Some(cwd.to_owned());
                 }
+                if let Some(source) = raw["payload"]["source"].as_str() {
+                    state.source = Some(source.to_owned());
+                }
                 let effects = crate::queue::flow::session_info(
                     state,
                     &raw["payload"],
@@ -312,7 +315,7 @@ pub(crate) fn submit(
         return Vec::new();
     }
     let placed = state.turn != TurnState::Running && state.submissions.is_empty();
-    let expanded_paste = expanded_paste(display, text);
+    let expanded_paste = expanded_paste(display, crate::hivecode::shown_text(text));
     if placed {
         state.user_with_paste(display.to_owned(), expanded_paste.clone());
     }

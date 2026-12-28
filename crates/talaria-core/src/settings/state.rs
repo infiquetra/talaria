@@ -62,6 +62,11 @@ pub enum SettingsInput {
         profile: String,
         filter: Option<String>,
     },
+    /// Open the page on the row of this key, with every other row around it.
+    OpenAt {
+        profile: String,
+        key: String,
+    },
     Command {
         profile: String,
         args: String,
@@ -345,6 +350,8 @@ pub struct SettingsState {
     close_action: Option<LocalAction>,
     /// The label of the key bound to reloading, for the chooser's hints.
     reload_key: Option<String>,
+    /// The row to stand on once the settings are here.
+    goto: Option<Box<str>>,
 }
 impl fmt::Debug for SettingsState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -371,6 +378,7 @@ impl fmt::Debug for SettingsInput {
                 .finish(),
             other => f.write_str(match other {
                 Self::Open { .. } => "Open",
+                Self::OpenAt { .. } => "OpenAt",
                 Self::Command { .. } => "Command",
                 Self::LoadFailed(_) => "LoadFailed",
                 Self::ChoicesLoaded { .. } => "ChoicesLoaded",
@@ -502,6 +510,7 @@ impl SettingsState {
             next_reveal: 0,
             close_action: None,
             reload_key: Some("Ctrl+R".into()),
+            goto: None,
         }
     }
     pub fn update(&mut self, input: SettingsInput) -> Vec<SettingsEffect> {
@@ -511,6 +520,17 @@ impl SettingsState {
                 Vec::new()
             }
             SettingsInput::Open { profile, filter } => self.open(profile, filter),
+            SettingsInput::OpenAt { profile, key } => {
+                if self.busy() {
+                    return Vec::new();
+                }
+                let effects = self.open(profile, None);
+                self.goto = Some(key.into());
+                if self.screen == Screen::Browsing {
+                    self.go();
+                }
+                effects
+            }
             SettingsInput::Command { profile, args } => match parse_config_command(&args) {
                 Err(CommandError::Secret { key }) => vec![
                     SettingsEffect::Notice(format!(
@@ -577,6 +597,7 @@ impl SettingsState {
                     + usize::from(!self.links.is_empty());
                 self.category = self.category.min(categories.saturating_sub(1));
                 self.clamp_cursor();
+                self.go();
                 if let Some(pairs) = self.command.take() {
                     self.apply_command(pairs)
                 }
@@ -679,6 +700,30 @@ impl SettingsState {
             }
             _ => Vec::new(),
         }
+    }
+    /// Stand on the row that [`SettingsInput::OpenAt`] asked for, if one is waiting.
+    fn go(&mut self) {
+        let Some(key) = self.goto.take() else {
+            return;
+        };
+        let place = self.snapshot.as_ref().and_then(|snapshot| {
+            let field = snapshot.schema.fields.iter().find(|f| *f.key == *key)?;
+            snapshot
+                .schema
+                .categories()
+                .iter()
+                .position(|category| *category == field.category)
+        });
+        let Some(category) = place else {
+            self.banner = vec![format!("Hermes has no setting {key} any more.")];
+            return;
+        };
+        self.category = category;
+        self.cursor = self
+            .fields()
+            .iter()
+            .position(|field| *field.key == *key)
+            .unwrap_or(0);
     }
     fn busy(&self) -> bool {
         matches!(

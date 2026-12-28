@@ -226,6 +226,8 @@ pub struct SessionState {
     pub(crate) execution_generation: Option<i64>,
     pub(crate) subscription_id: Option<String>,
     pub(crate) stored_session_id: Option<String>,
+    /// The kind of session as Hermes runs it now, for example `cron`.
+    pub(crate) source: Option<String>,
     pub(crate) reclaimed: bool,
     pub(crate) needs_resume: bool,
     pub(crate) unknown: Vec<String>,
@@ -361,6 +363,7 @@ impl SessionState {
             execution_generation: None,
             subscription_id: None,
             stored_session_id: None,
+            source: None,
             reclaimed: false,
             needs_resume: false,
             unknown: Vec::new(),
@@ -382,8 +385,10 @@ impl SessionState {
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
         let held = snapshot.queue_held.unwrap_or(false);
         let startup_health = super::health::SessionHealth::from_info(&snapshot.info);
+        let source = snapshot.info.source.clone();
         let mut state = super::snapshot::from_snapshot(snapshot);
         state.startup_health = startup_health;
+        state.source = source;
         state.queue.set_held(held);
         state
     }
@@ -391,6 +396,12 @@ impl SessionState {
     /// Every cell, oldest first.
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    /// A scheduled run that nobody continued as a chat. Hermes runs only the job in it.
+    #[must_use]
+    pub fn is_scheduled_run(&self) -> bool {
+        self.source.as_deref() == Some("cron")
     }
 
     /// The outstanding connection request, if any.

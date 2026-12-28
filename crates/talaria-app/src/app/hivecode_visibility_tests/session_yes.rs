@@ -955,6 +955,43 @@ async fn a_plan_that_got_ready_behind_starts_only_if_no_other_turn_came_after_it
     }
 }
 
+/// The lead writes to the place that it knows, in a turn that Hermes itself started.
+#[tokio::test]
+async fn a_plan_that_follows_the_approved_one_is_named_once_and_opens_on_request() {
+    const NEWS: &str = "The agent wrote another plan after the one you approved: second.";
+    for is_given in [false, true] {
+        let mut window = Window::new();
+        window.ask("Fix the parser", &plan("first", None)).await;
+        let first = window.told.clone();
+        window.review_in_chat().await;
+        window.types(if is_given { YES } else { "yes" }).await;
+        window.lead_answers().await;
+        window.types("/hyper plan").await;
+        assert!(window.has_said("This session has no Hyper plan to open."));
+        assert!(!window.has_said(NEWS) && !window.asks());
+        window.told = first;
+        for _ in 0..2 {
+            window.frame("message.start", json!({})).await;
+            window.publish(&plan("second", None));
+            window.ends("theirs", 1).await;
+        }
+        let launches = window.launches.len();
+        assert_eq!(window.said.join("\n").matches(NEWS).count(), 1);
+        assert!(!window.asks(), "nothing opens over what a person does");
+        window.types("/hyper plan").await;
+        assert!(window.asks());
+        assert_eq!(window.launches.len(), launches, "{:#?}", window.said);
+        window.act(key(InputCode::Char('a'), true)).await;
+        assert_eq!(window.confirmation(), Some(Confirmation::Approve));
+        window.act(key(InputCode::Enter, false)).await;
+        let (told, _) = window.told.last().unwrap();
+        assert!(
+            told.contains("approve this Hyper workflow for this run"),
+            "{told}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn it_outlives_hyper_off_and_no_file_knows_of_it() {
     let mut window = Window::with_yes().await;

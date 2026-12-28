@@ -26,6 +26,97 @@ took "no turn, and I did not see its end" for "it failed", and threw the plan aw
 
 **Generalizable rule.** After a gap, look at the result itself. Treat an end that nobody saw as unknown, not as a failure.
 
+## 2026-12-28 — A second round through `apply` costs most of a test's stack
+
+**Evidence.** After an effect handler in [`app.rs`](../../crates/talaria-app/src/app.rs) called `apply` again for a draft that came back,
+`late_steer_never_answers_after_focus_departure_or_identity_replacement` ended with a stack overflow. The smallest stack with which it passes
+went from 1,516 to 2,195 KiB; a test thread has 2,048. In a debug build one call of `apply` takes about 820 KiB. Without the second
+call the test needs 1,532 KiB. `quit_detaches_without_end_reason` needed 2,043 before any change of this kind.
+
+**Mechanism.** A debug build gives every value of every arm its own place on the stack, for each message, whichever arm runs. The futures of
+a session switch and of a new branch hold a copy of the state and took 40 KiB each, twice or more. Built in functions of their own,
+they leave `apply`, and `quit_detaches_without_end_reason` needs 1,829 KiB.
+
+**Generalizable rule.** Put the effects of a follow-up message at the front of the list that `apply` works through, and build a large future
+in its own `#[inline(never)]` function.
+
+## 2026-12-28 — The way into Hermes decides what happens to the words
+
+**Evidence.** A prompt with a dash and a skill, sent to stock Hermes 1.1.1, and the request that reached the model. `prompt.submit` of
+`/humanizer look — here` had `look -- here`. `slash.exec` of `humanizer look — here` gave back a message with the dash, and
+`humanizer /pdf look — here` one with both skills. `the_line_names_the_skills_in_front_of_the_whole_prompt` and `the_message_holds_the_skill_and_the_words_as_typed`
+in `crates/talaria-core/tests/integration/commands_prompt_skills.rs` hold the forms.
+
+**Mechanism.** The arguments of a line that starts with `/` go through `get_command_args` in `gateway/platforms/event.py`, which turns
+dashes back into hyphens, because phones write `--option` with a dash. `slash.exec` does not go there. It knows several skills by the
+`/` of each name after the first, and the same rule takes the first word of a prompt that begins with the name of a skill.
+
+**Generalizable rule.** Compare the text in the request to the model with what was typed, sign by sign, before a new way into Hermes
+is used for a person's words.
+
+## 2026-12-28 — A test screen agrees with itself about how wide a sign is
+
+**Evidence.** The player showed `⚠️.` in tmux 3.4 where the recording has `⚠️`: a dot of the row that stood there before. All
+tests on a drawn buffer passed. `a_sign_with_a_variation_selector_leaves_nothing_of_the_old_row` in
+`crates/talaria-tui/src/terminal/full_screen.rs` looks at the bytes and failed before the change.
+
+**Mechanism.** U+FE0F asks for the picture form, which counts as two columns. For such a sign tmux 3.4 moves on two columns but
+does not clear the second one. Ratatui writes a space behind the sign for terminals like that, without moving there first, so
+the space lands one column too far. From then on the buffer says that the column is empty, and no later change removes the dot.
+
+**Generalizable rule.** Before a sign with a variation selector is drawn, clear its columns, and move to whatever follows it.
+
+## 2026-12-28 — A recording is right only when it is compared with the screen
+
+**Evidence.** `recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size` in
+`crates/talaria-cli/tests/flight_capture.rs` plays the recording of a session through a terminal emulator and compares it with
+the terminal of the session at the same times. With the old recorder it fails at the first screen: ten rows of the
+conversation are blank in the recording. The tests that were there looked for words in the recording, and found them.
+
+**Mechanism.** Talaria draws only the rows around the input area. The finished rows above belong to the terminal and scroll by
+themselves. The recorder wrote each redraw as a cleared screen with the live rows on it, which removed the finished rows that
+the record before had just added.
+
+**Generalizable rule.** Test a recording by playing it and comparing whole screens with what the person saw at that time.
+
+## 2026-12-28 — A pause to collect events must be longer than the other side's own clock
+
+**Evidence.** One finished run on Hermes 1.1.1 made Talaria ask for the Inbox three times, one second apart, with a pause of
+0.6 seconds after the last event. With 1.2 seconds it asks once, 1.2 to 1.3 seconds after the run ended.
+`events_in_a_row_become_one_request` in `crates/talaria-core/tests/integration/cron_inbox.rs` holds the spacing.
+
+**Mechanism.** Hermes does not send these events when something happens. A watcher looks at the files once a second, and sends
+`sessions.changed` at most every two seconds (`tui_gateway/change_watcher.py`). The parts of one change therefore arrive in
+different ticks, and a shorter pause ends between them.
+
+**Generalizable rule.** Before choosing how long to wait for more events, find out what sets their distance.
+
+## 2026-12-28 — What Hermes reports about the session in front does not pass `reduce`
+
+**Evidence.** A check in `reduce` in [`app.rs`](../../crates/talaria-app/src/app.rs) for a scheduled run that became a chat never
+fired. `a_run_that_somebody_else_continues_needs_no_answer_any_more` in
+`crates/talaria-app/src/app/scheduled_run_tests.rs` failed until the check moved.
+
+**Mechanism.** `reduce` gets what the person does. Events of the session in front go from the link handler straight into the
+state of the session.
+
+**Generalizable rule.** A check for "whenever this changes" belongs to every way in. Test it with the event that Hermes sends,
+not with one that the test puts in by hand.
+
+## 2026-12-28 — "Not ended" can mean "ended before"
+
+**Evidence.** A stock Hermes v1.1.1 answers `{"revoked": false}` to `POST /auth/native/logout` in four cases: the web app
+for a login that is already over and for one without an id, and `hermes dashboard` for every login, also for one that its
+own page can end. `signing_out_of_a_login_that_is_already_over_does_not_call_it_open` and
+`signing_out_of_a_dashboard_ends_the_login_there_too` in `crates/talaria-cli/tests/integration/remote_cli.rs` hold two of
+them. The page's own sign-out, `POST /auth/logout`, answers with the same redirect whether it ended a login or not.
+
+**Mechanism.** The answers say what the request did, not what is true afterwards. Talaria would have told a person whose
+sign-out was cut short that the login may stay valid, although it was over.
+
+**Generalizable rule.** When an answer does not tell two states apart, use the thing that should have stopped working and
+see whether it did.
+
 ## 2026-12-28 — What a program shows is not always what it reads back
 
 **Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as
@@ -50,6 +141,18 @@ matched, so every hint passed through unchanged. With the default keys that look
 
 **Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
 from the input.
+
+## 2026-12-28 — Trying a method out is not a safe way to ask whether it exists
+
+**Evidence.** On a stock Hermes v1.1.1 gateway `groups.capabilities` names 21 methods. `groups.replica_state`, `replicate`,
+`promote` and `demote` are not among them, and reading `gateway/session_group_controls.py` suggested the answer `-32601`. They
+answered with 4117, 5116, 4118 and 5119. After the four calls the Hermes home had a second store, `shared-state.db`, with a copy
+of the profile's rooms. A name that nobody registered gives `-32601`. ([Study](../explorations/hermes-group-chats.md#refusals))
+
+**Mechanism.** The connection hands a method that its own table does not know to the older dispatcher
+(`tui_gateway/ws.py`, `_dispatch_authority`). That one still has these four and opens its own store before it refuses.
+
+**Generalizable rule.** Where Hermes lists what it can do, read the list. Use `-32601` only for a method that you would call anyway.
 
 ## 2026-12-27 — A reader that forgives cannot be the test of what it reads
 

@@ -66,7 +66,9 @@ Press `/` to search. When the prompt mentions titles and identifiers, Hermes sea
 
 Use the [keybinding reference](keybindings.md) for composer editing, approvals and question cards. The transcript shows tool calls and diffs. Queue prompts behind a running turn, steer it when available, stop it by tapping Esc twice (holding it alone does nothing, and Ctrl+C stops it at once), and use rewind to return to an earlier checkpoint. Use the model picker for the current session, `@` mentions for files, `!` for shell commands, and the transcript pager to search earlier output. Inspect commands before confirming an approval. `/copy` copies the newest finished assistant reply, and `/copy N` copies the Nth newest, with 1 being the newest. `/copy link` copies the newest sign-in link and the newest sign-in code.
 
-Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it.
+Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it. A search such as `/bell` also finds [settings of Hermes](terminal-ui.md#settings-in-the-slash-list), below the commands.
+
+To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
 
 ### Rewind
 
@@ -179,6 +181,8 @@ Every command and subcommand answers `--help` or `-h` with its options and exits
 
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) can attach to local or remote Hermes gateways over stdio through `talaria acp serve`. See the [ACP editor bridge](acp-bridge.md) guide for editor configurations, capability negotiation, and flight recording metadata.
 
+Work that has to happen at set times is a scheduled job of Hermes. Type `/cron` to make one, change it, run it now or stop it. Choose "Inbox" as its delivery, and its finished runs wait for you behind the Tab key on the same screen, with a mark on those you have not read; see [scheduled jobs](terminal-ui.md#scheduled-jobs).
+
 ## When something goes wrong
 
 To inspect a turn that just failed, clear the draft, press **Tab** to focus
@@ -200,6 +204,34 @@ The list shows the newest 20 flights and reports how many were omitted. Use
 `talaria flight ls --all` for the entire store.
 
 Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording.
+
+To see what the screen showed at that moment, play the recording. It starts at the beginning, or where you say.
+
+```bash
+talaria flight replay --last --error
+talaria flight replay --last --at 12:30
+talaria flight replay --last --mark "wrong file"
+```
+
+Space pauses. Left and Right step from screen to screen, `+` and `-` change the speed, and `e`, `a` and `m` jump to the
+next error, approval and mark. Press `q` to end. The last line shows the time, the speed and these keys
+([all of them](keybindings.md#playing-a-recording)). A pause of more than two seconds is shortened, and the line says so.
+In a window that is smaller than the recorded one you see its top left part.
+
+While you were typing, and while something private was on the screen, the recording holds no text, and the player says that
+it was hidden. Recordings show plain text without colours.
+
+To show somebody that moment, cut it out into a file of its own.
+
+```bash
+talaria flight clip --last --error --out moment.cast
+talaria flight clip --last --from 12:00 --to 13:30 --out moment.cast
+```
+
+With a moment, such as `--error`, `--mark` or `--at`, the clip holds the ten seconds before and after it. Change that with
+`--before` and `--after`. Talaria first shows how long the clip is, every line that appears in it and the notes of its marks.
+Read them: only credentials are removed. Type `yes` to write the file, or pass `--yes` in a script. Nothing is uploaded.
+Play the file with `talaria flight replay moment.cast`, or with another player for asciicast files.
 
 To prepare a file for a public bug report, run the following command. Replace
 `--last` with a flight identifier if the problem happened in an earlier session.

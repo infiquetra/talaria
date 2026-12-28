@@ -36,7 +36,8 @@ Other destinations depend on what you choose to do.
 
 - **Sign in.** Adding a remote normally probes that gateway. Remote login uses
   a browser and Proof Key for Code Exchange (PKCE) with the gateway and its
-  sign-in provider. Connections can refresh saved credentials. To stay local,
+  sign-in provider. Connections can refresh saved credentials, and a sign-out
+  asks the gateway that gave them out to end the login. To stay local,
   use `--local` and skip remote setup. See [Remote gateways](remote-gateways.md)
   for browser sign-in, status requests and sign-out.
 - **Update or install.** When you explicitly run `talaria update`, including
@@ -105,7 +106,10 @@ the shown options and then press Enter.
 **Flight recordings.** The default folder is `~/.talaria/flights/`. With
 `mode = "full"`, redacted recordings can still contain prompts, replies and
 tool output. The defaults `cast = true` and `snapshots = true` include terminal
-playback and screen images. Set either to `false` to omit it. With
+playback and screen images. The playback shows the finished rows above the
+input area as well. While you type, and while a secret or an incognito session
+is on the screen, it only shows that something was hidden. Set either to
+`false` to omit it. With
 `mode = "metadata"`, Talaria keeps event structure, timing and hashed
 identifiers. Use `[flight] mode = "off"` to stop new recordings.
 
@@ -138,9 +142,12 @@ purge. Treat them as private.
 and sign-in references. Each `remote-credentials/<name>.<id>/` directory holds
 a gateway binding and an owner-only PKCE token file at
 `remote-tokens/<name>.json` (Unix mode `0600`). It contains access and refresh
-tokens. Keep this directory private. Run `talaria remote logout <name>` to
-delete local credentials or `talaria remote remove <name>` to remove the saved
-remote as well. Local logout does not revoke tokens on the server.
+tokens and the gateway's id for the login. Keep this directory private. Run
+`talaria remote logout <name>` to end the login on the gateway and delete the
+local credentials, or `talaria remote remove <name>` to remove the saved remote
+as well. The local credentials are deleted even if the gateway does not confirm
+the end of the login. Talaria then says that it may [stay valid until it
+expires](remote-gateways.md#what-a-sign-out-ends).
 
 **Terminal integration.** When running in [Herdr](herdr-seat.md), Talaria can
 report session state to the terminal and write a temporary file under
@@ -148,6 +155,12 @@ report session state to the terminal and write a temporary file under
 Set `[herdr] report_state = false` to disable both.
 
 ## Before you share anything
+
+A clip from `talaria flight clip` is a recording of your screen. Only credentials are removed from it. Prompts, replies, tool
+output, names and paths stay in it, and so do the notes of your bookmarks. Talaria shows every line and every note before it
+writes the file, never shortened, and writes nothing until you type `yes` or pass `--yes`. The file has owner-only permissions
+(Unix mode `0600`), lies outside the flight store and is not removed with your flights. Talaria uploads nothing and makes no
+link to share. To share the course of a session without its text, use `talaria flight report` instead.
 
 Review exported transcripts, logs and [flight reports](formats/flight-report-v1.md)
 before sharing them. Talaria writes reports locally and leaves uploading to you.

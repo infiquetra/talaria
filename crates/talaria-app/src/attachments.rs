@@ -67,11 +67,14 @@ pub enum KeyRoute {
     PassToComposer,
 }
 
-/// How a live label is drawn.
+/// How a part of the draft is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelStyle {
     /// A live label.
     Accent,
+    /// The name of a chosen skill. It looks like a label and is text like any other: Backspace
+    /// takes one letter of it.
+    Name,
     /// An image that is still uploading.
     Dimmed,
 }

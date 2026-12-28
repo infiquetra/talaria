@@ -101,7 +101,9 @@ impl TokenStore {
         temp.as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|_| self.io())?;
-        let bytes = zeroize::Zeroizing::new(json!({"version":1,"access_token":tokens.access.0,"refresh_token":tokens.refresh.0,"expires_at":tokens.expires_at,"provider":tokens.provider,"user_id":tokens.user_id,"saved_at":tokens.saved_at}).to_string());
+        // Releases that know no login id read this version too and skip the key.
+        let login_id = tokens.login_id.as_ref().map(|id| &id.0);
+        let bytes = zeroize::Zeroizing::new(json!({"version":1,"access_token":tokens.access.0,"refresh_token":tokens.refresh.0,"login_id":login_id,"expires_at":tokens.expires_at,"provider":tokens.provider,"user_id":tokens.user_id,"saved_at":tokens.saved_at}).to_string());
         temp.write_all(bytes.as_bytes()).map_err(|_| self.io())?;
         temp.as_file().sync_all().map_err(|_| self.io())?;
         #[cfg(feature = "test-support")]
@@ -143,6 +145,7 @@ pub(crate) fn decode(value: &Value) -> Option<TokenSet> {
         expires_at: value["expires_at"].as_i64()?,
         provider: text("provider")?,
         user_id: text("user_id")?,
+        login_id: text("login_id").map(Secret),
         saved_at: value["saved_at"].as_i64().unwrap_or_else(super::now),
     })
 }

@@ -45,6 +45,9 @@ Esc closes the list and clears a lone `/`. A longer command stays in the compose
 and editing it opens the list again. When a built-in command and a Hermes skill
 share a name, the transcript gives the command for running the skill once per session.
 
+The names of skills also complete [inside a prompt](#a-skill-inside-a-prompt), and a search finds
+[settings of Hermes](#settings-in-the-slash-list) below the commands.
+
 In an overlay, Ctrl+C interrupts the foreground turn and preserves the current
 selection or text field. If setup is running its own agent while the foreground
 conversation is idle, Ctrl+C interrupts that agent and leaves setup open.
@@ -323,6 +326,46 @@ The optional work panel shows the status row's attention count, the focused sess
 turn and explicit verdict, its task checklist, and its agents. The waiting requests come from
 the fleet queue used by Alt+A; running and queued agents come from the focused session's tree.
 The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the checklist.
+
+## A skill inside a prompt
+
+Type `/` and the first letters of a skill anywhere in a prompt, such as `rewrite this page with /hum`.
+The list shows the skills that match, and no commands, because commands work only at the start of
+the message. Tab puts the selected name in. Up, Down and Esc work as in the slash list.
+**Enter sends your text as it stands**, also when a row is selected.
+
+A name that you put in with Tab stands out, and Hermes gets the text of that skill
+with your prompt. When the turn starts, the conversation says `Skill loaded: /humanizer`. Your words
+arrive as you typed them. A name that you typed without Tab stays plain text, and so does one
+that you changed afterwards. Delete the name, and nothing is loaded. You can put in up to five skills.
+
+The list opens only for a `/` after a space or at the start of a line, with a letter behind it, and
+only while a skill matches. Paths, dates, fractions, web addresses, pasted text and text between backticks do not open
+it. After Esc it stays closed for that word.
+
+It works in the same way with a prompt that you queue, send now, steer or edit in the queue; after a
+steer the conversation says only that you steered. If Hermes cannot load a skill, nothing is sent:
+the prompt comes back into the composer with the reason, and the next Enter sends it without the
+skill. When Hermes does not answer or the connection is lost, the prompt comes back with its skill.
+
+Four things to know:
+
+- After a restart of Talaria, a prompt from the history holds its names as plain text. Choose them again with Tab.
+- Bundles of skills work only at the start of a message.
+- A prompt that Hyper sends loads no other skill. Talaria says so when you send it.
+- A skill that has the name of a Hermes command, such as `review`, is not in the list.
+  `/skill review` at the start of a message runs it.
+
+## Settings in the slash list
+
+A search such as `/theme` or `/bell` also finds the settings that `/config` shows, by key and
+description. They stand below the commands, each with the tag `Hermes setting`. They change Hermes:
+`display.skin` is the look of Hermes's own command line, for example, and Talaria's look is `/theme`.
+Go down to a setting and press Enter to open `/config` on that row; Esc there leads back to the
+conversation. Enter without going down runs the command at the top, as before.
+
+Talaria reads the settings once, when you first search. If that fails, the list says that they are missing
+and shows the commands as usual.
 
 ## At session start
 
@@ -786,6 +829,34 @@ paused.
 A job that runs says "running now", wherever the run was started. Ctrl+X asks, and then Hermes
 stops the run at its next check. The list says "stopping…" until Hermes reports that the run has
 ended, and the history shows it as stopped. The schedule stays as it is.
+
+### Finished runs in the Inbox
+
+A job whose delivery is **Inbox** puts each finished run into Hermes's Inbox. Choose it in the form,
+under the delivery targets. Tab in the list of jobs switches to the Inbox and back, and the first
+line of both says how many runs are unread. Talaria shows the newest 200 runs, and Hermes counts the
+unread ones among them, so "200+" means that there may be more. Hermes before 1.0 has no Inbox, and
+then nothing of this is on the screen.
+
+New runs appear by themselves while `/cron` is open. Talaria asks when Hermes reports a change, and
+never on a timer. Ctrl+R asks at once.
+
+- **Open.** Enter opens the session of the selected run. It counts as read once it is open; a
+  run that could not be opened stays unread. A run that still goes on opens when it has finished.
+- **Mark as unread.** Ctrl+U puts the mark back.
+- **Other clients.** The marks are Hermes's, so Hermes Desktop and other terminals share them.
+
+What a message to such a run does depends on how you reach Hermes, and Talaria says it when
+the run opens:
+
+- **On a local gateway** Hermes answers no messages there. `/clear` starts a new chat.
+- **On a gateway that you signed in to**, the first message turns the run into an ordinary chat, for
+  everybody and for good. Talaria asks once before it sends it: "This turns the scheduled run into a
+  chat. Send?" Press `y` to send it, or `n` or Esc to get your text back. Enter does not answer.
+- **A run that somebody already continued**, in Hermes Desktop for example, is an ordinary chat.
+  Hermes answers there, and Talaria asks nothing.
+
+`talaria -p --resume <id>` has nobody to ask, so it sends what you give it.
 
 ## MCP servers
 

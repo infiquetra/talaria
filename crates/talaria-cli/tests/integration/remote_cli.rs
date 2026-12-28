@@ -144,7 +144,7 @@ fn seed(home: &Path, gateway_url: &str) {
         .as_secs()
         + 11 * 3600;
     let file = token_dir.join("work.json");
-    std::fs::write(&file,serde_json::json!({"version":1,"access_token":"SENTINEL-access","refresh_token":"SENTINEL-refresh","expires_at":expires,"provider":"basic","user_id":"fixture","saved_at":1}).to_string()).unwrap();
+    std::fs::write(&file,serde_json::json!({"version":1,"access_token":"SENTINEL-access","refresh_token":"SENTINEL-refresh","expires_at":expires,"provider":"basic","user_id":"fixture","saved_at":1,"login_id":"SENTINEL-login"}).to_string()).unwrap();
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let remotes_path = home.join("remotes.toml");
     let mut table: toml::Table =
@@ -192,19 +192,18 @@ fn add_list_status_logout_remove() {
     assert!(text.contains("provider: basic\n"));
     assert!(text.contains("expires: in "));
     assert!(!text.contains("SENTINEL-"), "status leaked a sentinel");
+    let logout = run(home.path(), &["remote", "logout", "work"]);
+    assert_eq!(logout.status.code(), Some(0));
     assert_eq!(
-        run(home.path(), &["remote", "logout", "work"])
-            .status
-            .code(),
-        Some(0)
+        String::from_utf8_lossy(&logout.stdout),
+        "Signed out of work. The login has ended on the gateway too.\n"
     );
-    assert!(
-        !home
-            .path()
-            .join("remote-credentials")
-            .join(SIGN_IN)
-            .join("remote-tokens/work.json")
-            .exists()
+    assert!(!token_file(home.path()).exists());
+    let again = run(home.path(), &["remote", "logout", "work"]);
+    assert_eq!(again.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&again.stdout),
+        "Not signed in to work.\n"
     );
     let list = run(home.path(), &["remote", "list"]);
     assert!(String::from_utf8_lossy(&list.stdout).contains("signed out"));
@@ -226,6 +225,194 @@ fn add_list_status_logout_remove() {
             .code(),
         Some(2)
     );
+}
+
+/// A configuration folder that is signed in to `gateway` as `work`.
+fn signed_in(gateway: &Gateway) -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("remotes.toml"),
+        format!("[remotes.work]\nurl = {:?}\n", gateway.base),
+    )
+    .unwrap();
+    seed(home.path(), &gateway.base);
+    home
+}
+
+/// Both streams of a command, which must not show a token or the id of a login.
+fn shown(output: &Output) -> String {
+    let text = [&output.stdout, &output.stderr]
+        .map(|stream| String::from_utf8_lossy(stream))
+        .concat();
+    assert!(!text.contains("SENTINEL-"));
+    text
+}
+
+const NOT_CONFIRMED: &str =
+    "The gateway did not confirm it, so the login may stay valid there until it expires.\n";
+
+#[test]
+fn signing_out_makes_a_copied_token_worthless() {
+    let gateway = Gateway::start();
+    let (home, copy) = (signed_in(&gateway), signed_in(&gateway));
+    let removed = run(home.path(), &["remote", "remove", "work"]);
+    assert_eq!(removed.status.code(), Some(0));
+    assert_eq!(
+        shown(&removed),
+        "Removed work. The login has ended on the gateway too.\n"
+    );
+    let status = run(copy.path(), &["remote", "status", "work"]);
+    assert_eq!(status.status.code(), Some(1));
+    let text = shown(&status);
+    assert!(
+        text.contains("the sign-in for work") && text.contains("has ended"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Next step: run talaria remote login work"),
+        "{text}"
+    );
+    assert!(!token_file(copy.path()).exists());
+    let logout = run(copy.path(), &["remote", "logout", "work"]);
+    assert_eq!(shown(&logout), "Not signed in to work.\n");
+}
+
+const ENDED: &str = "Signed out of work. The login has ended on the gateway too.\n";
+
+#[test]
+fn signing_out_of_a_dashboard_ends_the_login_there_too() {
+    for expired in [false, true] {
+        let gateway = Gateway::start_with(&["--logout", "dashboard"]);
+        let (home, copy) = (signed_in(&gateway), signed_in(&gateway));
+        if expired {
+            expire_sign_in(home.path());
+        }
+        let logout = run(home.path(), &["remote", "logout", "work"]);
+        assert_eq!(shown(&logout), ENDED);
+        assert!(!token_file(home.path()).exists());
+        let status = run(copy.path(), &["remote", "status", "work"]);
+        assert_eq!(status.status.code(), Some(1));
+        assert!(shown(&status).contains("has ended"));
+    }
+}
+
+#[test]
+fn signing_out_of_a_login_that_is_already_over_does_not_call_it_open() {
+    for expired in [false, true] {
+        // As after a sign-out that was killed between the gateway's answer and the deletion.
+        let gateway = Gateway::start();
+        let (home, copy) = (signed_in(&gateway), signed_in(&gateway));
+        assert_eq!(
+            shown(&run(home.path(), &["remote", "logout", "work"])),
+            ENDED
+        );
+        if expired {
+            expire_sign_in(copy.path());
+        }
+        assert_eq!(
+            shown(&run(copy.path(), &["remote", "logout", "work"])),
+            ENDED
+        );
+        assert!(!token_file(copy.path()).exists());
+    }
+}
+
+#[test]
+fn a_sign_out_that_the_gateway_does_not_confirm_says_so_and_deletes_here() {
+    for args in [
+        &["--no-logout"][..],
+        &["--logout", "404"],
+        &["--logout", "500"],
+        &["--logout", "not-revoked"],
+        &["--logout", "not-revoked", "expired"],
+        &["--logout", "no-answer"],
+        &["unreachable"],
+        &["without an id"],
+    ] {
+        let mut gateway = Gateway::start_with(args);
+        let home = signed_in(&gateway);
+        let file = token_file(home.path());
+        if args == ["unreachable"] {
+            gateway.child.kill().unwrap();
+            gateway.child.wait().unwrap();
+        }
+        if args == ["without an id"] {
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("login_id", "unknown_key")).unwrap();
+        }
+        if args.ends_with(&["expired"]) {
+            expire_sign_in(home.path());
+        }
+        let started = std::time::Instant::now();
+        let logout = run(home.path(), &["remote", "logout", "work"]);
+        assert!(started.elapsed() < Duration::from_secs(9), "{args:?}");
+        assert_eq!(logout.status.code(), Some(0), "{args:?}");
+        assert_eq!(
+            shown(&logout),
+            format!("Signed out of work. {NOT_CONFIRMED}"),
+            "{args:?}"
+        );
+        assert!(!file.exists(), "{args:?}");
+        let list = shown(&run(home.path(), &["remote", "list"]));
+        assert!(list.contains("signed out"), "{args:?}: {list}");
+    }
+}
+
+#[test]
+fn a_sign_out_that_is_killed_while_it_waits_can_be_done_again() {
+    let gateway = Gateway::start_with(&["--logout", "no-answer"]);
+    let home = signed_in(&gateway);
+    let file = token_file(home.path());
+    let before = std::fs::read(&file).unwrap();
+    let mut cmd = support::talaria(&["remote", "logout", "work"], home.path());
+    cmd.env("TALARIA_CONFIG_DIR", home.path());
+    let mut child = cmd.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(child.try_wait().unwrap().is_none(), "it waits");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(std::fs::read(&file).unwrap() == before);
+    let list = shown(&run(home.path(), &["remote", "list"]));
+    assert!(list.contains("signed in"), "{list}");
+    let logout = run(home.path(), &["remote", "logout", "work"]);
+    assert_eq!(
+        shown(&logout),
+        format!("Signed out of work. {NOT_CONFIRMED}")
+    );
+    assert!(!file.exists());
+}
+
+#[test]
+fn status_and_usage_tell_an_ended_sign_in_from_a_provider_that_is_down() {
+    for (answer, words, kept) in [
+        ("401", "has ended", false),
+        ("409", "already in use", true),
+        ("503", "is unreachable (HTTP 503)", true),
+    ] {
+        for (args, code) in [
+            (["remote", "status", "work"], 1),
+            // The gateway is one part of this report. The rest needs none.
+            (["usage", "--remote", "work"], 0),
+        ] {
+            let gateway = Gateway::start_with(&["--refresh-status", answer]);
+            let home = signed_in(&gateway);
+            expire_sign_in(home.path());
+            let result = run(home.path(), &args);
+            let text = shown(&result);
+            assert_eq!(
+                result.status.code(),
+                Some(code),
+                "{args:?} {answer}: {text}"
+            );
+            assert!(text.contains(words), "{args:?} {answer}: {text}");
+            assert_eq!(
+                text.contains("talaria remote login work"),
+                answer != "503",
+                "{args:?} {answer}: {text}"
+            );
+            assert_eq!(token_file(home.path()).exists(), kept, "{args:?} {answer}");
+        }
+    }
 }
 
 #[test]
@@ -299,11 +486,14 @@ fn configure_remote(home: &Path, gateway: &Gateway) -> std::path::PathBuf {
     config
 }
 
-fn expire_sign_in(home: &Path) {
-    let file = home
-        .join("remote-credentials")
+fn token_file(home: &Path) -> std::path::PathBuf {
+    home.join("remote-credentials")
         .join(SIGN_IN)
-        .join("remote-tokens/work.json");
+        .join("remote-tokens/work.json")
+}
+
+fn expire_sign_in(home: &Path) {
+    let file = token_file(home);
     let mut tokens: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     tokens["expires_at"] = 1.into();
@@ -338,6 +528,36 @@ fn remote_headless_requires_sign_in_without_opening_a_browser() {
                     .contains("Next step: talaria remote login work")
             );
         }
+    }
+}
+
+#[test]
+fn remote_headless_says_why_the_sign_in_could_not_be_renewed() {
+    let login = "talaria remote login work";
+    for (answer, words, next_step, kept) in [
+        ("401", "has ended", login, false),
+        ("409", "already in use", login, true),
+        ("503", "provider is unreachable", "Try again later.", true),
+        ("gone", "could not refresh", "Try again later.", true),
+    ] {
+        let mut gateway = Gateway::start_with(&["--refresh-status", answer]);
+        let home = tempfile::tempdir().unwrap();
+        let config = configure_remote(home.path(), &gateway);
+        seed(&config, &gateway.base);
+        expire_sign_in(&config);
+        if answer == "gone" {
+            gateway.child.kill().unwrap();
+            gateway.child.wait().unwrap();
+        }
+        let args = ["--remote", "work", "-p", "ping", "--output-format", "json"];
+        let result = headless(home.path(), &args);
+        assert_eq!(result.status.code(), Some(4), "{answer}");
+        let text = String::from_utf8_lossy(&result.stderr);
+        assert!(text.contains(words), "{answer}: {text}");
+        assert!(!text.contains("not signed in"), "{answer}: {text}");
+        let body: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(body["error"]["next_step"], next_step, "{answer}");
+        assert_eq!(token_file(&config).exists(), kept, "{answer}");
     }
 }
 

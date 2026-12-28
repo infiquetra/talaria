@@ -51,7 +51,8 @@ In all other cases Talaria asks as before, and one line says why:
 - a plan from a file (`/hyper from-plan`), also after the agent changed it in the chat;
 - a prompt that a model wrote (the grey suggestion) or that you dictated;
 - a turn that nobody started here: a scheduled job, a message from another program, a goal that goes on by itself, the notice
-  that a run has ended. A follow-up run therefore always asks;
+  that a run has ended. When the agent writes a follow-up plan in such a turn, Talaria names it in one line, and `/hyper plan`
+  opens it for your approval;
 - a prompt that Hermes joined with others that waited, or that got another message while the agent worked on it;
 - a plan that another window asked for, also with the same words;
 - a plan that got ready while you were in another session, if the agent worked on anything else after it: that turn can have
@@ -96,7 +97,7 @@ Each start leaves one notice in the conversation:
 Started under your yes for this session: the plan fix-parser (run 01JB2X9Q4M8Z7K3T5V6W8Y0A1C)
 2 agents: small-model on provider-one · at most 500,000 tokens
 Check: cargo test --workspace
-The plan is /home/me/.talaria/drafts/5d2c….plan.json
+The plan is …/.talaria/drafts/5d2c….plan.json
 /workflows opens the run, and Shift+X stops it there.
 ```
 

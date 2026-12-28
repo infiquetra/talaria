@@ -6,7 +6,9 @@
 //! [`AppMessage`]; the loop itself never waits on the network.
 
 pub mod choice;
+mod prompt_skills;
 mod session_yes;
+mod settings_search;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -349,6 +351,8 @@ pub enum UserAction {
     ModelFilterPaste(String),
     SelectModelRow(talaria_core::models::RowKey),
     ModelConfirm(ConfirmKey),
+    /// Whether to send the first message to a scheduled run.
+    FirstReply(ConfirmKey),
     /// The composer sent this text.
     Submit(String),
     /// The composer sent pasted text as a plain prompt without slash or shell routing.
@@ -500,6 +504,8 @@ pub struct View<'a> {
     pub layout: &'a talaria_core::layout::LayoutState,
     /// The usage-limit card, while its session is the one in front.
     pub usage_limit: Option<&'a UsageLimitCard>,
+    /// A message to the scheduled run in front waits for a yes, because it turns the run into a chat.
+    pub first_reply: bool,
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
     pub menu_fleet_enabled: bool,
@@ -1139,6 +1145,8 @@ pub struct AppState {
     pending_host: Option<Box<HostSwitch>>,
     /// The launch dialed a remote gateway. Voice must not ask that gateway to record or speak.
     remote_gateway: bool,
+    /// The scheduled runs that the person wrote to, and what waits for a yes.
+    first_replies: crate::first_reply::FirstReplies,
     /// Host of that gateway, when it is not a loopback address.
     remote_host: Option<String>,
     /// The remote gateway's name and `--cwd`, for the commands printed after a quit.
@@ -1318,6 +1326,9 @@ pub struct AppState {
     pub draft: String,
     /// Slash palette. Closed until a slash draft opens it. Issue #223.
     pub palette: PaletteState,
+    /// Skills that prompts name after their first word.
+    prompt_skills: Box<prompt_skills::SkillPrompts>,
+    settings_read: Box<settings_search::SettingsRead>,
     /// The open `/theme` or `/skin` selector.
     pub choice: Option<choice::Selector>,
     /// A skin preview that changed, or may change, the profile's skin.
@@ -1621,6 +1632,7 @@ impl AppState {
             host_target: HostTarget::Local,
             pending_host: None,
             remote_gateway: false,
+            first_replies: crate::first_reply::FirstReplies::default(),
             bare_launch_uses_remote: false,
             remote_host: None,
             remote_target: None,
@@ -1770,6 +1782,8 @@ impl AppState {
             masked: Vec::new(),
             draft: String::new(),
             palette: PaletteState::closed(),
+            prompt_skills: Box::default(),
+            settings_read: Box::default(),
             choice: None,
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
@@ -1928,6 +1942,7 @@ impl AppState {
             flight_why: self.flight_why.text(),
             layout: &self.layout,
             usage_limit: usage_limit_in_front(self),
+            first_reply: is_first_reply_waiting(self),
             corrections: correction_views(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote_gateway: self.remote_gateway,
@@ -2885,6 +2900,16 @@ pub enum AppMessage {
         typed: String,
         outcome: CommandOutcome,
     },
+    /// Hermes answered the request for the skills of a prompt.
+    SkillsLoaded {
+        id: u64,
+        result: Result<Value, talaria_core::commands::outcome::ErrorView>,
+    },
+    /// The settings that the slash list searches. `None` when they could not be read.
+    SettingsRead {
+        request: u64,
+        index: Option<Arc<talaria_core::settings::SettingsIndex>>,
+    },
     /// A rewind input from the current session.
     Rewind(talaria_core::rewind::RewindInput),
     /// A rewind call's reply, bound to the session that issued it.
@@ -2943,6 +2968,12 @@ pub enum AppMessage {
     },
     AttachmentTick(Instant),
     DraftSynced {
+        text: String,
+        caret: usize,
+    },
+    /// The composer holds a text that the program put there: a prompt that comes back, one from
+    /// the history, or one that is edited. It has the skills again that it was sent with.
+    DraftLoaded {
         text: String,
         caret: usize,
     },
@@ -3448,6 +3479,19 @@ pub enum AppEffect {
     RunCommand {
         session_id: String,
         typed: String,
+    },
+    /// Ask Hermes (`slash.exec`) for the message that holds the skills a prompt names. It runs
+    /// nothing.
+    LoadSkills {
+        id: u64,
+        session_id: String,
+        typed: String,
+    },
+    /// Read which settings `/config` shows, for the search in the slash list.
+    ReadSettings {
+        request: u64,
+        profile: String,
+        home: PathBuf,
     },
     /// Check whether Hermes suppresses routine tool receipts.
     CheckToolProgress {
@@ -4132,6 +4176,15 @@ fn cron_not_connected(effect: CronEffect) -> Option<CronInput> {
             seq,
             result: Err(cron::RestFailure::NotSent(reason)),
         },
+        CronEffect::InboxList { seq } => CronInput::InboxListed {
+            seq,
+            result: Err(cron::InboxFailure::Call(cron::CallFailure::NotSent(reason))),
+        },
+        CronEffect::InboxRead { session_id, read } => CronInput::InboxMarked {
+            session_id,
+            read,
+            result: Err(cron::InboxFailure::Call(cron::CallFailure::NotSent(reason))),
+        },
         _ => return None,
     })
 }
@@ -4675,21 +4728,24 @@ fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
                 RebuildMode::AfterRewind { notice },
             )),
             RewindEffect::ReturnPrompt { text, attachments } => {
+                state.prompt_skills.draft.remember_message(&text);
                 // A routed prompt comes back as typed; sending it routes it again.
                 let text = talaria_core::hivecode::shown_text(&text).to_owned();
                 effects.extend(return_prompt(state, text, attachments));
             }
             RewindEffect::Submit(text) => {
                 let submission_id = state.next_submission_id();
+                let display = talaria_core::hivecode::shown_text(&text).to_owned();
+                state.prompt_skills.draft.remember_message(&text);
                 if let Some(owner) = state.rewind_owner.clone() {
                     state
                         .retry
-                        .insert(submission_id.clone(), (owner, text.clone()));
+                        .insert(submission_id.clone(), (owner, display.clone()));
                 }
                 effects.extend(reduce(
                     state,
                     Event::Submit {
-                        display: talaria_core::hivecode::shown_text(&text).to_owned(),
+                        display,
                         text,
                         submission_id,
                         attachments: Vec::new(),
@@ -4738,6 +4794,7 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
             crate::switch::BRANCH_BUSY_TEXT.to_owned(),
         ])];
     }
+    state.prompt_skills.draft.remember_message(text);
     let prefill = ForkPrefill {
         // A routed workflow prompt returns to the composer as typed; sending it routes again.
         text: talaria_core::hivecode::shown_text(text).to_owned(),
@@ -6008,6 +6065,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 return cron_input(state, CronInput::Changed);
             }
             let mut effects = voice_link(state, &event);
+            if matches!(&event, LinkEvent::Inbound { item: Inbound::Event(event), .. }
+                if event.frame.type_name() == Some("sessions.changed"))
+                && state.cron.state.as_ref().is_some_and(|cron| cron.is_open())
+            {
+                effects.extend(cron_input(state, CronInput::SessionsChanged));
+            }
             effects.extend(workflow_link(state, &event));
             effects.extend(skin_changed(state, &event));
             if is_session_less_skin(&event) {
@@ -6441,6 +6504,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::HivecodeRuns { rows } => hivecode_runs(state, &rows),
         AppMessage::CommandDone { typed, outcome } => command_done(state, &typed, outcome),
+        AppMessage::SkillsLoaded { id, result } => prompt_skills::answered(state, id, result),
+        AppMessage::SettingsRead { request, index } => {
+            settings_search::arrived(state, request, index)
+        }
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::CompactDone {
             request,
@@ -6608,25 +6675,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 .on_tick(&SessionId::new(&opened.session_id), now);
             attachment_effects(effects)
         }
-        AppMessage::DraftSynced { text, caret } => {
-            if text.is_empty() && !state.draft.is_empty() {
-                state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-            }
-            state.draft = text;
-            state.caret = caret;
-            let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
-            if state.draft_literal {
-                effects.extend(close_palette_for_literal_draft(state));
-            } else if state.palette.draft != state.draft {
-                effects.extend(palette_input(
-                    state,
-                    PaletteInput::DraftChanged {
-                        text: state.draft.clone(),
-                        caret,
-                    },
-                ));
-            }
-            effects
+        AppMessage::DraftSynced { text, caret } => draft_synced(state, text, caret),
+        AppMessage::DraftLoaded { text, caret } => {
+            state.prompt_skills.draft.loaded(&text, caret);
+            draft_synced(state, text, caret)
         }
         AppMessage::Permissions(input) => permissions(state, input),
         AppMessage::PermissionsReply {
@@ -6712,9 +6764,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             install,
             reason,
         } => {
-            if std::mem::take(&mut state.cron.switching_run)
-                && let SwitchOutcome::Failed { text } = &outcome
-            {
+            let opens_run = std::mem::take(&mut state.cron.switching_run);
+            if opens_run && let SwitchOutcome::Failed { text } = &outcome {
                 state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
@@ -6727,7 +6778,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 }
                 return effects;
             }
-            switched(state, outcome, install, reason)
+            let mut effects = switched(state, outcome, install, reason);
+            if opens_run && let Some(opened) = &state.opened {
+                let session_id = opened.session_id.clone();
+                effects.extend(cron_input(state, CronInput::RunOpened { session_id }));
+            }
+            effects
         }
         AppMessage::BranchSent { request, outcome } => branch_sent(state, request, outcome),
         AppMessage::Branched { outcome, install } => branched(state, outcome, install),
@@ -6968,13 +7024,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     }
     effects.extend(checklist_effects(state));
     effects.extend(authoring_effects(state));
-    if !turn_running(state) {
+    let is_running = turn_running(state);
+    let is_over = state.planner.turn_over(is_running);
+    if !is_running {
         let owner = plan_owner(state);
-        if state.planner.comes_back(owner.as_ref())
-            && let Some(owner) = owner
-        {
-            let reply = state.planner.may_be_ready(&owner, None);
-            effects.extend(planner_reply(state, reply));
+        let comes_back = state.planner.comes_back(owner.as_ref());
+        if let Some(owner) = owner {
+            if comes_back {
+                let reply = state.planner.may_be_ready(&owner, None);
+                effects.extend(planner_reply(state, reply));
+            }
+            if comes_back || is_over {
+                let reply = state.planner.look_again(&owner);
+                effects.extend(planner_reply(state, reply));
+            }
         }
     }
     redraw |= kanban_before != state.kanban.as_ref().map(|s| s.frame());
@@ -9297,6 +9360,12 @@ fn attachment_event(state: &mut AppState, event: AttachmentEvent) -> Vec<AppEffe
 /// Feed the reducer and turn its effects into executor effects.
 #[inline(never)]
 fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
+    if matches!(event, Event::Submit { .. } | Event::SubmitCommand { .. })
+        && let Some(run) = run_to_ask_about(state)
+    {
+        state.first_replies.hold(run, event);
+        return vec![AppEffect::Redraw];
+    }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
     let Some(opened) = state.opened.as_mut() else {
@@ -9311,6 +9380,131 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     }
     refresh_fleet_warning_count(state);
     effects
+}
+
+/// The session in front under the id that Hermes stores, which a reconnect does not change.
+fn stored_foreground(state: &AppState) -> Option<RowKey> {
+    Some(RowKey {
+        session_id: state.opened.as_ref()?.stored_session_id.clone(),
+        ..foreground_row(state)?
+    })
+}
+
+fn is_first_reply_waiting(state: &AppState) -> bool {
+    stored_foreground(state).is_some_and(|run| state.first_replies.is_waiting(&run))
+}
+
+fn is_scheduled_run(state: &AppState) -> bool {
+    state
+        .opened
+        .as_ref()
+        .is_some_and(|opened| opened.state.is_scheduled_run())
+}
+
+/// Whether a message turns a run from the Inbox into a chat. Hermes does that for a client that
+/// signed in. For a local terminal, and where it has no Inbox, it refuses the message.
+fn replies_convert_runs(state: &AppState) -> bool {
+    let cron = state.cron.state.as_ref();
+    state.remote_gateway && !cron.is_some_and(|cron| cron.has_no_inbox())
+}
+
+/// The run in front, when a message would turn it into a chat and nobody agreed to that yet.
+fn run_to_ask_about(state: &AppState) -> Option<RowKey> {
+    if !replies_convert_runs(state) || !is_scheduled_run(state) {
+        return None;
+    }
+    stored_foreground(state).filter(|run| !state.first_replies.is_agreed(run))
+}
+
+/// The question about the first message was answered. Without a yes it goes back into the
+/// composer.
+fn answer_first_reply(state: &mut AppState, send: bool) -> Vec<AppEffect> {
+    let Some(run) = stored_foreground(state) else {
+        return Vec::new();
+    };
+    let held = state.first_replies.answer(&run, send);
+    let mut effects = vec![AppEffect::Redraw];
+    if send && state.session_gone {
+        effects.push(notice_lines(SESSION_GONE_NOTICE));
+    } else if send && state.link_failed {
+        effects.push(notice_lines(LINK_STOPPED_NOTICE));
+    } else if send && let Some(session_id) = reclaimed_foreground(state) {
+        effects.extend(request_reclaimed_recovery(state, session_id));
+    } else if send {
+        for message in held {
+            effects.extend(reduce(state, message));
+        }
+        return effects;
+    }
+    effects.extend(return_first_reply(state, held));
+    effects
+}
+
+/// Put messages that were not sent back into the composer, with their attachments.
+fn return_first_reply(state: &mut AppState, held: Vec<Event>) -> Vec<AppEffect> {
+    let mut effects = Vec::new();
+    // The latest goes in first, because each one is put before what is there.
+    for message in held.into_iter().rev() {
+        let (Event::Submit {
+            submission_id,
+            display,
+            ..
+        }
+        | Event::SubmitCommand {
+            submission_id,
+            display,
+            ..
+        }) = message
+        else {
+            continue;
+        };
+        state.planner.refused(&submission_id);
+        state.hivecode.submission_failed(&submission_id);
+        state.retry.remove(&submission_id);
+        state.remembered_notes.remove(&submission_id);
+        let payload = state
+            .submitted_attachments
+            .remove(&submission_id)
+            .map(|(_, payload)| payload);
+        if let Some(payload) = &payload {
+            state.attachments.forget_submission(&payload.expanded);
+        }
+        effects.extend(return_held_prompt(state, display, payload));
+    }
+    effects
+}
+
+/// Another client continued the run in front, or this one did with a message.
+fn run_became_a_chat(state: &mut AppState) -> Vec<AppEffect> {
+    let Some(run) = stored_foreground(state) else {
+        return Vec::new();
+    };
+    if state.first_replies.is_agreed(&run) {
+        return Vec::new();
+    }
+    let mut effects = vec![notice_lines(crate::first_reply::NOW_A_CHAT)];
+    let held = state.first_replies.answer(&run, false);
+    effects.extend(return_first_reply(state, held));
+    effects
+}
+
+/// What a person has to know about messages when a scheduled run comes to the front.
+fn scheduled_run_notice(state: &AppState) -> Option<&'static str> {
+    use crate::first_reply::{LOCAL_RUN, REMOTE_RUN, REMOTE_RUN_ANYWHERE};
+    let opened = state
+        .opened
+        .as_ref()
+        .filter(|opened| opened.state.is_scheduled_run())?;
+    if !replies_convert_runs(state) {
+        return Some(LOCAL_RUN);
+    }
+    let cron = state.cron.state.as_ref();
+    let known = cron.is_some_and(|cron| cron.in_inbox(&opened.session_id));
+    Some(if known {
+        REMOTE_RUN
+    } else {
+        REMOTE_RUN_ANYWHERE
+    })
 }
 
 fn charter_input(state: &mut AppState, input: crate::swarm_charter::Input) -> Vec<AppEffect> {
@@ -10260,6 +10454,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::ModelFilterPaste(text) => models_input(state, ModelsInput::PasteFilter(text)),
         UserAction::SelectModelRow(key) => models_input(state, ModelsInput::SelectRow(key)),
         UserAction::ModelConfirm(key) => models_input(state, ModelsInput::Confirm(key)),
+        UserAction::FirstReply(key) => answer_first_reply(state, key == ConfirmKey::Accept),
         UserAction::Fleet(input) => fleet_input(state, input),
         UserAction::FleetOpen => open_fleet_view(state),
         UserAction::OpenInPane { key, title } => {
@@ -10341,6 +10536,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         }
         UserAction::Submit(text) => {
             count_run(state, &text);
+            // The composer has taken the draft with the skills that were chosen for it.
+            prompt_skills::note_sent(state, &text);
+            state.prompt_skills.draft.edited("", 0);
             if let Some(Ok((action @ (LocalAction::Layout | LocalAction::Mark), argument))) =
                 local_line(&text)
             {
@@ -10372,6 +10570,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             effects
         }
         UserAction::SubmitLiteral(text) => {
+            prompt_skills::note_sent(state, &text);
             state.draft.clear();
             state.caret = 0;
             state.draft_literal = false;
@@ -10599,6 +10798,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 state.attachments.on_edit(&state.draft, caret, typed, now)
             };
             let mut effects = attachment_effects(effects);
+            let input = prompt_skills::follow(state, typed, recalled || !typed);
             if state.draft_literal {
                 effects.extend(close_palette_for_literal_draft(state));
             } else {
@@ -10607,10 +10807,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                         text: state.draft.clone(),
                     }
                 } else {
-                    PaletteInput::DraftChanged {
-                        text: state.draft.clone(),
-                        caret,
-                    }
+                    input
                 };
                 effects.extend(palette_input(state, input));
             }
@@ -10625,6 +10822,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         } => {
             state.draft = text;
             state.caret = caret;
+            let _ = prompt_skills::follow(state, false, false);
             if state.opened.is_none() {
                 return vec![notice_lines("No session is open yet.")];
             }
@@ -10763,6 +10961,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
 fn paste(state: &mut AppState, text: String, draft: String, caret: usize) -> Vec<AppEffect> {
     state.draft = draft;
     state.caret = caret;
+    let _ = prompt_skills::follow(state, false, false);
     let Some(opened) = &state.opened else {
         return vec![AppEffect::Attachment(AttachmentEffect::EditDraft {
             range: caret..caret,
@@ -10810,14 +11009,15 @@ fn settled_interrupt(state: &mut AppState) -> Vec<AppEffect> {
 }
 
 /// Keys in the foreground: an open palette takes Enter and Esc before the composer and the
-/// turn do, so Esc closes the palette and never interrupts a running turn.
+/// turn do, so Esc closes the palette and never interrupts a running turn. The list inside a
+/// prompt leaves Enter to the prompt, which is sent as it stands.
 fn foreground_key(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
     if !state.palette.open {
         return user_action(state, action);
     }
     match action {
         UserAction::InterruptKey => palette_input(state, PaletteInput::Escape),
-        UserAction::Submit(text) => palette_enter(state, text),
+        UserAction::Submit(text) if !state.palette.in_prompt() => palette_enter(state, text),
         other => user_action(state, other),
     }
 }
@@ -10836,6 +11036,7 @@ fn count_run(state: &mut AppState, line: &str) {
 /// Apply one palette input and turn its completion request into an executor effect. The
 /// draft and run effects come back for the caller, which knows what the composer holds.
 fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<PaletteEffect>) {
+    settings_search::follow_profile(state);
     let pending = state.palette.request_id;
     let ctx = PaletteContext {
         catalog: state.commands.catalog.as_ref(),
@@ -10862,6 +11063,7 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
         }
@@ -10870,6 +11072,34 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
         effects.insert(0, AppEffect::CancelCompletion);
     }
     (effects, rest)
+}
+
+/// The composer holds `text` now, and nobody typed it.
+fn draft_synced(state: &mut AppState, text: String, caret: usize) -> Vec<AppEffect> {
+    if text.is_empty() && !state.draft.is_empty() {
+        state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
+    }
+    state.draft = text;
+    state.caret = caret;
+    let _ = prompt_skills::follow(state, false, false);
+    let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
+    if state.draft_literal {
+        effects.extend(close_palette_for_literal_draft(state));
+    } else if state.palette.draft != state.draft {
+        effects.extend(palette_input(
+            state,
+            PaletteInput::DraftChanged {
+                text: state.draft.clone(),
+                caret,
+            },
+        ));
+    }
+    effects
+}
+
+/// The composer took a text that was offered to it.
+fn draft_offered(state: &mut AppState, text: String, caret: usize) -> Vec<AppEffect> {
+    update(state, AppMessage::DraftLoaded { text, caret })
 }
 
 /// The composer will hold `text`: load it and let the palette follow.
@@ -10952,7 +11182,29 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::ReplaceDraft { text } => replace = Some(text),
-            PaletteEffect::RequestCompletion { .. } | PaletteEffect::Redraw => {}
+            PaletteEffect::PutSkill { range, name, text } => {
+                let skills = &mut state.prompt_skills.draft;
+                skills.choose(range.clone(), &name, &text);
+                return vec![AppEffect::Attachment(AttachmentEffect::EditDraft {
+                    range,
+                    text,
+                })];
+            }
+            PaletteEffect::OpenSetting { key } => {
+                state.draft.clear();
+                let (mut effects, _) = palette(
+                    state,
+                    PaletteInput::DraftChanged {
+                        text: String::new(),
+                        caret: 0,
+                    },
+                );
+                effects.extend(settings_search::open(state, key));
+                return effects;
+            }
+            PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::ReadSettings
+            | PaletteEffect::Redraw => {}
         }
     }
     let Some(text) = replace else {
@@ -10972,7 +11224,7 @@ fn palette_input(state: &mut AppState, input: PaletteInput) -> Vec<AppEffect> {
             _ => close_palette_for_literal_draft(state),
         };
     }
-    if let PaletteInput::DraftChanged { text, .. } = &input {
+    if let PaletteInput::DraftChanged { text, .. } | PaletteInput::Typed { text, .. } = &input {
         state.draft.clone_from(text);
     }
     let (mut effects, produced) = palette(state, input);
@@ -12334,6 +12586,8 @@ fn forget_host_sessions(state: &mut AppState) {
     state.retry_returns.clear();
     state.submitted_attachments.clear();
     state.failed_attachments.clear();
+    *state.prompt_skills = prompt_skills::SkillPrompts::default();
+    settings_search::forget(state);
     state.side_drafts.clear();
     state.usage_limit = None;
     state.usage_limit_request = None;
@@ -12379,6 +12633,33 @@ fn forget_host_sessions(state: &mut AppState) {
     drop_peek_worker(state);
     state.delegation_cards = Default::default();
     state.subagents = None;
+}
+
+// These two futures hold a whole working copy. Built inside `apply`, they would take their room on
+// its stack for every message.
+#[inline(never)]
+fn spawn_switch(executor: &Executor, state: &AppState, key: RowKey) {
+    let mut copy = state.working_copy();
+    executor.send_later(async move {
+        let outcome = crate::switch::switch_foreground(&mut copy, key).await;
+        let reason = copy.switch_reason.take();
+        let install = copy.into_install();
+        AppMessage::Switched {
+            outcome,
+            install,
+            reason,
+        }
+    });
+}
+
+#[inline(never)]
+fn spawn_branch_child(executor: &Executor, state: &AppState, receipt: Value, name: Option<String>) {
+    let mut copy = state.working_copy();
+    executor.send_later(async move {
+        let outcome = crate::switch::open_branch_child(&mut copy, &receipt, name.as_deref()).await;
+        let install = copy.into_install();
+        AppMessage::Branched { outcome, install }
+    });
 }
 
 // Construct the switch and teardown futures only on the paths that need them.
@@ -13741,7 +14022,8 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         return vec![notice_lines(FLEET_ARGUMENT), AppEffect::LoadDraft(text)];
     }
     // A one-shot task follows normal prompt handling, including paste expansion and plan binding.
-    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) {
+    let skills = state.prompt_skills.draft.names(&text);
+    let slash = if talaria_core::hivecode::is_explicit_prompt(&text) || !skills.is_empty() {
         Slash::NotSlash
     } else if let Some(command) = local_line(&text) {
         return match command {
@@ -13866,6 +14148,12 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             }
             bind_hivecode_plan(state, &mut actions, &text);
             let mut effects = hivecode_actions(state, actions);
+            if !skills.is_empty() {
+                effects.push(notice_lines(&format!(
+                    "Hyper sent this prompt, so {} was not loaded.",
+                    skills.join(" and ")
+                )));
+            }
             // A routed prompt checks the local setup on the side; the prompt does not wait.
             if state.hivecode.status_input(Some(&session))
                 && let Some(check) = state.hivecode.setup_check(&session)
@@ -14191,7 +14479,8 @@ fn correction_steer_done(
                 opened.state.queue.in_flight = None;
             }
             let resend = steer_submission
-                .filter(|_| holds_flight && may_send && correction_denial_open(state, &op.key));
+                .filter(|_| holds_flight && may_send && correction_denial_open(state, &op.key))
+                .filter(|_| run_to_ask_about(state).is_none());
             if let Some(id) = resend {
                 // Hermes confirmed the running turn does not have the text, so it goes out
                 // once as the next prompt. The denial waits for that call.
@@ -14883,6 +15172,22 @@ mod correction_tests {
 
 /// Apply one queue intent to the open session; its calls go to the queue service (#232).
 fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect> {
+    if let QueueIntent::SendDraftNow(text)
+    | QueueIntent::SteerText(text)
+    | QueueIntent::SaveEdit(text) = &intent
+    {
+        prompt_skills::note_sent(state, text);
+    }
+    // A first message to a scheduled run waits for a yes, whichever key sent it.
+    if let QueueIntent::SendDraftNow(text) | QueueIntent::SteerText(text) = &intent
+        && run_to_ask_about(state).is_some()
+    {
+        let mut effects = submit_prose_with_policy(state, text.clone(), state.draft_literal);
+        if is_first_reply_waiting(state) {
+            effects.push(AppEffect::ClearSubmittedDraft(text.clone()));
+        }
+        return effects;
+    }
     let draft = match &intent {
         QueueIntent::SendDraftNow(text) | QueueIntent::SteerText(text) => Some(text.clone()),
         _ => None,
@@ -14918,6 +15223,12 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
             _ => Vec::new(),
         };
     }
+    if let Some(effects) = prompt_skills::queue(state, &mut intent) {
+        return effects;
+    }
+    let Some(opened) = state.opened.as_mut() else {
+        return Vec::new();
+    };
     if !opened.state.queue.busy()
         && let QueueIntent::SendDraftNow(text)
         | QueueIntent::SteerText(text)
@@ -14929,7 +15240,17 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
             Err(notice) => return vec![notice_lines(&notice)],
         }
     }
+    let begins_edit = matches!(intent, QueueIntent::BeginEdit);
     let produced = update_queue(&mut opened.state, intent, &mut ids);
+    if begins_edit && let Some(edit) = &opened.state.queue.edit {
+        // The composer will hold this text, with the skills that the row loads.
+        let skills = &mut state.prompt_skills.draft;
+        if let Some(text) = opened.state.queue.edited_text() {
+            skills.remember_message(text);
+        }
+        skills.loaded(&edit.original_text, edit.original_text.len());
+        state.palette.draft.clone_from(&edit.original_text);
+    }
     let accepted = produced
         .iter()
         .find(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
@@ -15181,7 +15502,17 @@ fn clear_submitted_draft(state: &mut AppState) {
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
 }
 
+/// Send a prompt. One that names skills first gets their text, and later ones wait for it.
 fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+    let names = prompt_skills::names(state, &payload);
+    if prompt_skills::waits(state, &names) {
+        prompt_skills::submit(state, payload, names)
+    } else {
+        send_payload(state, payload)
+    }
+}
+
+fn send_payload(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
     let submission_id = state.next_submission_id();
     let expanded = payload.expanded.clone();
     let owner = foreground_row(state).unwrap_or_else(|| RowKey {
@@ -16071,6 +16402,7 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                 let cells_before = opened.state.cells().len();
                 let tracks_prompts = event_mutates_prompts(&type_name);
                 let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
+                let was_run = opened.state.is_scheduled_run();
                 let produced = apply_inbound_at(
                     &mut opened.state,
                     &session_id,
@@ -16164,6 +16496,9 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                     }
                 }
                 effects.extend(route(state, produced, None));
+                if was_run && !is_scheduled_run(state) {
+                    effects.extend(run_became_a_chat(state));
+                }
                 // The move's fences and the folder come from this session's own events (#237).
                 state
                     .cd_ledger
@@ -16834,6 +17169,10 @@ fn opened_session(
     state.subagents_usage_active = 0;
     let now_ms = state.now_ms;
     let mut background = close_processes(state);
+    let was_run = is_scheduled_run(state);
+    let is_reopened = stored_foreground(state).is_some_and(|old| {
+        old.profile == state.profile && old.session_id == opened.stored_session_id
+    });
     let old_profile = state
         .opened_profile
         .take()
@@ -17183,6 +17522,13 @@ fn opened_session(
     {
         effects.push(notice_lines(&notice));
     }
+    if !is_reopened && let Some(text) = scheduled_run_notice(state) {
+        effects.push(notice_lines(text));
+    } else if (is_reopened && was_run || is_first_reply_waiting(state)) && !is_scheduled_run(state)
+    {
+        // It became a chat while the connection was away, or another session was in front.
+        effects.extend(run_became_a_chat(state));
+    }
     if announce_hivecode {
         state.hivecode.bind(&hivecode_session, &state.profile);
         effects.push(notice_lines(state.hivecode.opened_notice()));
@@ -17283,11 +17629,13 @@ fn return_held_prompt(
     if let Some(payload) = payload {
         state.attachments.chips.restore_payloads(payload.media);
     }
-    state.draft = if state.draft.is_empty() {
-        text
+    if !state.draft.is_empty() {
+        let both = format!("{text}\n{}", state.draft);
+        state.prompt_skills.draft.put_in_front(&text, &both);
+        state.draft = both;
     } else {
-        format!("{text}\n{}", state.draft)
-    };
+        state.draft = text;
+    }
     state.attachments.chips.restore_pastes(&state.draft);
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
@@ -20955,7 +21303,8 @@ fn apply<S: Screen>(
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     let epoch = state.profiles_host_epoch;
     let profile_reply = move |input| AppMessage::HostProfiles { epoch, input };
-    for effect in effects {
+    let mut effects = VecDeque::from(effects);
+    while let Some(effect) = effects.pop_front() {
         match effect {
             AppEffect::Configure {
                 generation,
@@ -22162,7 +22511,7 @@ fn apply<S: Screen>(
                 if let Some((text, caret)) = screen.draft_snapshot() {
                     redraw |= apply(
                         state,
-                        AppMessage::DraftSynced { text, caret },
+                        AppMessage::DraftLoaded { text, caret },
                         screen,
                         executor,
                     );
@@ -22334,7 +22683,17 @@ fn apply<S: Screen>(
                     (executed.events, notice_texts(executed.notices))
                 });
             }
-            AppEffect::OfferDraft(text) => screen.offer_draft(&text),
+            AppEffect::OfferDraft(text) => {
+                screen.offer_draft(&text);
+                // The composer took it: follow it as text that nobody typed.
+                if let Some((text, caret)) = screen.draft_snapshot()
+                    && text != state.draft
+                {
+                    for effect in draft_offered(state, text, caret).into_iter().rev() {
+                        effects.push_front(effect);
+                    }
+                }
+            }
             AppEffect::ClearSubmittedDraft(text) => {
                 if let Some((text, caret)) = screen.clear_submitted_draft(&text) {
                     state.draft_literal = screen.draft_is_literal();
@@ -22930,6 +23289,18 @@ fn apply<S: Screen>(
                     });
                 }
             }
+            AppEffect::LoadSkills {
+                id,
+                session_id,
+                typed,
+            } => {
+                prompt_skills::spawn(executor, state, id, session_id, typed);
+            }
+            AppEffect::ReadSettings {
+                request,
+                profile,
+                home,
+            } => settings_search::spawn(executor, request, profile, home),
             AppEffect::RunCommand { session_id, typed } => {
                 let Some(commands) = &state.command_service else {
                     continue;
@@ -23042,19 +23413,7 @@ fn apply<S: Screen>(
                     });
                 });
             }
-            AppEffect::Switch { key } => {
-                let mut copy = state.working_copy();
-                executor.send_later(async move {
-                    let outcome = crate::switch::switch_foreground(&mut copy, key).await;
-                    let reason = copy.switch_reason.take();
-                    let install = copy.into_install();
-                    AppMessage::Switched {
-                        outcome,
-                        install,
-                        reason,
-                    }
-                });
-            }
+            AppEffect::Switch { key } => spawn_switch(executor, state, key),
             AppEffect::StartInProfile {
                 profile,
                 cwd,
@@ -23163,14 +23522,7 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::OpenBranchChild { receipt, name } => {
-                let mut copy = state.working_copy();
-                executor.send_later(async move {
-                    let outcome =
-                        crate::switch::open_branch_child(&mut copy, &receipt, name.as_deref())
-                            .await;
-                    let install = copy.into_install();
-                    AppMessage::Branched { outcome, install }
-                });
+                spawn_branch_child(executor, state, receipt, name);
             }
             AppEffect::RenameRow {
                 key,
@@ -23619,6 +23971,7 @@ fn sync_attachment_view<S: Screen>(state: &AppState, screen: &mut S, now: Instan
             };
             (range, style)
         })
+        .chain(prompt_skills::highlights(state))
         .collect();
     screen.sync_attachments(AttachmentView {
         mention,
@@ -26301,6 +26654,7 @@ async fn run_inner<S: Screen>(
     for warning in state.voice.take_warnings() {
         outcome.stderr.push_str(&warning);
     }
+    state.held.extend(prompt_skills::unsent(&state));
     outcome.stderr.push_str(&held_text(&state.held));
     for line in unfinished {
         outcome.stderr.push_str(line);
@@ -29290,6 +29644,9 @@ mod settings_reload_key_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod scheduled_run_tests;
 
 #[cfg(test)]
 mod cron_binding_tests {

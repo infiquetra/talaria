@@ -25,6 +25,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "flight_clip.rs"]
+mod clip;
+#[path = "flight_replay.rs"]
+mod replay;
 #[path = "flight_report.rs"]
 mod report;
 
@@ -323,6 +327,42 @@ enum Command {
         /// New JSONL output file outside the flight store.
         #[arg(long)]
         output: PathBuf,
+    },
+    /// Watch the recorded screens of a session in this terminal.
+    ///
+    /// Space pauses, Left and Right step, + and - change the speed, e, a and m jump to the next
+    /// error, approval and mark, q ends. A pause longer than two seconds is shortened.
+    Replay {
+        #[command(flatten)]
+        source: replay::Source,
+        #[command(flatten)]
+        place: replay::Place,
+    },
+    /// Cut a part of a recorded session into a file that plays by itself. Nothing is uploaded.
+    ///
+    /// Shows everything the part contains and writes it after you type yes. The file is an
+    /// asciicast, version 2; "talaria flight replay FILE" plays it. Without a selection it holds
+    /// the whole recording.
+    Clip {
+        #[command(flatten)]
+        source: replay::Source,
+        #[command(flatten)]
+        place: replay::Place,
+        #[command(flatten)]
+        part: clip::Part,
+        #[command(flatten)]
+        range: Range,
+        /// New file outside the flight store.
+        #[arg(
+            long,
+            visible_alias = "output",
+            value_name = "FILE",
+            value_parser = crate::args::required_path
+        )]
+        out: PathBuf,
+        /// Write after showing what the part contains, without asking.
+        #[arg(long)]
+        yes: bool,
     },
     /// Report flight counts, disk usage and configured retention thresholds.
     Status,
@@ -1043,6 +1083,12 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
         eprintln!("talaria flight report needs a terminal to confirm. Use --yes in a script.");
         return Ok(ExitCode::from(2));
     }
+    if matches!(cli.command, Command::Clip { yes: false, .. })
+        && (!io::stdin().is_terminal() || !io::stdout().is_terminal())
+    {
+        eprintln!("talaria flight clip needs a terminal to confirm. Use --yes in a script.");
+        return Ok(ExitCode::from(2));
+    }
     let home = env::var_os("HOME").map(PathBuf::from);
     let loaded = crate::startup_config::get_or_load(home.as_deref());
     let settings = &loaded.config.flight;
@@ -1080,9 +1126,23 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
         show(&mut out, "Flight fork", &outcome.to_json(), cli.json)?;
         return Ok(ExitCode::SUCCESS);
     }
+    if let Command::Replay { source, place } = &cli.command {
+        return replay::run(&root, source, place, settings);
+    }
     let mut out = io::stdout().lock();
     let (title, value) = match cli.command {
-        Command::Fork { .. } => unreachable!(),
+        Command::Fork { .. } | Command::Replay { .. } => unreachable!(),
+        Command::Clip {
+            source,
+            place,
+            part,
+            range,
+            out: path,
+            yes,
+        } => {
+            let part = clip::Wanted { place, part, range };
+            return clip::run(&mut out, &root, &source, &part, &path, yes, settings);
+        }
         Command::Report {
             select,
             output,
