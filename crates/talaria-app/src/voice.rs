@@ -5,7 +5,7 @@ pub mod playback;
 pub mod relay;
 pub mod transport;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +20,49 @@ use talaria_core::voice::{
 use tokio::sync::watch;
 
 const STOP_BUDGET: Duration = Duration::from_millis(500);
+/// How long `Ctrl+Z` waits for the microphone to close before Talaria goes to the background.
+pub const SUSPEND_BUDGET: Duration = Duration::from_secs(2);
+
+/// What the application remembers about voice beside the two state machines.
+#[derive(Default)]
+pub(crate) struct VoiceDesk {
+    /// The last line about voice, with its number.
+    told: Option<(u64, String)>,
+    /// `/voice read on` asked for speech, so replies are read although client voice is off.
+    pub(crate) read_asked: bool,
+    /// The player could not be started: nothing more goes to the speech service.
+    pub(crate) player_failed: bool,
+    /// The sessions, with their profile, that were told that no player is set.
+    pub(crate) no_player_told: BTreeSet<(String, String)>,
+    /// `Ctrl+Z` waits for the microphone until this is dropped.
+    pub(crate) suspend: Option<std::sync::mpsc::Sender<()>>,
+    /// A change of session threw a recording away, and the new session has not said so yet.
+    pub(crate) lost_in_switch: bool,
+}
+
+impl VoiceDesk {
+    /// Keep a line for the full-screen views, which cover the notices of the chat.
+    pub(crate) fn tell(&mut self, text: &str) {
+        if !text.contains('\n') {
+            let number = self.told.as_ref().map_or(0, |(number, _)| *number);
+            self.told = Some((number.wrapping_add(1), text.to_owned()));
+        }
+    }
+
+    pub(crate) fn told(&self) -> Option<(u64, &str)> {
+        self.told
+            .as_ref()
+            .map(|(number, text)| (*number, text.as_str()))
+    }
+}
+
+/// Whether a helper command of `[voice]` was left out.
+#[must_use]
+pub fn helper_unset(command: &[String]) -> bool {
+    command
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+}
 pub const MICROPHONE_WARNING: &str =
     "The gateway microphone may still be recording; it stops on silence or at the recording limit.";
 
@@ -114,6 +157,8 @@ pub struct VoiceService {
     read_aloud: bool,
     speak_max_chars: usize,
     unavailable: bool,
+    /// This Talaria asked the gateway to speak, in whichever session, and has not stopped it.
+    asked_to_speak: bool,
 }
 
 impl Default for VoiceService {
@@ -125,6 +170,7 @@ impl Default for VoiceService {
             read_aloud: false,
             speak_max_chars: 1500,
             unavailable: false,
+            asked_to_speak: false,
         }
     }
 }
@@ -138,6 +184,16 @@ impl VoiceService {
     pub fn configure(&mut self, read_aloud: bool, speak_max_chars: usize) {
         self.read_aloud = read_aloud;
         self.speak_max_chars = speak_max_chars;
+    }
+
+    /// Hermes has one voice for the whole gateway, so the request outlives the session and the
+    /// connection it was made on. Another gateway starts with a new service.
+    pub(crate) fn set_asked_to_speak(&mut self, asked: bool) {
+        self.asked_to_speak = asked;
+    }
+
+    pub(crate) fn asked_to_speak(&self) -> bool {
+        self.asked_to_speak
     }
 
     pub fn open(&mut self, session_id: &str) -> bool {

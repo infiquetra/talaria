@@ -44,12 +44,12 @@ pub fn segment_for(view: &talaria_core::voice::VoiceView) -> Option<VoiceSegment
 /// `REC m:ss` for Starting or Recording.
 #[must_use]
 pub fn recording_segment(elapsed: Duration, read_aloud: bool) -> Option<VoiceSegment> {
+    Some(segment(clock(elapsed), Tone::Warning, read_aloud))
+}
+
+fn clock(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
-    Some(segment(
-        format!("REC {}:{:02}", seconds / 60, seconds % 60),
-        Tone::Warning,
-        read_aloud,
-    ))
+    format!("REC {}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// `voice`, plus ` +read` when reading aloud.
@@ -83,6 +83,72 @@ pub fn label_segment(label: &str, read_aloud: bool) -> Option<VoiceSegment> {
 #[must_use]
 pub fn read_only_segment() -> Option<VoiceSegment> {
     Some(segment("read".into(), Tone::Muted, false))
+}
+
+/// What every full-screen view says about voice in its standing row: the recording with its keys,
+/// or that its words are being written down. A line the person has not seen yet takes the place of
+/// the keys. `None` when there is nothing to say.
+#[must_use]
+pub fn standing_line(
+    view: Option<&talaria_core::voice::VoiceView>,
+    told: Option<&str>,
+    record_key: Option<&str>,
+    columns: usize,
+) -> Option<(String, Tone)> {
+    use talaria_core::voice::VoicePhase;
+    let recording = view.filter(|view| view.recording());
+    let writing = view
+        .filter(|view| matches!(view.phase, VoicePhase::Stopping | VoicePhase::Transcribing))
+        .and_then(|view| {
+            // Client voice keeps the id of its target in the label, which says nothing here.
+            let label = view.label.as_deref().filter(|_| !view.esc_discards);
+            label
+                .and_then(|label| label_segment(label, false))
+                .or_else(|| transcribing_segment(false))
+        });
+    if let Some(told) = told {
+        let (state, tone) = match (recording, &writing) {
+            (Some(view), _) => (clock(view.clock.unwrap_or_default()), Tone::Warning),
+            (None, Some(segment)) => (segment.text.clone(), Tone::Text),
+            (None, None) => (String::new(), Tone::Text),
+        };
+        let gap = if state.is_empty() { "" } else { " · " };
+        return Some((format!(" {state}{gap}{told}"), tone));
+    }
+    let Some(view) = recording else {
+        return writing.map(|segment| (format!(" {}", segment.text), segment.tone));
+    };
+    let mut line = format!(" {}", clock(view.clock.unwrap_or_default()));
+    let hints = match (record_key, view.esc_discards) {
+        (Some(key), true) => vec![format!("{key} to finish"), "Esc to throw it away".into()],
+        (None, true) => vec!["Esc to throw it away".into()],
+        (Some(key), false) => vec![format!("{key} or Esc to stop")],
+        (None, false) => vec!["Esc to stop".into()],
+    };
+    // Whole hints only: half a sentence about a key helps nobody.
+    for hint in hints {
+        if line.width() + 3 + hint.width() < columns {
+            line.push_str(" · ");
+            line.push_str(&hint);
+        }
+    }
+    Some((line, Tone::Warning))
+}
+
+/// One row for the standing place under the full-screen views, in the colours of the status line.
+#[must_use]
+pub fn standing_row(
+    text: &str,
+    style: Style,
+    columns: u16,
+    views: &ViewStyles,
+) -> ratatui::buffer::Buffer {
+    let area = ratatui::layout::Rect::new(0, 0, columns, 1);
+    let mut row = ratatui::buffer::Buffer::empty(area);
+    let text = crate::tool_cell::cut_to(&crate::history::sanitize(text), usize::from(columns));
+    row.set_stringn(0, 0, text, usize::from(columns), style);
+    views.finish(area, &mut row, t::STATUS_BACKGROUND, true);
+    row
 }
 
 /// `heard: ` plus the partial, newlines as spaces, cut to `columns`.

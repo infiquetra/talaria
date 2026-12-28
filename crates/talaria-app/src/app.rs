@@ -266,6 +266,15 @@ pub enum UserAction {
     },
     /// Start or stop gateway-side push-to-talk.
     VoiceRecord,
+    /// `Esc` or `Ctrl+Z` while the microphone is open: the recording ends, and nothing else.
+    EndRecording {
+        /// Talaria goes to the background as soon as this is dropped.
+        suspend: Option<std::sync::mpsc::Sender<()>>,
+    },
+    /// The person asked for another program while the microphone is open.
+    StopRecordingFirst,
+    /// A line about voice from the screen.
+    VoiceNotice(String),
     Workflow(talaria_workflow::progress::live::ProgressKey),
     /// A key of the workflow results screen, or the key that opens it.
     WorkflowResults(ResultsKey),
@@ -507,6 +516,10 @@ pub struct View<'a> {
     pub corrections: Vec<CorrectionView>,
     pub menu_fleet_enabled: bool,
     pub menu_remote_gateway: bool,
+    /// `[voice] remote_audio`, when client voice is the backend.
+    pub client_voice: Option<bool>,
+    /// The last line about voice, with its number: a view that covers the chat shows it once.
+    pub voice_told: Option<(u64, &'a str)>,
     pub kanban: Option<&'a talaria_core::kanban::KanbanBoardState>,
     /// Configured external agents and the selected external transcript.
     pub acp_agents: &'a [(String, String)],
@@ -1123,6 +1136,7 @@ pub struct AppState {
     client_helper_status: &'static str,
     client_playback_status: &'static str,
     client_relay_status: &'static str,
+    voice_desk: Box<crate::voice::VoiceDesk>,
     voice_last_tick_ms: u64,
     voice_connection_generation: u64,
     voice_submit_mode: Option<Option<String>>,
@@ -1610,6 +1624,7 @@ impl AppState {
             client_playback_status: "not checked",
             client_relay_status: "not checked",
             layout: talaria_core::layout::LayoutState::default(),
+            voice_desk: Box::default(),
             voice_last_tick_ms: 0,
             voice_connection_generation: 0,
             voice_submit_mode: None,
@@ -1930,6 +1945,10 @@ impl AppState {
             corrections: correction_views(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote_gateway: self.remote_gateway,
+            client_voice: self
+                .uses_client_voice()
+                .then_some(self.client_voice_config.remote_audio),
+            voice_told: self.voice_desk.told(),
             acp_agents: &self.acp_agents,
             acp_peek: self
                 .fleet
@@ -2337,6 +2356,9 @@ impl AppState {
     pub fn configure_voice(&mut self, config: crate::config::VoiceConfig) {
         self.voice
             .configure(config.read_aloud, config.speak_max_chars);
+        if config.playback_command != self.client_voice_config.playback_command {
+            self.voice_desk.player_failed = false;
+        }
         self.client_voice_config = config;
     }
 
@@ -2394,14 +2416,18 @@ impl AppState {
     }
 
     pub(crate) fn voice_warning(&self, session_id: &str, warning: String) {
+        self.voice_line(session_id, warning.trim_end());
+        self.voice.keep_warning(warning);
+    }
+
+    pub(crate) fn voice_line(&self, session_id: &str, text: &str) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(AppMessage::VoiceNotice {
                 session_id: session_id.to_owned(),
                 generation: self.connection_generation,
-                text: warning.trim_end().to_owned(),
+                text: text.to_owned(),
             });
         }
-        self.voice.keep_warning(warning);
     }
 
     /// What a finished switch or a finished branch leaves behind: the session that is in
@@ -5927,6 +5953,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     && !matches!(
                         input,
                         talaria_core::voice::client::Input::Detach
+                            | talaria_core::voice::client::Input::Quiet { .. }
+                            | talaria_core::voice::client::Input::QuietTimeout { .. }
                             | talaria_core::voice::client::Input::Cutoff(
                                 talaria_core::voice::client::Cutoff::TargetChanged
                             )
@@ -5968,7 +5996,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 let result = if ok { "ready" } else { "failed" };
                 match source {
                     "capture" => state.client_helper_status = result,
-                    "playback" => state.client_playback_status = result,
+                    "playback" => {
+                        state.client_playback_status = result;
+                        state.voice_desk.player_failed = !ok;
+                    }
                     "relay" => state.client_relay_status = result,
                     _ => {}
                 }
@@ -6137,13 +6168,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                         talaria_core::voice::SpeechMode::Alerts => None,
                     };
                     if state.client_voice_config.backend == "client-bridge"
-                        && state.client_voice_enabled
-                        && state.client_voice_config.read_aloud
+                        && client_reads_aloud(state)
                         && crate::voice::transport::remote_audio_allowed(
                             state.remote_gateway,
                             state.client_voice_config.remote_audio,
                         )
                         && let Some(text) = spoken
+                        && player_ready(state, &session, &mut effects)
                     {
                         let previous = state.client_voice.audio_epoch();
                         let _ = state
@@ -6498,6 +6529,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             let delta = Duration::from_millis(now_ms.saturating_sub(state.voice_last_tick_ms));
             state.voice_last_tick_ms = now_ms;
             let mut effects = settled_interrupt(state);
+            if state.client_voice.recording() {
+                let _ = state
+                    .client_voice
+                    .update(talaria_core::voice::client::Input::Tick(delta));
+            }
             for session in state.voice.session_ids() {
                 effects.extend(voice_input(
                     state,
@@ -6664,9 +6700,24 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             state.finish_switch();
             let prefill = state.fork_prefill.take();
             match result {
-                SessionCleared::DetachFailed { reason } => vec![notice_lines(&format!(
-                    "Could not leave the current session: {reason}. You are still in it."
-                ))],
+                SessionCleared::DetachFailed { reason } => {
+                    let mut effects = vec![notice_lines(&format!(
+                        "Could not leave the current session: {reason}. You are still in it."
+                    ))];
+                    if let Some(session) = state
+                        .opened
+                        .as_ref()
+                        .map(|opened| opened.session_id.clone())
+                    {
+                        let connected = state.link_state == LinkView::Connected;
+                        effects.extend(voice_input(
+                            state,
+                            &session,
+                            talaria_core::voice::VoiceInput::LeaveFailed { connected },
+                        ));
+                    }
+                    effects
+                }
                 SessionCleared::Started {
                     install,
                     resume_previous,
@@ -10149,13 +10200,14 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 state.remote_gateway,
                 state.client_voice_config.remote_audio,
             ) {
-                return notice_effect(
-                    state,
-                    "Remote audio is off. Enable [voice] remote_audio to use this gateway's relay."
-                        .into(),
-                );
+                return notice_effect(state, talaria_core::voice::REMOTE_AUDIO_OFF.into());
             }
-            if !state.client_voice.active() || state.client_voice.speaking() {
+            if state.client_voice.idle_or_speaking()
+                && crate::voice::helper_unset(&state.client_voice_config.capture_command)
+            {
+                return voice_notice(state, &session, NO_RECORDER.into());
+            }
+            if state.client_voice.idle_or_speaking() {
                 state.client_voice_target =
                     state.fleet.as_ref().and_then(|fleet| fleet.voice_target());
                 if state.fleet.is_some() && state.client_voice_target.is_none() {
@@ -10201,6 +10253,43 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         }
         UserAction::VoiceRecord if state.remote_gateway => {
             notice_effect(state, REMOTE_VOICE_NOTICE.into())
+        }
+        UserAction::EndRecording { suspend } => {
+            let cutoff = match suspend {
+                Some(_) => talaria_core::voice::client::Cutoff::Background,
+                None => talaria_core::voice::client::Cutoff::Escape,
+            };
+            state.voice_desk.suspend = suspend;
+            let effects = end_recording(state, cutoff);
+            settle_suspend(state);
+            // Only a recorder that is ended now has to be waited for.
+            if state.uses_client_voice()
+                && !effects
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::ClientVoiceCancelCapture))
+            {
+                state.voice_desk.suspend = None;
+            }
+            effects
+        }
+        UserAction::StopRecordingFirst => {
+            let text = recording_in_the_way(state).unwrap_or_default();
+            state
+                .opened
+                .as_ref()
+                .map(|opened| opened.session_id.clone())
+                .filter(|_| !text.is_empty())
+                .map_or_else(Vec::new, |session| voice_notice(state, &session, text))
+        }
+        UserAction::VoiceNotice(text) => {
+            match state
+                .opened
+                .as_ref()
+                .map(|opened| opened.session_id.clone())
+            {
+                Some(session) => voice_notice(state, &session, text),
+                None => notice_effect(state, text),
+            }
         }
         UserAction::VoiceRecord if state.switching => Vec::new(),
         UserAction::VoiceRecord => {
@@ -12272,12 +12361,33 @@ impl AppState {
         self.switching = true;
         self.session_action = true;
         self.operation = Some(operation);
+        // The words would belong to the session that is left, so the microphone closes now.
+        if self.uses_client_voice() && self.client_voice.listening() {
+            let _ = self
+                .client_voice
+                .update(talaria_core::voice::client::Input::Detach);
+            if let Some(worker) = &self.client_voice_worker {
+                worker.cancel_capture();
+            }
+            self.voice_desk.lost_in_switch = true;
+        }
     }
 
     fn finish_switch(&mut self) {
         self.switching = false;
         self.session_action = false;
         self.operation = None;
+        if std::mem::take(&mut self.voice_desk.lost_in_switch) {
+            let _ = self
+                .client_voice
+                .update(talaria_core::voice::client::Input::Reopen);
+            let Some(sender) = &self.sender else {
+                return;
+            };
+            let _ = sender.send(AppMessage::User(UserAction::VoiceNotice(
+                "Recording thrown away: you asked for another session.".into(),
+            )));
+        }
     }
 }
 
@@ -22152,7 +22262,11 @@ fn apply<S: Screen>(
                     }
                 }
                 ProfilesEffect::OpenEditor(text) => {
-                    if let Some(result) = screen.edit_profile_soul(text) {
+                    let result = match recording_in_the_way(state) {
+                        Some(text) => Some(RawEdit::Failed(text)),
+                        None => screen.edit_profile_soul(text),
+                    };
+                    if let Some(result) = result {
                         let _ = executor
                             .sender
                             .send(profile_reply(ProfilesInput::EditorReturned(result)));
@@ -22825,7 +22939,15 @@ fn apply<S: Screen>(
             AppEffect::ClientVoiceCancelCapture => {
                 if let Some(worker) = &state.client_voice_worker {
                     worker.cancel_capture();
+                    if let Some(suspend) = state.voice_desk.suspend.take() {
+                        let released = worker.capture_released();
+                        tokio::spawn(async move {
+                            released.await;
+                            drop(suspend);
+                        });
+                    }
                 }
+                state.voice_desk.suspend = None;
             }
             AppEffect::ClientVoiceStop {
                 session_id,
@@ -22989,7 +23111,11 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::SwarmCharterOpenEditor(request) => {
-                if let Some((target, result)) = screen.edit_swarm_charter(request) {
+                let edited = match recording_in_the_way(state) {
+                    Some(text) => Some((request.target, RawEdit::Failed(text))),
+                    None => screen.edit_swarm_charter(request),
+                };
+                if let Some((target, result)) = edited {
                     let input = crate::swarm_charter::Input::EditorReturned { target, result };
                     let _ = executor
                         .sender
@@ -22997,7 +23123,11 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::HivecodePlanOpenEditor { request } => {
-                if let Some((target, result)) = screen.edit_hivecode_plan_field(request) {
+                let edited = match recording_in_the_way(state) {
+                    Some(text) => Some((request.target, RawEdit::Failed(text))),
+                    None => screen.edit_hivecode_plan_field(request),
+                };
+                if let Some((target, result)) = edited {
                     let _ = executor
                         .sender
                         .send(AppMessage::User(UserAction::HivecodePlan(
@@ -23657,14 +23787,16 @@ fn apply<S: Screen>(
             ),
             AppEffect::Alert(alert) => {
                 screen.alert(&alert);
-                if alert.speech
+                let speaks = alert.speech
                     && state.uses_client_voice()
                     && state.client_voice_enabled
                     && crate::voice::transport::remote_audio_allowed(
                         state.remote_gateway,
                         state.client_voice_config.remote_audio,
                     )
-                    && !state.client_voice.active()
+                    && !state.client_voice.active();
+                if speaks
+                    && alert_player_ready(state, executor)
                     && let (Some(opened), Some(worker)) =
                         (&state.opened, &state.client_voice_worker)
                 {
@@ -26207,11 +26339,9 @@ async fn run_inner<S: Screen>(
         } else {
             deadline
         };
-        let voice_due = state
-            .voice
-            .session_ids()
-            .iter()
-            .any(|id| {
+        // Only a recording, or words that are on their way, wake the screen once a second.
+        let voice_due = (state.client_voice.recording()
+            || state.voice.session_ids().iter().any(|id| {
                 state.voice.get(id).is_some_and(|voice| {
                     matches!(
                         voice.phase(),
@@ -26219,11 +26349,10 @@ async fn run_inner<S: Screen>(
                             | talaria_core::voice::VoicePhase::Transcribing
                     )
                 })
-            })
-            .then(|| {
-                executor.started
-                    + Duration::from_millis(state.voice_last_tick_ms.saturating_add(1_000))
-            });
+            }))
+        .then(|| {
+            executor.started + Duration::from_millis(state.voice_last_tick_ms.saturating_add(1_000))
+        });
         let deadline = earliest_of([deadline, voice_due]);
         let deadline = earliest_of([deadline, state.attachments.next_deadline()]);
         let deadline = earliest_of([deadline, state.automation_deadline]);
@@ -34394,6 +34523,7 @@ mod client_voice_interrupt_tests {
         state.configure_voice(crate::config::VoiceConfig {
             backend: "client-bridge".into(),
             read_aloud: true,
+            playback_command: vec!["player".into()],
             ..Default::default()
         });
         update(
@@ -34567,10 +34697,151 @@ struct ClientSpeechOwner {
     audio_epoch: u64,
 }
 
-const REMOTE_VOICE_NOTICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine.";
+use talaria_core::voice::REMOTE_VOICE as REMOTE_VOICE_NOTICE;
+
+/// After this long without an answer the person hears that the stop was sent.
+const SPEECH_STOP_PATIENCE: Duration = Duration::from_secs(1);
+const NO_RECORDER: &str =
+    "No recorder is set: put a command in [voice] capture_command. The guide has one to paste.";
+const NO_PLAYER: &str =
+    "Nothing is read aloud: no player is set. Put a command in [voice] playback_command.";
+
+/// The first key of the record action as the screen names it, or `None` when it has no key.
+fn record_key_label(state: &AppState) -> Option<String> {
+    record_key_labels(state).into_iter().next()
+}
+
+fn record_key_labels(state: &AppState) -> Vec<String> {
+    let default = ["alt+r".to_owned()];
+    state
+        .key_bindings
+        .get("voice_record")
+        .map_or(&default[..], Vec::as_slice)
+        .iter()
+        .map(|chord| {
+            chord
+                .split('+')
+                .map(|part| {
+                    let mut chars = part.chars();
+                    chars.next().map_or_else(String::new, |first| {
+                        first.to_uppercase().collect::<String>() + chars.as_str()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .collect()
+}
+
+/// The sentence for a program that wants the terminal while the microphone is open.
+fn recording_in_the_way(state: &AppState) -> Option<String> {
+    let voice = state
+        .view()
+        .voice
+        .filter(talaria_core::voice::VoiceView::recording)?;
+    Some(talaria_core::voice::stop_recording_first(
+        voice.esc_discards,
+        record_key_label(state).as_deref(),
+    ))
+}
+
+#[inline(never)]
+fn end_recording(
+    state: &mut AppState,
+    cutoff: talaria_core::voice::client::Cutoff,
+) -> Vec<AppEffect> {
+    use talaria_core::voice::client::{Cutoff, Input};
+    let Some(session) = state
+        .opened
+        .as_ref()
+        .map(|opened| opened.session_id.clone())
+    else {
+        return Vec::new();
+    };
+    if state.uses_client_voice() {
+        return client_voice_input(state, &session, Input::Cutoff(cutoff));
+    }
+    let mut effects = voice_input(
+        state,
+        &session,
+        talaria_core::voice::VoiceInput::EndRecording,
+    );
+    if cutoff == Cutoff::Background {
+        effects.extend(voice_notice(
+            state,
+            &session,
+            "Recording stopped: Talaria went to the background. Its words go into your draft."
+                .into(),
+        ));
+    }
+    effects
+}
+
+/// Let `Ctrl+Z` go on once no request about the microphone is out. The client's own recorder is
+/// waited for where it is cancelled.
+fn settle_suspend(state: &mut AppState) {
+    if state.voice_desk.suspend.is_some()
+        && !state.uses_client_voice()
+        && !state
+            .opened
+            .as_ref()
+            .and_then(|opened| state.voice.get(&opened.session_id))
+            .is_some_and(|voice| voice.pending_record().is_some())
+    {
+        state.voice_desk.suspend = None;
+    }
+}
+
+/// Whether client voice reads replies now: either switched on as a whole, or asked to read.
+fn client_reads_aloud(state: &AppState) -> bool {
+    state.client_voice_config.read_aloud
+        && (state.client_voice_enabled || state.voice_desk.read_asked)
+}
+
+/// Whether a text may go to the speech service: only when a player can play what comes back.
+/// Without one the person is told once in a session.
+fn player_ready(state: &mut AppState, session: &str, effects: &mut Vec<AppEffect>) -> bool {
+    if !crate::voice::helper_unset(&state.client_voice_config.playback_command) {
+        return !state.voice_desk.player_failed;
+    }
+    let session_key = (state.profile.clone(), session.to_owned());
+    if state.voice_desk.no_player_told.insert(session_key) {
+        effects.extend(voice_notice(state, session, NO_PLAYER.into()));
+    }
+    false
+}
+
+/// The same for a spoken alert. Its notice is a message, because effects are being carried out.
+#[inline(never)]
+fn alert_player_ready(state: &mut AppState, executor: &Executor) -> bool {
+    if !crate::voice::helper_unset(&state.client_voice_config.playback_command) {
+        return !state.voice_desk.player_failed;
+    }
+    if let Some(opened) = &state.opened {
+        let session_key = (state.profile.clone(), opened.session_id.clone());
+        if state.voice_desk.no_player_told.insert(session_key) {
+            let _ = executor
+                .sender
+                .send(AppMessage::User(UserAction::VoiceNotice(NO_PLAYER.into())));
+        }
+    }
+    false
+}
 
 fn client_voice_link_lost(state: &mut AppState, effects: &mut Vec<AppEffect>) {
     if state.uses_client_voice() {
+        if state.client_voice.listening()
+            && let Some(session) = state
+                .opened
+                .as_ref()
+                .map(|opened| opened.session_id.clone())
+        {
+            effects.extend(voice_notice(
+                state,
+                &session,
+                "Recording thrown away: the connection dropped.".into(),
+            ));
+        }
         let _ = state
             .client_voice
             .update(talaria_core::voice::client::Input::Detach);
@@ -34591,7 +34862,12 @@ fn client_voice_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> 
         }
         Ok(VoiceCommand::Off) => {
             state.client_voice_enabled = false;
-            let mut effects = notice_effect(state, "Client voice off.".into());
+            state.voice_desk.read_asked = false;
+            let mut text = "Client voice off.".to_owned();
+            if std::mem::take(&mut state.client_voice_config.read_aloud) {
+                text.push_str(" Read-aloud off.");
+            }
+            let mut effects = notice_effect(state, text);
             if let Some(session) = state
                 .opened
                 .as_ref()
@@ -34606,10 +34882,19 @@ fn client_voice_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> 
             effects
         }
         Ok(VoiceCommand::Read(value)) => {
-            state.client_voice_config.read_aloud =
-                value.unwrap_or(!state.client_voice_config.read_aloud);
-            if state.client_voice_config.read_aloud {
-                notice_effect(state, "Read-aloud on.".into())
+            let on = value.unwrap_or(!client_reads_aloud(state));
+            state.client_voice_config.read_aloud = on;
+            state.voice_desk.read_asked = on;
+            if on {
+                state.voice_desk.player_failed = false;
+                let text = if crate::voice::helper_unset(
+                    &state.client_voice_config.playback_command,
+                ) {
+                    "Read-aloud on, but you will hear nothing: no player is set. Put a command in [voice] playback_command."
+                } else {
+                    "Read-aloud on."
+                };
+                notice_effect(state, text.into())
             } else if let Some(session) = state
                 .opened
                 .as_ref()
@@ -34626,7 +34911,19 @@ fn client_voice_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> 
                 .as_ref()
                 .map(|opened| opened.session_id.clone())
             {
-                client_voice_input(state, &session, Input::Cutoff(Cutoff::Stop))
+                let speaking = state.client_voice.speaking();
+                let silent = !state.client_voice.active();
+                let mut effects = client_voice_input(state, &session, Input::Cutoff(Cutoff::Stop));
+                if speaking {
+                    effects.extend(voice_notice(state, &session, "Read-aloud stopped.".into()));
+                } else if silent {
+                    effects.extend(voice_notice(
+                        state,
+                        &session,
+                        "Nothing is being read aloud.".into(),
+                    ));
+                }
+                effects
             } else {
                 notice_effect(state, "No session is attached.".into())
             }
@@ -34660,20 +34957,24 @@ fn client_voice_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> 
             ));
             effects
         }
-        Ok(VoiceCommand::Status) => notice_effect(
-            state,
-            format!(
-                "Voice backend: client-bridge. Capture helper: {}. Playback helper: {}. Relay: {}. Remote audio opt-in: {}.",
-                state.client_helper_status,
-                state.client_playback_status,
-                state.client_relay_status,
-                if state.client_voice_config.remote_audio {
-                    "on"
+        Ok(VoiceCommand::Status) => {
+            let helper = |command: &[String], seen: &'static str| {
+                if crate::voice::helper_unset(command) {
+                    "not set"
                 } else {
-                    "off"
+                    seen
                 }
-            ),
-        ),
+            };
+            let config = &state.client_voice_config;
+            let text = format!(
+                "Voice backend: client-bridge. Capture helper: {}. Playback helper: {}. Relay: {}. Remote audio opt-in: {}.",
+                helper(&config.capture_command, state.client_helper_status),
+                helper(&config.playback_command, state.client_playback_status),
+                state.client_relay_status,
+                if config.remote_audio { "on" } else { "off" }
+            );
+            notice_effect(state, text)
+        }
         Err(text) => notice_effect(state, text),
     }
 }
@@ -34685,7 +34986,12 @@ fn client_voice_input(
 ) -> Vec<AppEffect> {
     use talaria_core::voice::client::Effect;
     let mut effects = Vec::new();
-    for effect in state.client_voice.update(input) {
+    let was_recording = state.client_voice.recording();
+    let produced = state.client_voice.update(input);
+    if !was_recording && state.client_voice.recording() {
+        state.voice_last_tick_ms = state.now_ms;
+    }
+    for effect in produced {
         match effect {
             Effect::Capture { epoch } => effects.push(AppEffect::ClientVoiceCapture {
                 session_id: session.to_owned(),
@@ -34722,6 +35028,7 @@ fn client_voice_input(
                 if state.client_voice_config.client_submit_mode == "direct"
                     && state.draft.is_empty()
                 {
+                    state.voice_desk.tell(&format!("Sent: {text}"));
                     let submission_id = state.next_submission_id();
                     effects.extend(reduce(
                         state,
@@ -34733,14 +35040,7 @@ fn client_voice_input(
                         },
                     ));
                 } else {
-                    let trimmed = state.draft.trim_end().len();
-                    state.draft.truncate(trimmed);
-                    if !state.draft.is_empty() {
-                        state.draft.push(' ');
-                    }
-                    state.draft.push_str(&text);
-                    let draft = state.draft.clone();
-                    effects.extend(load_draft(state, draft));
+                    effects.extend(draft_words(state, &text));
                 }
             }
             Effect::CancelCapture { .. } => effects.push(AppEffect::ClientVoiceCancelCapture),
@@ -34770,6 +35070,13 @@ fn voice_input(
     if matches!(input, talaria_core::voice::VoiceInput::Press) {
         state.voice_last_tick_ms = state.now_ms;
     }
+    if matches!(
+        input,
+        talaria_core::voice::VoiceInput::SpeechStopped(Err(_))
+    ) {
+        // It still speaks, so the next stop is sent as well.
+        state.voice.set_asked_to_speak(true);
+    }
     let was_timed = state.voice.get(session).is_some_and(|voice| {
         matches!(
             voice.phase(),
@@ -34792,6 +35099,7 @@ fn voice_input(
     for effect in produced {
         match effect {
             V::Submit(text) if is_open_session(state, session) => {
+                state.voice_desk.tell(&format!("Sent: {text}"));
                 let submission_id = state.next_submission_id();
                 effects.extend(reduce(
                     state,
@@ -34804,14 +35112,22 @@ fn voice_input(
                 ));
             }
             V::AppendToDraft(text) if is_open_session(state, session) => {
-                let trimmed = state.draft.trim_end().len();
-                state.draft.truncate(trimmed);
-                if !state.draft.is_empty() {
-                    state.draft.push(' ');
+                effects.extend(draft_words(state, &text));
+            }
+            V::StopSpeech { asked } => {
+                if state.voice.asked_to_speak() {
+                    state.voice.set_asked_to_speak(false);
+                    effects.push(AppEffect::Voice {
+                        session_id: session.to_owned(),
+                        effect: V::StopSpeech { asked },
+                    });
+                } else if asked {
+                    effects.extend(voice_notice(
+                        state,
+                        session,
+                        "Talaria has asked for no read-aloud that could be stopped.".into(),
+                    ));
                 }
-                state.draft.push_str(&text);
-                let draft = state.draft.clone();
-                effects.extend(load_draft(state, draft));
             }
             V::Speak(_) if state.remote_gateway => {
                 if state
@@ -34820,6 +35136,13 @@ fn voice_input(
                 {
                     effects.extend(voice_notice(state, session, REMOTE_VOICE_NOTICE.into()));
                 }
+            }
+            V::Speak(text) => {
+                state.voice.set_asked_to_speak(true);
+                effects.push(AppEffect::Voice {
+                    session_id: session.to_owned(),
+                    effect: V::Speak(text),
+                });
             }
             V::Notice(text) => effects.extend(voice_notice(state, session, text)),
             V::NoticeIn { session_id, text } => {
@@ -34835,11 +35158,29 @@ fn voice_input(
     if is_open_session(state, session) && (!is_tick || was_timed || now_timed) {
         effects.push(AppEffect::Redraw);
     }
+    settle_suspend(state);
     effects
+}
+
+/// Put words behind what the draft holds. They are the person's to send.
+fn draft_words(state: &mut AppState, text: &str) -> Vec<AppEffect> {
+    state
+        .voice_desk
+        .tell(&format!("Added to your draft: {text}"));
+    let mut draft = state.draft.trim_end().to_owned();
+    if !draft.is_empty() {
+        draft.push(' ');
+    }
+    draft.push_str(text);
+    load_draft(state, draft)
 }
 
 fn voice_notice(state: &mut AppState, session: &str, text: String) -> Vec<AppEffect> {
     if is_open_session(state, session) {
+        // The line with the words themselves says more than this one.
+        if text != talaria_core::voice::IN_DRAFT {
+            state.voice_desk.tell(&text);
+        }
         return notice_effect(state, text);
     }
     if let Some(opened) =
@@ -34954,30 +35295,11 @@ fn voice_status(
         }
         Err(message) => format!("unknown ({})", clean_message(&message)),
     };
-    let chords = state
-        .key_bindings
-        .get("voice_record")
-        .cloned()
-        .unwrap_or_else(|| vec!["alt+r".into()]);
+    let chords = record_key_labels(state);
     let chords = if chords.is_empty() {
         "not bound".into()
     } else {
-        chords
-            .iter()
-            .map(|chord| {
-                chord
-                    .split('+')
-                    .map(|part| {
-                        let mut chars = part.chars();
-                        chars.next().map_or_else(String::new, |first| {
-                            first.to_uppercase().collect::<String>() + chars.as_str()
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        chords.join(", ")
     };
     if matches!(&requirements, Err((Some(-32601), _))) {
         effects.extend(voice_input(state, session, VoiceInput::Unavailable));
@@ -35089,6 +35411,19 @@ fn run_voice_effect(
         .and_then(SessionService::client)
         .cloned()
     else {
+        if let V::Record { start } = effect {
+            // The next connection finishes what could not be asked now.
+            let _ = executor.sender.send(AppMessage::Voice {
+                session_id,
+                generation: state.connection_generation,
+                input: I::RecordFailed {
+                    start,
+                    code: None,
+                    message: String::new(),
+                    dropped: true,
+                },
+            });
+        }
         return;
     };
     let generation = state.connection_generation;
@@ -35182,6 +35517,11 @@ fn run_voice_effect(
                             reason: reply.reason,
                         });
                     }
+                    // The connection stands, so this can be settled with the gateway at once.
+                    Err(
+                        hermes_client::rpc::CallError::TimedOut { .. }
+                        | hermes_client::rpc::CallError::BadResult { .. },
+                    ) => send(I::RecordUnanswered { start }),
                     Err(error) => {
                         let (code, message, dropped) = voice_error(&error);
                         send(I::RecordFailed {
@@ -35192,6 +35532,26 @@ fn run_voice_effect(
                         });
                     }
                 }
+            }
+            V::StopSpeech { .. } => {
+                let stop = hermes_client::voice_api::voice_speech_stop(&client);
+                tokio::pin!(stop);
+                // Hermes answers when the speech has ended, which can take many seconds.
+                let outcome = match tokio::time::timeout(SPEECH_STOP_PATIENCE, &mut stop).await {
+                    Ok(outcome) => outcome,
+                    Err(_) => {
+                        notice("Hermes was asked to stop reading. It has not answered yet.".into());
+                        stop.await
+                    }
+                };
+                send(I::SpeechStopped(outcome.map(drop).map_err(|error| {
+                    let (code, message, dropped) = voice_error(&error);
+                    talaria_core::voice::SpeechStopError {
+                        code,
+                        message,
+                        dropped,
+                    }
+                })));
             }
             V::Speak(text) => {
                 if let Err(error) = hermes_client::voice_api::voice_speak(&client, &text).await {

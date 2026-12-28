@@ -33,7 +33,7 @@ fn opened_state() -> AppState {
     state
 }
 
-const REMOTE_VOICE_NOTICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine.";
+const REMOTE_VOICE_NOTICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine. Client voice can work here: set [voice] backend to \"client-bridge\".";
 
 fn remote_opened(read_aloud: bool) -> AppState {
     let snapshot: CanonicalSnapshot =

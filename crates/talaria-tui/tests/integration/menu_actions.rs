@@ -1,11 +1,8 @@
 use talaria_app::app::FLEET_DISABLED;
 use talaria_core::commands::LocalCommandTable;
-use talaria_core::voice::{VoiceCommand, parse_voice_args};
+use talaria_core::voice::{REMOTE_VOICE, VoiceCommand, parse_voice_args};
 use talaria_tui::keys::Action;
 use talaria_tui::workspace::menu::{MenuBinding, MenuItem, MenuKey, MenuState};
-
-const REMOTE_VOICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway \
-                            would record and play on its own machine.";
 
 struct Expected {
     menu: &'static str,
@@ -227,4 +224,36 @@ fn disabled_items_give_a_reason() {
         .expect("Voice read-aloud");
     assert!(!read.enabled);
     assert_eq!(read.reason, REMOTE_VOICE);
+}
+
+#[test]
+fn client_voice_on_a_remote_gateway_needs_only_the_consent_to_send_sound() {
+    let mut state = MenuState::shown();
+    let voice = |state: &MenuState| {
+        state
+            .items()
+            .into_iter()
+            .filter(|item| item.menu == "Voice")
+            .map(|item| (item.enabled, item.reason))
+            .collect::<Vec<_>>()
+    };
+    let on = vec![(true, String::new()); 2];
+    for client_voice in [None, Some(false), Some(true)] {
+        state.client_voice = client_voice;
+        state.remote_gateway = false;
+        assert_eq!(voice(&state), on, "a local gateway: {client_voice:?}");
+    }
+    state.remote_gateway = true;
+    assert_eq!(voice(&state), on, "remote audio is allowed");
+    state.client_voice = Some(false);
+    for (enabled, reason) in voice(&state) {
+        assert!(!enabled);
+        assert!(reason.contains("[voice] remote_audio"), "{reason}");
+    }
+    state.client_voice = None;
+    for (enabled, reason) in voice(&state) {
+        assert!(!enabled);
+        assert!(reason.contains("[voice] backend"), "{reason}");
+        assert!(reason.contains("Client voice can work here"), "{reason}");
+    }
 }

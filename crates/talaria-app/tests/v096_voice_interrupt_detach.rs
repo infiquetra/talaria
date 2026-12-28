@@ -36,6 +36,8 @@ fn opened_with_answer(generation: u64, answer: &str) -> AppState {
     state.configure_voice(VoiceConfig {
         backend: "client-bridge".into(),
         read_aloud: true,
+        // Without a player no text is sent to be spoken.
+        playback_command: vec!["player".into()],
         ..Default::default()
     });
     update(

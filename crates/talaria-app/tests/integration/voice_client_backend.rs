@@ -46,6 +46,30 @@ async fn capture_stop_is_bounded_for_a_helper_that_does_not_exit() {
 
 #[tokio::test]
 #[cfg(unix)]
+async fn a_slow_sound_device_does_not_cost_the_words() {
+    use talaria_app::voice::transport::Capture;
+    const SOUND: &str = "head -c 60 /dev/zero | tr '\\0' s";
+    // One recorder needs a second to close its device, the other never ends by itself.
+    for (ending, longest) in [("sleep 1", 4), ("exec /bin/sleep 30", 7)] {
+        let (_dir, command) = helper(&format!(
+            "printf RIFF; {SOUND}; read line; printf last; {ending}"
+        ));
+        let capture = Capture::start(&command).expect("start capture");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let start = std::time::Instant::now();
+        let audio = capture.stop().await.expect("the sound that arrived");
+        assert!(audio.starts_with(b"RIFFs"), "{ending}");
+        assert!(audio.ends_with(b"slast"), "{ending}: up to the last sound");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(longest),
+            "{ending}: {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn playback_writes_audio_and_has_a_separate_stop_path() {
     use talaria_app::voice::transport::Playback;
     let (dir, mut command) = helper("exec /bin/cat > \"$1\"");

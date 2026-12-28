@@ -10,10 +10,11 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
+use talaria_core::voice::{REMOTE_AUDIO_OFF, REMOTE_VOICE};
+
 const HEADINGS: [&str; 6] = ["Session", "Model", "View", "Voice", "Settings", "Help"];
 const FLEET_OFF: &str =
     "The fleet view is off: [fleet] enabled = false in Talaria's configuration.";
-const REMOTE_VOICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine.";
 
 /// What one menu item runs. Every binding names an action that already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,8 +89,10 @@ pub struct MenuState {
     pub color: bool,
     /// Fleet commands can run.
     pub fleet_enabled: bool,
-    /// Voice is refused because the gateway is remote.
+    /// The gateway is remote, so it can't record or speak for this computer.
     pub remote_gateway: bool,
+    /// Client voice is the backend, and whether its sound may go to a remote gateway.
+    pub client_voice: Option<bool>,
     /// The work panel preference is on, so its menu item is checked.
     pub panel_on: bool,
     /// The persistent menu-bar preference is on.
@@ -114,6 +117,7 @@ impl Default for MenuState {
             color: true,
             fleet_enabled: true,
             remote_gateway: false,
+            client_voice: None,
             panel_on: false,
             bar_on: false,
             compact: false,
@@ -174,7 +178,11 @@ impl MenuState {
                     FLEET_OFF
                 } else if self.remote_gateway && matches!(binding, Key("voice_record") | VoiceRead)
                 {
-                    REMOTE_VOICE
+                    match self.client_voice {
+                        None => REMOTE_VOICE,
+                        Some(false) => REMOTE_AUDIO_OFF,
+                        Some(true) => "",
+                    }
                 } else {
                     ""
                 };

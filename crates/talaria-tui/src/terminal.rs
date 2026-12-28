@@ -1298,6 +1298,8 @@ pub struct InlineTerminal<W: io::Write> {
     overlay: Option<Overlay>,
     /// Persistent alternate-screen owner, independent of a temporary picker or pager.
     workspace: Option<Overlay>,
+    /// One row that stays below every full-screen view, one cell high.
+    standing: Option<Buffer>,
     /// Lines held while an overlay is open or the screen is too small, sanitized, not wrapped.
     queued: Vec<ZonedLines>,
     /// The finished rows above the live region, kept only while the screen is recorded.
@@ -1374,6 +1376,7 @@ impl<W: io::Write> InlineTerminal<W> {
             clear: true,
             overlay: None,
             workspace: None,
+            standing: None,
             queued: Vec::new(),
             tail: None,
             dirty: false,
@@ -1487,7 +1490,7 @@ impl<W: io::Write> InlineTerminal<W> {
             self.workspace = self.overlay.take();
         } else {
             self.workspace = Some(Overlay {
-                previous: Buffer::empty(self.screen_area()),
+                previous: Buffer::empty(self.full_area()),
                 clear: true,
                 cursor: None,
             });
@@ -1558,7 +1561,10 @@ impl<W: io::Write> InlineTerminal<W> {
             return Ok(FrameStats::default());
         };
         self.overlay = Some(workspace);
+        // The workspace has a status line of its own.
+        let standing = self.standing.take();
         let result = self.draw_navigation_overlay(mouse, render);
+        self.standing = standing;
         self.workspace = self.overlay.take();
         result
     }
@@ -2036,7 +2042,7 @@ impl<W: io::Write> InlineTerminal<W> {
         batch.put(CLEAR_SCREEN);
         self.sync_off(&mut batch);
         self.overlay = Some(Overlay {
-            previous: Buffer::empty(self.screen_area()),
+            previous: Buffer::empty(self.full_area()),
             clear: false,
             cursor: None,
         });
@@ -2104,9 +2110,17 @@ impl<W: io::Write> InlineTerminal<W> {
         let Some(mut overlay) = self.overlay.take() else {
             return Ok(FrameStats::default());
         };
-        let area = self.screen_area();
-        let mut frame = Buffer::empty(area);
-        let cursor = render(area, &mut frame).filter(|&(x, y)| area.contains((x, y).into()));
+        let area = self.full_area();
+        let view = self.view_area();
+        let mut frame = Buffer::empty(view);
+        let cursor = render(view, &mut frame).filter(|&(x, y)| view.contains((x, y).into()));
+        if let Some(row) = &self.standing {
+            frame.resize(area);
+            let y = area.bottom().saturating_sub(1);
+            for x in 0..area.width {
+                frame[(x, y)] = row.cell((x, 0)).cloned().unwrap_or_default();
+            }
+        }
         if overlay.previous.area != area {
             overlay.previous = Buffer::empty(area);
             overlay.clear = true;
@@ -2221,9 +2235,37 @@ impl<W: io::Write> InlineTerminal<W> {
         }
     }
 
-    /// The area available to full-screen overlays.
+    /// The area an open full-screen view draws in: the screen, less the standing row.
     pub fn screen_area(&self) -> Rect {
+        if self.overlay.is_some() {
+            self.view_area()
+        } else {
+            self.full_area()
+        }
+    }
+
+    fn full_area(&self) -> Rect {
         Rect::new(0, 0, self.cols, self.rows)
+    }
+
+    /// A screen of one or two rows gives none away: there the standing row covers the last one.
+    fn view_area(&self) -> Rect {
+        Rect::new(0, 0, self.cols, self.view_rows(self.rows))
+    }
+
+    /// The rows a full-screen view has on a screen of `rows` rows.
+    pub fn view_rows(&self, rows: u16) -> u16 {
+        rows - u16::from(self.standing.is_some() && rows >= 3)
+    }
+
+    /// Keep `row` below every full-screen view until it changes, or give the views the whole
+    /// screen back. Views find it in [`Self::screen_area`]; the workspace and the inline screen
+    /// have a status line and never show it. Returns whether it changed: a view that skips
+    /// equal frames must then draw again.
+    pub fn set_standing_row(&mut self, row: Option<Buffer>) -> bool {
+        let changed = self.standing != row;
+        self.standing = row;
+        changed
     }
 
     /// The last rendered live region, workspace or temporary overlay.
@@ -2318,7 +2360,7 @@ impl<W: io::Write> InlineTerminal<W> {
     /// After a size change no earlier frame can be diffed against.
     fn forget_frames(&mut self) {
         self.previous = Buffer::empty(Rect::new(0, 0, self.cols, 0));
-        let screen = self.screen_area();
+        let screen = self.full_area();
         if let Some(overlay) = &mut self.overlay {
             overlay.previous = Buffer::empty(screen);
             overlay.clear = true;

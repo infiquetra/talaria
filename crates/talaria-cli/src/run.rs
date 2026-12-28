@@ -42,6 +42,7 @@ use talaria_app::prompts::{LiveMaskedTarget, MaskedKind, MaskedRequestInfo, Mask
 use talaria_app::subagents::SubagentAction;
 use talaria_app::swarm_charter;
 use talaria_app::theme_file::BorderPreset;
+use talaria_app::voice::transport::executable_on_path;
 use talaria_core::SeatState;
 use talaria_core::appearance::ThemeReport;
 use talaria_core::attachments::CollapseRule;
@@ -575,6 +576,12 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     terminal_activity: Option<TerminalActivity>,
     released: Arc<AtomicBool>,
     editor_failure: Option<Outcome>,
+    /// The draft the external editor was given, to find words that arrived in the meantime.
+    editor_draft: Option<String>,
+    /// What `Esc` ended was the recording, so the rest of the same press is nobody's.
+    recording_esc: bool,
+    /// The line about voice the person has seen before the last key.
+    voice_told_seen: u64,
     continued: Arc<AtomicBool>,
     compact_started: bool,
     terminal: InlineTerminal<W>,
@@ -3096,8 +3103,7 @@ impl<W: io::Write> TuiScreen<W> {
         screen: talaria_core::rewind::RewindScreen,
     ) -> Vec<UserAction> {
         let mut actions = Vec::new();
-        let width = self.terminal.viewport().width;
-        let rows = visible_rows(ratatui::layout::Rect::new(0, 0, width, self.rows));
+        let rows = visible_rows(self.terminal.screen_area());
         if rows != self.rewind_rows {
             self.rewind_rows = rows;
             actions.push(UserAction::RewindViewport(rows));
@@ -3268,7 +3274,13 @@ impl<W: io::Write> TuiScreen<W> {
 
     /// One key for the open review, by its focus: the commit editor takes text, every other
     /// focus goes through the key map's review context.
-    fn review_key(&mut self, key: Key, review: &ReviewView<'_>, local: bool) -> Vec<UserAction> {
+    fn review_key(
+        &mut self,
+        key: Key,
+        review: &ReviewView<'_>,
+        local: bool,
+        recording: bool,
+    ) -> Vec<UserAction> {
         if key.kind == KeyKind::Release || self.terminal.is_released() {
             return Vec::new();
         }
@@ -3307,6 +3319,9 @@ impl<W: io::Write> TuiScreen<W> {
                 return send(ReviewKey::FileEditor(Err(
                     "Opening a local editor is unavailable for this review.",
                 )));
+            }
+            if recording {
+                return vec![UserAction::StopRecordingFirst];
             }
             return self.start_review_editor(review);
         }
@@ -4423,6 +4438,72 @@ impl<W: io::Write> TuiScreen<W> {
         flight.input_seq = flight.record(event, cast);
     }
 
+    /// While the microphone is open its own keys come before every view, card and editing mode:
+    /// `Esc` ends the recording and nothing else, and the record key finishes it.
+    fn recording_key(
+        &mut self,
+        key: Key,
+        view: &View<'_>,
+        now: Instant,
+    ) -> Option<Vec<UserAction>> {
+        if self.terminal.is_released() {
+            return None;
+        }
+        let pressed = key.kind == KeyKind::Press;
+        if pressed && let Some((number, _)) = view.voice_told {
+            self.voice_told_seen = number;
+        }
+        if self.recording_esc {
+            if is_escape(&key) && !pressed {
+                self.recording_esc = key.kind != KeyKind::Release;
+                return Some(Vec::new());
+            }
+            self.recording_esc = !pressed;
+        }
+        if !pressed || !recording(view) {
+            return None;
+        }
+        if is_escape(&key) {
+            self.recording_esc = true;
+            return Some(vec![UserAction::EndRecording { suspend: None }]);
+        }
+        if self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::VoiceRecord) {
+            let mut actions = flush_draft_actions(&mut self.composer, now);
+            actions.push(UserAction::VoiceRecord);
+            return Some(actions);
+        }
+        None
+    }
+
+    /// The microphone in the one row that every full-screen view leaves free. The chat and the
+    /// workspace say the same in their status line.
+    fn sync_standing_row(&mut self, view: &View<'_>) {
+        let columns = self.terminal.screen_area().width;
+        let told = view
+            .voice_told
+            .filter(|(number, _)| *number != self.voice_told_seen)
+            .map(|(_, text)| text);
+        let key = self.keymap.label(Action::VoiceRecord);
+        let row = talaria_tui::voice_view::standing_line(
+            view.voice.as_ref(),
+            told,
+            key.as_deref(),
+            usize::from(columns),
+        )
+        .map(|(text, tone)| {
+            talaria_tui::voice_view::standing_row(
+                &text,
+                self.palette.style(tone),
+                columns,
+                &self.theme.views,
+            )
+        });
+        if self.terminal.set_standing_row(row) {
+            // The schedule view skips a frame when nothing of its own has changed.
+            self.cron_dirty = true;
+        }
+    }
+
     /// Handle the session-wide chords before an overlay can consume them as editing keys.
     fn overlay_control(&mut self, key: Key, view: &View<'_>) -> Option<Vec<UserAction>> {
         let interrupt = is_ctrl_c(&key);
@@ -4497,7 +4578,7 @@ impl<W: io::Write> TuiScreen<W> {
                     actions.push(UserAction::Interrupt);
                 }
             } else {
-                actions.extend(self.start_suspend());
+                actions.extend(self.start_suspend(view));
             }
         }
         Some(actions)
@@ -4513,6 +4594,11 @@ impl<W: io::Write> TuiScreen<W> {
         use crossterm::event::Event;
         if matches!(event, Event::FocusLost) {
             self.prompts.blur_failure();
+        }
+        if let Event::Key(raw) = &event
+            && let Some(actions) = self.recording_key(Key::from(*raw), view, now)
+        {
+            return actions;
         }
         if let Some(hosts) = view.hosts
             && !matches!(event, Event::Resize(..))
@@ -5119,7 +5205,7 @@ impl<W: io::Write> TuiScreen<W> {
                 // An open review owns every key: its list, its confirmations, its editor.
                 if let Some(review) = &view.review {
                     let local = !view.menu_remote_gateway && view.workflow_results.is_none();
-                    return self.review_key(Key::from(raw), review, local);
+                    return self.review_key(Key::from(raw), review, local, recording(view));
                 }
                 if view.fleet.is_some() && self.launch_dialog.is_some() {
                     return self.launch_key(Key::from(raw));
@@ -5219,6 +5305,7 @@ impl<W: io::Write> TuiScreen<W> {
                     self.menu.dropdown_open = view.layout.menu_dropdown;
                     self.menu.fleet_enabled = view.menu_fleet_enabled;
                     self.menu.remote_gateway = view.menu_remote_gateway;
+                    self.menu.client_voice = view.client_voice;
                     self.menu.panel_on = view.layout.preferences.work_panel;
                     self.menu.bar_on = view.layout.preferences.menu_bar;
                     self.menu.compact = self.terminal.screen_area().width < 60;
@@ -5363,7 +5450,7 @@ impl<W: io::Write> TuiScreen<W> {
                         },
                         now,
                     );
-                    let mut actions = self.start_suspend();
+                    let mut actions = self.start_suspend(view);
                     Self::close_palette(&mut actions);
                     return actions;
                 }
@@ -5622,7 +5709,7 @@ impl<W: io::Write> TuiScreen<W> {
                         },
                         now,
                     );
-                    let mut actions = self.start_editor();
+                    let mut actions = self.start_editor(view);
                     Self::close_palette(&mut actions);
                     return actions;
                 }
@@ -6755,13 +6842,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn model_list_height(&self, picker: &PickerView<'_>) -> usize {
         terminal_size().map_or(9, |(cols, rows)| {
-            let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+            let area = ratatui::layout::Rect::new(0, 0, cols, self.terminal.view_rows(rows));
             talaria_tui::picker_frame::model_layout(picker, area).list_height()
         })
     }
 
     fn model_details_scroll_limit(&self) -> Option<usize> {
-        let (width, height) = terminal_size().ok()?;
+        let (width, rows) = terminal_size().ok()?;
+        let height = self.terminal.view_rows(rows);
         let view = self.picker.as_ref()?.view();
         Some(
             talaria_tui::picker_frame::details_line_count(&view, width)
@@ -7157,6 +7245,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 let restored = self.take_terminal();
+                let input = with_late_words(input, self.editor_draft.take(), self.composer.text());
                 match finish_editor_return(input, restored, &mut self.composer) {
                     Ok(actions) => actions,
                     Err(failure) => {
@@ -7210,6 +7299,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn draw(&mut self, view: &View<'_>) {
+        self.sync_standing_row(view);
         self.opinion_drawn = None;
         let shown = self.start_guard.shown.take();
         let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
@@ -8637,6 +8727,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     transient: view.layout.menu_transient,
                     fleet_enabled: view.menu_fleet_enabled,
                     remote_gateway: view.menu_remote_gateway,
+                    client_voice: view.client_voice,
                     panel_on: view.layout.preferences.work_panel,
                     bar_on: view.layout.preferences.menu_bar,
                     compact: width < 60,
@@ -9252,7 +9343,10 @@ impl<W: io::Write> TuiScreen<W> {
         Vec::new()
     }
 
-    fn start_editor(&mut self) -> Vec<UserAction> {
+    fn start_editor(&mut self, view: &View<'_>) -> Vec<UserAction> {
+        if recording(view) {
+            return vec![UserAction::StopRecordingFirst];
+        }
         let argv = match editor::resolve_editor(
             Some(&self.config.editor.command),
             &|key| std::env::var(key).ok(),
@@ -9273,6 +9367,7 @@ impl<W: io::Write> TuiScreen<W> {
             ))];
         }
         let draft = self.composer.text().to_string();
+        self.editor_draft = Some(draft.clone());
         let policy = self.composer.submit_policy();
         let folder = self.folder.clone();
         let sender = self.sender.clone();
@@ -9283,10 +9378,14 @@ impl<W: io::Write> TuiScreen<W> {
         Vec::new()
     }
 
-    fn start_suspend(&mut self) -> Vec<UserAction> {
+    fn start_suspend(&mut self, view: &View<'_>) -> Vec<UserAction> {
         if !suspend::job_control_available() {
             return vec![UserAction::Notice("Ctrl+Z cannot suspend here: Talaria was not started from a shell with job control. Use /quit; the session keeps running in Hermes.".into())];
         }
+        self.suspend_after_recording(view)
+    }
+
+    fn suspend_after_recording(&mut self, view: &View<'_>) -> Vec<UserAction> {
         self.continued.store(false, Ordering::SeqCst);
         self.expected.store(true, Ordering::SeqCst);
         if self.release_terminal().is_err() {
@@ -9298,11 +9397,23 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let flag = Arc::clone(&self.continued);
         let sender = self.sender.clone();
+        // A stopped Talaria can't show that it records, so the microphone closes first.
+        let (suspend, microphone_closed) = std::sync::mpsc::channel();
+        let actions = if recording(view) {
+            vec![UserAction::EndRecording {
+                suspend: Some(suspend),
+            }]
+        } else {
+            drop(suspend);
+            Vec::new()
+        };
         self.terminal_activity = Some(TerminalActivity::Suspend(Box::new(move || {
+            // Ends when the other side is dropped, at once without a recording.
+            let _ = microphone_closed.recv_timeout(talaria_app::voice::SUSPEND_BUDGET);
             let result = suspend::suspend_process(&flag);
             let _ = sender.send(ScreenInput::Resumed(result));
         })));
-        Vec::new()
+        actions
     }
 }
 
@@ -9325,6 +9436,32 @@ fn private_editor_dir(prefix: &str) -> io::Result<tempfile::TempDir> {
         .prefix(prefix)
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()
+}
+
+/// Words of a recording that reached the draft while the editor had it stay behind the edit.
+fn with_late_words(input: ScreenInput, given: Option<String>, draft: &str) -> ScreenInput {
+    match (input, given) {
+        (ScreenInput::Edited(editor::EditResult::Loaded(text), policy), Some(given)) => {
+            let late = draft
+                .strip_prefix(given.trim_end())
+                .map(str::trim)
+                .filter(|late| !late.is_empty());
+            let text = match late {
+                Some(late) if text.trim().is_empty() => late.to_owned(),
+                Some(late) => format!("{} {late}", text.trim_end()),
+                None => text,
+            };
+            ScreenInput::Edited(editor::EditResult::Loaded(text), policy)
+        }
+        (input, _) => input,
+    }
+}
+
+/// Whether the microphone is open or about to open.
+fn recording(view: &View<'_>) -> bool {
+    view.voice
+        .as_ref()
+        .is_some_and(talaria_core::voice::VoiceView::recording)
 }
 
 fn finish_editor_return(
@@ -9414,19 +9551,6 @@ fn reacquire_terminal_and_sync_composer<W: io::Write>(
     composer.set_keyboard_enhancement(result.is_ok() && terminal.caps().keyboard_enhancement);
     composer.set_bracketed_paste(result.is_ok() && terminal.bracketed_paste_active());
     result
-}
-
-fn executable_on_path(name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |p: &std::path::Path| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
-    if name.contains('/') {
-        return executable(std::path::Path::new(name));
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| executable(&dir.join(name))))
 }
 
 fn fail(failure: &LaunchFailure) -> ExitCode {
@@ -9931,6 +10055,9 @@ fn session(
         terminal_activity: None,
         released: Arc::new(AtomicBool::new(false)),
         editor_failure: None,
+        editor_draft: None,
+        recording_esc: false,
+        voice_told_seen: 0,
         continued: Arc::new(AtomicBool::new(false)),
         compact_started: false,
         terminal,
@@ -13383,6 +13510,173 @@ mod tests {
             .collect()
     }
 
+    /// `state` with client voice on and its microphone open.
+    fn with_open_microphone(mut state: AppState) -> AppState {
+        state.configure_voice(talaria_app::config::VoiceConfig {
+            backend: "client-bridge".into(),
+            capture_command: vec!["recorder".into()],
+            ..Default::default()
+        });
+        for action in [
+            UserAction::Submit("/voice on".into()),
+            UserAction::VoiceRecord,
+        ] {
+            let _ = talaria_app::app::update(&mut state, AppMessage::User(action));
+        }
+        assert!(super::recording(&state.view()));
+        state
+    }
+
+    fn end_recording(state: &mut AppState) {
+        let action = UserAction::EndRecording { suspend: None };
+        let _ = talaria_app::app::update(state, AppMessage::User(action));
+        assert!(!super::recording(&state.view()));
+    }
+
+    /// The names of the actions, without what the screen adds to report the draft.
+    fn action_names(actions: &[UserAction]) -> Vec<&'static str> {
+        actions
+            .iter()
+            .map(<&'static str>::from)
+            .filter(|name| !matches!(*name, "draft_changed" | "palette"))
+            .collect()
+    }
+
+    #[test]
+    fn esc_ends_a_recording_before_a_view_a_question_or_a_running_turn_sees_it() {
+        use crossterm::event::Event;
+        use crossterm::event::KeyEventKind;
+        let home = tempfile::tempdir().expect("home");
+        let esc = plain_key(KeyCode::Esc);
+        let of_kind = |kind| Event::Key(KeyEvent { kind, ..esc });
+        for front in ["chat", "view", "question"] {
+            let mut state = with_open_microphone(match front {
+                "question" => fixture_with_approval(),
+                _ => opened_fixture(|_| {}),
+            });
+            let mut now = Instant::now();
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            let _ = key_sheet_press(&mut screen, &state, plain_key(KeyCode::F(13)), now);
+            now += Duration::from_secs(1);
+            let show = |state: &AppState, screen: &mut TuiScreen<Vec<u8>>, event| {
+                let mut view = state.view();
+                view.flight_why = (front == "view").then_some("what happened");
+                action_names(&screen.terminal_input(event, &view, now))
+            };
+            assert_eq!(
+                show(&state, &mut screen, of_kind(KeyEventKind::Press)),
+                ["end_recording"],
+                "{front}"
+            );
+            end_recording(&mut state);
+            for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+                assert!(
+                    show(&state, &mut screen, of_kind(kind)).is_empty(),
+                    "{front}: the rest of the same press"
+                );
+            }
+            let next = show(&state, &mut screen, of_kind(KeyEventKind::Press));
+            assert!(!next.contains(&"end_recording"), "{front}: {next:?}");
+            assert!(!next.is_empty(), "{front}: the next Esc is its own again");
+        }
+    }
+
+    #[test]
+    fn the_record_key_works_in_a_view_only_while_the_microphone_is_open() {
+        use crossterm::event::Event;
+        let home = tempfile::tempdir().expect("home");
+        let mut state = with_open_microphone(opened_fixture(|_| {}));
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let press = |state: &AppState, screen: &mut TuiScreen<Vec<u8>>| {
+            let mut view = state.view();
+            view.flight_why = Some("what happened");
+            let key = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::ALT);
+            action_names(&screen.terminal_input(Event::Key(key), &view, Instant::now()))
+        };
+        assert_eq!(press(&state, &mut screen), ["voice_record"]);
+        end_recording(&mut state);
+        assert!(press(&state, &mut screen).is_empty());
+    }
+
+    #[test]
+    fn a_view_shows_the_recording_in_its_last_row_and_a_line_about_voice_until_a_key() {
+        use crossterm::event::Event;
+        use talaria_app::app::Screen;
+        let home = tempfile::tempdir().expect("home");
+        let mut state = with_open_microphone(opened_fixture(|_| {}));
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let last_row = |state: &AppState, screen: &mut TuiScreen<Vec<u8>>| {
+            let mut view = state.view();
+            view.flight_why = Some("what happened");
+            screen.draw(&view);
+            let shown = screen.terminal.active_buffer();
+            let width = usize::from(shown.area.width);
+            let row = &shown.content[shown.content.len() - width..];
+            let text: String = row.iter().map(|cell| cell.symbol()).collect();
+            text.trim_end().to_owned()
+        };
+        assert_eq!(
+            last_row(&state, &mut screen),
+            " REC 0:00 · Alt+R to finish · Esc to throw it away"
+        );
+        end_recording(&mut state);
+        assert_eq!(last_row(&state, &mut screen), " Recording thrown away.");
+        let mut view = state.view();
+        view.flight_why = Some("what happened");
+        let down = Event::Key(plain_key(KeyCode::Down));
+        let _ = screen.terminal_input(down, &view, Instant::now());
+        assert!(!last_row(&state, &mut screen).contains("Recording"));
+    }
+
+    #[test]
+    fn another_program_gets_the_terminal_only_after_the_recording() {
+        use crossterm::event::Event;
+        use talaria_app::app::{Screen, TerminalActivity};
+        let home = tempfile::tempdir().expect("home");
+        let mut state = with_open_microphone(opened_fixture(|_| {}));
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        let now = Instant::now();
+        let editor = screen.terminal_input(ctrl('g'), &state.view(), now);
+        assert_eq!(action_names(&editor), ["stop_recording_first"]);
+        assert!(!screen.terminal.is_released(), "no editor started");
+
+        // Not through the key: a test run has no shell with job control to go back to.
+        let suspend = screen.suspend_after_recording(&state.view());
+        assert!(matches!(
+            suspend[..],
+            [UserAction::EndRecording { suspend: Some(_) }]
+        ));
+        assert!(matches!(
+            screen.take_terminal_activity(),
+            Some(TerminalActivity::Suspend(_))
+        ));
+        end_recording(&mut state);
+    }
+
+    #[test]
+    fn words_that_arrive_while_the_editor_has_the_draft_stay_behind_the_edit() {
+        use super::ScreenInput;
+        use super::editor::EditResult;
+        let after = |edited: &str, given: &str, draft: &str| {
+            let input = ScreenInput::Edited(EditResult::Loaded(edited.into()), Default::default());
+            match super::with_late_words(input, Some(given.into()), draft) {
+                ScreenInput::Edited(EditResult::Loaded(text), _) => text,
+                _ => panic!("an edit stays an edit"),
+            }
+        };
+        assert_eq!(
+            after("a better plan\n", "a plan", "a plan and words"),
+            "a better plan and words"
+        );
+        assert_eq!(after("", "a plan", "a plan and words"), "and words");
+        assert_eq!(
+            after("a better plan\n", "a plan", "a plan"),
+            "a better plan\n"
+        );
+        assert_eq!(after("typed", "", "words"), "typed words");
+    }
+
     /// The running-turn fixture, after `edit`, opened as the foreground session.
     fn opened_fixture(edit: impl FnOnce(&mut serde_json::Value)) -> AppState {
         use talaria_app::sessions::OpenedSession;
@@ -15797,6 +16091,9 @@ mod tests {
             terminal_activity: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
+            editor_draft: None,
+            recording_esc: false,
+            voice_told_seen: 0,
             continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_started: true,
             terminal,
@@ -17071,6 +17368,9 @@ mod tests {
             terminal_activity: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
+            editor_draft: None,
+            recording_esc: false,
+            voice_told_seen: 0,
             continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             compact_started: true,
             terminal,

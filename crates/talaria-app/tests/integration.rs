@@ -478,8 +478,12 @@ mod voice_client_transport;
 #[path = "integration/voice_flow.rs"]
 mod voice_flow;
 
+
 #[path = "integration/voice_multi_backend.rs"]
 mod voice_multi_backend;
+
+#[path = "integration/voice_recording.rs"]
+mod voice_recording;
 
 #[path = "integration/voice_routing.rs"]
 mod voice_routing;

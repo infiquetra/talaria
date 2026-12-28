@@ -7,6 +7,7 @@ pub struct ClientVoice {
     speaking: bool,
     waiting_quiet: bool,
     record_after_quiet: bool,
+    recorded: std::time::Duration,
 }
 
 #[cfg(test)]
@@ -220,6 +221,8 @@ pub enum Cutoff {
     ReadOff,
     Escape,
     TargetChanged,
+    /// Talaria goes to the background, where nobody would see that it records.
+    Background,
     Quit,
 }
 
@@ -259,6 +262,8 @@ pub enum Input {
     Interrupted {
         audio_epoch: u64,
     },
+    /// Time that passed. Only a recording counts it.
+    Tick(std::time::Duration),
     /// A synthesis result that may belong to an older audio epoch.
     LateSynthesis {
         audio_epoch: u64,
@@ -294,12 +299,26 @@ impl ClientVoice {
         self.phase == Phase::Recording
     }
 
+    /// A press of the record key would open the microphone, now or once speech is quiet.
+    #[must_use]
+    pub fn idle_or_speaking(&self) -> bool {
+        !self.active() || self.speaking
+    }
+
+    /// A recording is on, or its words are not here yet.
+    #[must_use]
+    pub fn listening(&self) -> bool {
+        self.record_after_quiet || !matches!(self.phase, Phase::Ready | Phase::Detached)
+    }
+
     #[must_use]
     pub fn view(&self, enabled: bool, read_aloud: bool) -> super::VoiceView {
         let phase = if !enabled {
             super::VoicePhase::Off
         } else {
             match self.phase {
+                // The microphone opens by itself as soon as the speaker is quiet.
+                Phase::Ready if self.record_after_quiet => super::VoicePhase::Starting,
                 Phase::Ready | Phase::Detached => super::VoicePhase::Ready,
                 Phase::Recording => super::VoicePhase::Recording,
                 Phase::Finishing => super::VoicePhase::Stopping,
@@ -310,9 +329,14 @@ impl ClientVoice {
             phase,
             label: None,
             partial: None,
-            clock: None,
+            clock: match phase {
+                super::VoicePhase::Starting => Some(std::time::Duration::ZERO),
+                super::VoicePhase::Recording => Some(self.recorded),
+                _ => None,
+            },
             read_aloud,
-            speaking: enabled && self.speaking,
+            speaking: self.speaking,
+            esc_discards: true,
         }
     }
 
@@ -322,12 +346,21 @@ impl ClientVoice {
         self.epoch
     }
 
+    fn open_microphone(&mut self) -> Vec<Effect> {
+        self.phase = Phase::Recording;
+        self.recorded = std::time::Duration::ZERO;
+        vec![Effect::Capture { epoch: self.epoch }]
+    }
+
     pub fn update(&mut self, input: Input) -> Vec<Effect> {
         match input {
             Input::Start if self.phase == Phase::Ready && !self.speaking && !self.waiting_quiet => {
                 self.epoch = self.epoch.saturating_add(1);
-                self.phase = Phase::Recording;
-                vec![Effect::Capture { epoch: self.epoch }]
+                self.open_microphone()
+            }
+            Input::Tick(delta) if self.phase == Phase::Recording => {
+                self.recorded = self.recorded.saturating_add(delta);
+                Vec::new()
             }
             Input::CaptureFinished { epoch }
                 if epoch == self.epoch
@@ -405,6 +438,12 @@ impl ClientVoice {
                 }
                 let mut effects = Vec::new();
                 if cancel_capture {
+                    let text = if reason == Cutoff::Background {
+                        "Recording thrown away: Talaria went to the background."
+                    } else {
+                        "Recording thrown away."
+                    };
+                    effects.push(Effect::Notice(text.into()));
                     effects.push(Effect::CancelCapture {
                         epoch: previous_epoch,
                     });
@@ -420,8 +459,7 @@ impl ClientVoice {
             Input::Quiet { audio_epoch } if self.waiting_quiet && audio_epoch == self.epoch => {
                 self.waiting_quiet = false;
                 if std::mem::take(&mut self.record_after_quiet) && self.phase == Phase::Ready {
-                    self.phase = Phase::Recording;
-                    vec![Effect::Capture { epoch: self.epoch }]
+                    self.open_microphone()
                 } else {
                     Vec::new()
                 }

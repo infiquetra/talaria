@@ -11,6 +11,7 @@ fn opened(remote: bool, opt_in: bool) -> AppState {
     }
     let voice = talaria_app::config::VoiceConfig {
         backend: "client-bridge".into(),
+        capture_command: vec!["recorder".into()],
         remote_audio: opt_in,
         ..Default::default()
     };
@@ -120,6 +121,7 @@ fn direct_mode_preserves_an_existing_draft() {
     let mut state = AppState::new("client-voice-direct");
     let voice = talaria_app::config::VoiceConfig {
         backend: "client-bridge".into(),
+        capture_command: vec!["recorder".into()],
         client_submit_mode: "direct".into(),
         ..Default::default()
     };
