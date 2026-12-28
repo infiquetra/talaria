@@ -4487,7 +4487,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (393, 393));
+        assert_eq!((listed.len(), distinct.len()), (394, 394));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

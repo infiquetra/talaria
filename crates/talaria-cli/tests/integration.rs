@@ -114,6 +114,8 @@ mod swarm_charter_screen;
 mod update_cmd;
 #[path = "integration/usage_cmd.rs"]
 mod usage_cmd;
+#[path = "integration/voice_recording.rs"]
+mod voice_recording;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
 #[path = "integration/workflow_authoring.rs"]

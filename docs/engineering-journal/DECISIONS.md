@@ -4,6 +4,50 @@
 
 ## 2026-12-28
 
+### The recording goes first, and one stop follows a reconnect
+
+**Decision.** While the microphone is open, `Esc` ends the recording and nothing else, in the chat, in every view and over a question of
+Hermes. The rest of the same key press belongs to nobody. The record key works everywhere too. This is decided at the top of
+[`terminal_input_actions`](../../crates/talaria-cli/src/run.rs), before any view sees the key, and every full-screen view is drawn
+one row shorter so that one shared row can show the recording. Another program does not get the terminal: the editor is refused
+with the key that ends the recording, and Ctrl+Z ends it first.
+
+After a lost connection Talaria sends `voice.record stop` once, at once, when all of this is true: it asked for a recording,
+nobody confirmed its end, and the session is still open here, also because leaving it failed. That covers a start whose answer was lost, and a recording that was being
+written down. It never sends a start. Words that come then go into the draft, also with `voice.submit_mode: direct`.
+
+`voice.tts {"stop": true}` goes out only after this Talaria asked this gateway to speak.
+
+**Rationale.** A microphone nobody sees is worse than a view that needs a second `Esc`. A rule in each view would be
+forgotten in the next one: 26 of 30 views had no sign of a recording. Hermes knows a session, not a client, so a stop also ends what
+another client records there; sent at once it can only meet the recording this Talaria left behind. For a recording that is being
+written down the second stop brings the words to the new connection. Sending them by themselves would surprise
+somebody who has done other things since. Speech has no owner in Hermes: a stop ends all of it on the gateway, so Talaria does
+not send one for speech it never asked for.
+
+**Consequence.** Hermes cannot throw a recording away, so after `Esc` its words still arrive; they go into the draft. Hermes confirms
+the end of speech only when the player has ended, up to 20 seconds later. After one second Talaria says that it has asked.
+
+**Rejected.** A line in each view. Closing the view and ending the recording with one press. Repeating a stop that failed: the person reads
+"Recording state unknown" and decides.
+
+**Revisit when.** Hermes ends a recording with its connection, can discard one, or names the owner of speech.
+
+### No text goes out when nobody could hear it
+
+**Decision.** Client voice looks for the player before a text leaves for the speech service, asks for the second sentence only while
+the first is playing, and after a failed player sends nothing until the setting changes or `/voice read on` is typed. After `stop`, a
+recorder has 1.5 seconds to end, and 5 when it has already sent sound; then it is killed and the sound that arrived is used
+([`transport.rs`](../../crates/talaria-app/src/voice/transport.rs)).
+
+**Rationale.** A speech service costs money and sees the text. The old 450 ms for a recorder were measured with programs
+that close at once. How long a real sound card takes is not known, and the words were lost when it took longer.
+
+**Consequence.** With a slow sound card a person sees "transcribing…" for up to five seconds longer. A sound card that never closes
+costs nothing but that wait.
+
+**Revisit when.** Somebody measures the recorders of the guide with real microphones.
+
 ### A yes for the session starts plans and swarms from Talaria itself
 
 **Decision.** A person can say yes to Hyper plans and `/swarm` charters once for a session

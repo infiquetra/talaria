@@ -302,3 +302,70 @@ fn streaming_frame_bytes_do_not_grow_with_transcript_length() {
     }
     assert_eq!(measure(3), measure(5000));
 }
+
+fn standing(text: &str, columns: u16) -> Option<Buffer> {
+    let mut row = Buffer::empty(Rect::new(0, 0, columns, 1));
+    row.set_string(0, 0, text, Style::default());
+    Some(row)
+}
+
+#[test]
+fn a_standing_row_stays_below_every_full_screen_view() {
+    let (mut term, sink, mut emulator) = terminal();
+    term.enter_workspace().unwrap();
+    assert!(term.set_standing_row(standing("REC 0:01", 80)));
+    assert!(
+        !term.set_standing_row(standing("REC 0:01", 80)),
+        "the same row is no change"
+    );
+    let filled = |area: Rect, buffer: &mut Buffer| {
+        for y in area.top()..area.bottom() {
+            buffer.set_string(0, y, format!("view row {y}"), Style::default());
+        }
+    };
+    term.draw_workspace(filled).unwrap();
+    emulator.absorb(&sink);
+    let rows = emulator.screen();
+    assert!(
+        rows[23].starts_with("view row 23"),
+        "the workspace has its own status line: {rows:?}"
+    );
+
+    term.open_overlay().unwrap();
+    assert_eq!(term.screen_area(), Rect::new(0, 0, 80, 23));
+    term.draw_overlay(filled).unwrap();
+    emulator.absorb(&sink);
+    let rows = emulator.screen();
+    assert!(rows[22].starts_with("view row 22"), "{rows:?}");
+    assert!(rows[23].starts_with("REC 0:01"), "{rows:?}");
+
+    term.set_standing_row(standing("REC 0:02", 80));
+    let stats = term.draw_overlay(filled).unwrap();
+    assert!(
+        stats.drew && stats.bytes < 60,
+        "only the clock is written: {stats:?}"
+    );
+    emulator.absorb(&sink);
+    assert!(emulator.screen()[23].starts_with("REC 0:02"));
+    assert!(!term.draw_overlay(filled).unwrap().drew);
+
+    assert!(term.set_standing_row(None));
+    assert_eq!(term.screen_area(), Rect::new(0, 0, 80, 24));
+    term.draw_overlay(filled).unwrap();
+    emulator.absorb(&sink);
+    assert!(emulator.screen()[23].starts_with("view row 23"));
+}
+
+#[test]
+fn a_standing_row_covers_the_last_row_of_a_tiny_screen() {
+    let (mut term, sink, mut emulator) = terminal();
+    term.open_overlay().unwrap();
+    term.set_standing_row(standing("REC 0:01", 80));
+    term.resize(80, 2).unwrap();
+    emulator.absorb(&sink);
+    term.draw_overlay(paint).unwrap();
+    let bytes = emulator.absorb(&sink);
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("workspace"), "{text:?}");
+    assert!(text.contains("REC"), "{text:?}");
+}

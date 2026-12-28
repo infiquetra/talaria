@@ -409,5 +409,7 @@ mod voice_client_core;
 mod voice_client_state;
 #[path = "integration/voice_commands.rs"]
 mod voice_commands;
+#[path = "integration/voice_recording.rs"]
+mod voice_recording;
 #[path = "integration/voice_target.rs"]
 mod voice_target;

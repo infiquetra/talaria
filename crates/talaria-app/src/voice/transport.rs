@@ -17,6 +17,36 @@ use crate::child_flight::{ProcessCapture, Stream};
 
 const AUDIO_LIMIT: usize = 16 * 1024 * 1024;
 const CAPTURE_LIMIT: Duration = Duration::from_secs(120);
+/// How long a recorder without a sound so far may take to finish after `stop`.
+const STOP_LIMIT: Duration = Duration::from_millis(1_500);
+/// The same for one that has sent sound: closing a slow device must not cost the words. FFmpeg
+/// sends its sound within milliseconds, so it always gets this one.
+const STOP_LIMIT_WITH_AUDIO: Duration = Duration::from_secs(5);
+/// How long the kernel may take to end a killed helper.
+const REAP_LIMIT: Duration = Duration::from_millis(450);
+/// A WAV file without a sample is this long.
+const WAV_HEADER: usize = 44;
+
+/// Whether a program is there and may be run, by its path or by its name on `PATH`.
+#[must_use]
+pub fn executable_on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &std::path::Path| {
+        path.metadata()
+            .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+    };
+    if name.contains('/') {
+        return executable(std::path::Path::new(name));
+    }
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|folder| executable(&folder.join(name)))
+    })
+}
+
+/// Sound that can be transcribed although its recorder never finished.
+fn has_sound(bytes: &[u8]) -> bool {
+    bytes.len() > WAV_HEADER && bytes.starts_with(b"RIFF")
+}
 
 fn command(argv: &[String]) -> io::Result<AsyncCommand> {
     let (program, args) = argv
@@ -149,57 +179,69 @@ impl Capture {
                     },
                 }
             };
-            let stopping_started = tokio::time::Instant::now();
+            let mut overdue = false;
             let result = match result {
-                Ok(()) => tokio::select! {
-                    biased;
-                    _ = cancelled.recv() => Err(io::Error::new(io::ErrorKind::Interrupted, "capture cancelled")),
-                    result = tokio::time::timeout(Duration::from_millis(450), async {
-                    stdin.write_all(b"stop\n").await?;
-                    stdin.shutdown().await?;
-                    loop {
-                        let count = stdout.read(&mut buffer).await?;
-                        if count == 0 {
-                            break;
+                Ok(()) => {
+                    let limit = if has_sound(&bytes) {
+                        STOP_LIMIT_WITH_AUDIO
+                    } else {
+                        STOP_LIMIT
+                    };
+                    let finished = tokio::select! {
+                        biased;
+                        _ = cancelled.recv() => Some(Err(io::Error::new(io::ErrorKind::Interrupted, "capture cancelled"))),
+                        result = tokio::time::timeout(limit, async {
+                            stdin.write_all(b"stop\n").await?;
+                            stdin.shutdown().await?;
+                            loop {
+                                let count = stdout.read(&mut buffer).await?;
+                                if count == 0 {
+                                    break;
+                                }
+                                stdout_bytes += count;
+                                append_audio(&mut bytes, &buffer[..count])?;
+                            }
+                            let status = child.wait().await?;
+                            exit_status = Some(status);
+                            if !status.success() {
+                                return Err(io::Error::other("capture helper failed"));
+                            }
+                            Ok(())
+                        }) => result.ok(),
+                    };
+                    match finished {
+                        Some(result) => result.map(|()| bytes),
+                        None => {
+                            overdue = true;
+                            if has_sound(&bytes) {
+                                Ok(bytes)
+                            } else {
+                                Err(io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "capture helper did not stop",
+                                ))
+                            }
                         }
-                        stdout_bytes += count;
-                        append_audio(&mut bytes, &buffer[..count])?;
                     }
-                    let status = child.wait().await?;
-                    exit_status = Some(status);
-                    if !status.success() {
-                        return Err(io::Error::other("capture helper failed"));
-                    }
-                    Ok(bytes)
-                    }) => match result {
-                    Ok(result) => result,
-                    Err(_) => Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "capture helper did not stop",
-                    )),
-                    },
-                },
+                }
                 Err(error) => Err(error),
             };
             let mut crashed = exit_status.is_some_and(|status| !status.success());
-            if let Err(error) = &result {
-                let remaining =
-                    Duration::from_millis(500).saturating_sub(stopping_started.elapsed());
-                let budget = remaining.min(Duration::from_millis(450));
+            if overdue || result.is_err() {
                 if exit_status.is_none() {
                     exit_status = child.try_wait().ok().flatten();
                     crashed = exit_status.is_some_and(|status| !status.success());
                 }
                 if exit_status.is_none() {
                     if let Some(flight) = &flight {
-                        let reason = match error.kind() {
-                            io::ErrorKind::TimedOut => "timeout",
-                            io::ErrorKind::InvalidData => "byte_cap",
+                        let reason = match &result {
+                            _ if overdue => "timeout",
+                            Err(error) if error.kind() == io::ErrorKind::InvalidData => "byte_cap",
                             _ => "shutdown",
                         };
                         flight.stop("SIGKILL", reason);
                     }
-                    exit_status = kill_and_reap(&mut child, budget).await;
+                    exit_status = kill_and_reap(&mut child, REAP_LIMIT).await;
                 }
                 if exit_status.is_none() {
                     record_exit(flight, None, false, stdout_bytes);

@@ -17,6 +17,18 @@ Asking first made the refusal come before that. A call whose last line in the jo
 **Generalizable rule.** Before a limit refuses something, ask whether it runs already. What runs has to be stopped, because a refusal
 only keeps new work from starting.
 
+## 2026-12-28 — A step out of a session can fail after its first half
+
+**Evidence.** Stock Hermes 1.1.1 recorded, the link was cut, and `/clear` followed before the next connection. Talaria said "Could not leave
+the current session: not connected. You are still in it." and sent no `voice.record stop` afterwards, as its frame log showed, so
+a microphone could go on with nothing on the screen. `a_session_that_could_not_be_left_gets_the_stop_of_its_recording` in
+`crates/talaria-core/tests/integration/voice_recording.rs` holds the case.
+
+**Mechanism.** The voice state heard "leaving begins" and from then on ignored the recording and its words. Nothing told it that
+leaving had failed. The four other ways to change a session open the new one first and cannot fail after that point.
+
+**Generalizable rule.** When a state is told that something begins, also tell it when that fails, and test the failure with the state in use.
+
 ## 2026-12-28 — The end of a turn says how many prompts were in it
 
 **Evidence.** In stock Hermes v1.1.1, `message.complete` has `persisted_turn` with the `submission_id` of the turn and

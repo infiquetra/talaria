@@ -42,6 +42,15 @@ jobs:
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-llvm-cov
+      # The test of the recorder line in docs/configuration.md needs it, and skips without it.
+      - name: Install ffmpeg
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          else
+            brew install ffmpeg
+          fi
       # No cache is restored in this workflow.
       - name: Every Linux check
         if: matrix.os == 'ubuntu-latest'
