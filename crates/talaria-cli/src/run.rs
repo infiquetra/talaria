@@ -978,8 +978,9 @@ fn attachment_key(
         (Action::DeleteForward, AttachmentAction::DeleteForward),
     ] {
         if bound(key_action)
-            && view.highlights.iter().any(|(range, _)| {
-                draft.get(range.clone()).is_some()
+            && view.highlights.iter().any(|(range, style)| {
+                *style != LabelStyle::Name
+                    && draft.get(range.clone()).is_some()
                     && if key_action == Action::DeleteBackward {
                         range.end == caret
                     } else {
@@ -8938,7 +8939,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     (
                         range.clone(),
                         match style {
-                            LabelStyle::Accent => self.theme.views.attachment_accent(),
+                            LabelStyle::Accent | LabelStyle::Name => {
+                                self.theme.views.attachment_accent()
+                            }
                             LabelStyle::Dimmed => Style::default().add_modifier(Modifier::DIM),
                         },
                     )
@@ -11695,6 +11698,14 @@ mod tests {
             attachment_key(&map, &plain(KeyCode::Delete), &view, "[Image #1]", 0),
             Some(AttachmentAction::DeleteForward)
         );
+        view.highlights = vec![(8..16, LabelStyle::Name)];
+        for (code, caret) in [(KeyCode::Backspace, 16), (KeyCode::Delete, 8)] {
+            assert_eq!(
+                attachment_key(&map, &plain(code), &view, "look at /review-", caret),
+                None,
+                "the name of a skill is edited letter by letter"
+            );
+        }
     }
 
     #[test]
