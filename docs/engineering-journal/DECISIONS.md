@@ -41,6 +41,35 @@ and only of lines that were shown. A preview from another source than the file c
 
 **Revisit when.** Players in common use read version 3.
 
+### The Inbox: a run is read when it is open, no timer, and a question before the first reply
+
+**Decision.** Four things about [finished runs in `/cron`](../terminal-ui.md#finished-runs-in-the-inbox) (#888), the third
+in the owner's words.
+
+1. *What counts as read.* `inbox.read` goes out after the session of the run is in front, never when Enter is pressed. A run that
+   could not be opened stays unread. A mark on its way is an overlay over the list: an answer to a list that was asked for before
+   Hermes took the mark cannot undo it, and every later list wins, because another client may have changed it.
+2. *No timer.* `inbox.list` goes out when `/cron` opens, after a reconnect, on the reload key and on `cron.changed` or
+   `sessions.changed` while it is open. Events in a row become one request, and only one is under way at a time
+   ([`inbox.rs`](../../crates/talaria-core/src/cron/inbox.rs)).
+3. *The first reply.* On a gateway reached through a sign-in, Talaria asks "This turns the scheduled run into a chat. Send?" and
+   keeps the message until the answer. The check sits in `reduce` in [`app.rs`](../../crates/talaria-app/src/app.rs), which every
+   prompt passes, so `/queue`, "send now", a pasted text and a skill cannot get round it. Enter does not answer, because
+   it has just sent the message.
+4. *What is said about replies* follows `info.source` of the session, not the place it was opened from. `cron` is a run that nobody
+   continued. After a continuation Hermes says `gui`, and then it is an ordinary chat on a local gateway too.
+
+**Rationale.** Hermes converts a run for the clients it calls `gui`, which are Hermes Desktop and everybody who signed in. A local
+terminal gets a refusal. The conversion cannot be undone and shows for every client, and nothing in Hermes announces it beforehand.
+
+**Consequence.** For a run that is not in the Inbox, Talaria asks as well, and Hermes then refuses the message. Before the list was
+loaded, Talaria cannot know which of the two it is, and says so. `talaria -p --resume` has nobody to ask and sends.
+
+**Rejected.** To mark as read on Enter: a failed open would hide a result that nobody saw. To ask before each message: after the
+first one there is nothing left to protect.
+
+**Revisit when.** Hermes converts for a local terminal too, or says in the snapshot whether a reply would convert.
+
 ### A sign-out asks the gateway first, and never keeps the tokens because of its answer
 
 **Decision.** Signing out of a remote gateway, removing it, changing its address and signing in again end the login on

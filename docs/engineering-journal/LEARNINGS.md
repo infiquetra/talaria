@@ -27,6 +27,30 @@ the record before had just added.
 
 **Generalizable rule.** Test a recording by playing it and comparing whole screens with what the person saw at that time.
 
+## 2026-12-28 — A pause to collect events must be longer than the other side's own clock
+
+**Evidence.** One finished run on Hermes 1.1.1 made Talaria ask for the Inbox three times, one second apart, with a pause of
+0.6 seconds after the last event. With 1.2 seconds it asks once, 1.2 to 1.3 seconds after the run ended.
+`events_in_a_row_become_one_request` in `crates/talaria-core/tests/integration/cron_inbox.rs` holds the spacing.
+
+**Mechanism.** Hermes does not send these events when something happens. A watcher looks at the files once a second, and sends
+`sessions.changed` at most every two seconds (`tui_gateway/change_watcher.py`). The parts of one change therefore arrive in
+different ticks, and a shorter pause ends between them.
+
+**Generalizable rule.** Before choosing how long to wait for more events, find out what sets their distance.
+
+## 2026-12-28 — What Hermes reports about the session in front does not pass `reduce`
+
+**Evidence.** A check in `reduce` in [`app.rs`](../../crates/talaria-app/src/app.rs) for a scheduled run that became a chat never
+fired. `a_run_that_somebody_else_continues_needs_no_answer_any_more` in
+`crates/talaria-app/src/app/scheduled_run_tests.rs` failed until the check moved.
+
+**Mechanism.** `reduce` gets what the person does. Events of the session in front go from the link handler straight into the
+state of the session.
+
+**Generalizable rule.** A check for "whenever this changes" belongs to every way in. Test it with the event that Hermes sends,
+not with one that the test puts in by hand.
+
 ## 2026-12-28 — "Not ended" can mean "ended before"
 
 **Evidence.** A stock Hermes v1.1.1 answers `{"revoked": false}` to `POST /auth/native/logout` in four cases: the web app

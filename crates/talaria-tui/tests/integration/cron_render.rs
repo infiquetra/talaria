@@ -6,9 +6,12 @@ use ratatui::{buffer::Buffer, layout::Rect};
 use support::Vt;
 use talaria_core::cron::{
     CardFocus, CronBody, CronInput, CronKey, CronOpen, CronState, CronView, DetailView, FieldView,
-    FormField, FormView, ListReply, ListView, RowView, RunRowView, RunsView, update, view,
+    FormField, FormView, InboxRowView, InboxView, ListReply, ListView, RowView, RunRowView,
+    RunsView, update, view,
 };
-use talaria_tui::cron::{CronFrameGate, draw_cron, new_action_hit};
+use talaria_tui::cron::{CronFrameGate, FirstReplySection, draw_cron, new_action_hit};
+use talaria_tui::live::LiveSection;
+use talaria_tui::model_picker::Readiness;
 
 fn paint(shown: &CronView, cols: u16, rows: u16) -> String {
     let area = Rect::new(0, 0, cols, rows);
@@ -615,5 +618,106 @@ fn a_long_notice_is_wrapped() {
         assert!(screen.contains("(api_origin)."), "{screen}");
         assert!(screen.contains("daily digest"), "{screen}");
         assert!(screen.contains("Esc close"), "{screen}");
+    }
+}
+
+fn inbox_view(status: Option<&str>) -> CronView {
+    let run = |unread, name: &str, when: &str, preview: &str| InboxRowView {
+        unread,
+        name: name.into(),
+        when: when.into(),
+        preview: preview.into(),
+    };
+    CronView {
+        title: "Inbox: 1 unread · scheduled jobs of profile fixture".into(),
+        banner: None,
+        body: CronBody::Inbox(InboxView {
+            status: status.map(str::to_owned),
+            rows: vec![
+                run(false, "nightly check", "now", "Nothing to report."),
+                run(
+                    true,
+                    "daily digest",
+                    "365d 23h ago",
+                    "Three pull requests were merged. The longest one moved the parser into its own crate and is worth a look.",
+                ),
+            ],
+            selected: Some(0),
+        }),
+        notice: None,
+        question: None,
+        hints: "Enter open · Ctrl+U mark unread · Tab jobs · Ctrl+R reload · Esc close".into(),
+    }
+}
+
+fn rows_of(shown: &CronView, cols: u16, rows: u16) -> Vec<String> {
+    let area = Rect::new(0, 0, cols, rows);
+    let mut buffer = Buffer::empty(area);
+    draw_cron(shown, area, &mut buffer);
+    (0..rows)
+        .map(|y| {
+            let line: String = (0..cols).map(|x| buffer[(x, y)].symbol()).collect();
+            line.trim_end().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn the_inbox_shows_what_is_unread_at_every_width() {
+    let shown = inbox_view(None);
+    let narrow = rows_of(&shown, 60, 12);
+    assert_eq!(
+        narrow[..4],
+        [
+            "Inbox: 1 unread · scheduled jobs of profile fixture",
+            "  Job                When         Preview",
+            "  nightly check      now          Nothing to report.",
+            "● daily digest       365d 23h ago Three pull requests were …",
+        ]
+    );
+    assert!(narrow[11].contains("Enter open · Ctrl+U mark unread"));
+    let wide = rows_of(&shown, 120, 24);
+    assert!(wide[3].starts_with("● daily digest"));
+    assert!(wide[3].contains("The longest one moved the parser"));
+
+    let area = Rect::new(0, 0, 60, 12);
+    let mut buffer = Buffer::empty(area);
+    draw_cron(&shown, area, &mut buffer);
+    assert_ne!(
+        buffer[(0, 3)].fg,
+        buffer[(2, 3)].fg,
+        "the mark has a colour of its own"
+    );
+
+    let failed = rows_of(&inbox_view(Some("Could not load the Inbox: x.")), 60, 12);
+    assert_eq!(failed[1], "Could not load the Inbox: x.");
+    assert!(failed[4].starts_with("● daily digest"));
+}
+
+#[test]
+fn the_question_before_the_first_message_says_what_happens() {
+    for (readiness, keys) in [
+        (
+            Readiness::Ready,
+            "y to send · n or Esc to take the message back",
+        ),
+        (
+            Readiness::Guarded,
+            "Confirmation keys will be available in a moment",
+        ),
+    ] {
+        let section = FirstReplySection { readiness };
+        for width in [60, 120] {
+            assert_eq!(section.height(width), 2);
+            let area = Rect::new(0, 0, width, 2);
+            let mut buffer = Buffer::empty(area);
+            section.render(area, &mut buffer);
+            let line = |y| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+            assert_eq!(
+                line(0).trim_end(),
+                "This turns the scheduled run into a chat. Send?"
+            );
+            assert_eq!(line(1).trim_end(), keys);
+        }
     }
 }

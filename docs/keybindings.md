@@ -520,7 +520,8 @@ names and their default bindings.
 
 ### Scheduled jobs
 
-These keys work in the list of `/cron` and in the details of a job. In the form, Ctrl+Left and
+These keys work in the list of `/cron` and in the details of a job. Tab in the list switches to the
+[Inbox](terminal-ui.md#finished-runs-in-the-inbox) and back. In the form, Ctrl+Left and
 Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next field.
 
 | Action | Default keys | What it does | Config name |
@@ -531,9 +532,10 @@ Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next fie
 | Cron stop run | Ctrl+X | Stop the running attempt of the selected job, after asking. | `cron_stop_run` |
 | Cron toggle pause | Ctrl+E | Pause or resume the selected job. | `cron_toggle_pause` |
 | Cron remove | Ctrl+D | Remove the selected job, after asking. | `cron_remove` |
-| Cron reload | Ctrl+R | Reload the list and the run history. | `cron_reload` |
+| Cron reload | Ctrl+R | Reload the list, the Inbox and the run history. | `cron_reload` |
 | Cron save | Ctrl+S | Save the form. | `cron_save` |
 | Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
+| Cron mark unread | Ctrl+U | In the Inbox, mark the selected run as unread. | `cron_mark_unread` |
 
 ## Keys that do not reach Talaria
 

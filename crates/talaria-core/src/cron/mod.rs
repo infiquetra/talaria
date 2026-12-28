@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 mod edit;
 mod form;
 mod history;
+mod inbox;
 mod list;
 mod run_now;
 mod stop;
@@ -18,6 +19,7 @@ pub use edit::{
 };
 pub use form::validate_form;
 pub use history::{run_status, run_status_text};
+pub use inbox::{InboxFailure, InboxItem, InboxReply, InboxRowView, InboxView};
 pub use list::{job_state_label, last_run_label};
 pub use run_now::stale_run_notice;
 pub use text::{parse_arguments, rest_reason, split_and_sanitise};
@@ -67,6 +69,7 @@ pub struct CronState {
     /// The job to stop, if it turns out to run.
     stop_check: Option<String>,
     stops: BTreeMap<String, stop::Stop>,
+    inbox: inbox::Inbox,
     deadlines: Deadlines,
     timer: Option<Instant>,
 }
@@ -74,6 +77,8 @@ pub struct CronState {
 #[derive(Clone, Debug, PartialEq)]
 enum Mode {
     List,
+    /// The second tab of the list.
+    Inbox,
     Form(form::Editor),
     Detail(Detail),
 }
@@ -129,6 +134,8 @@ struct Deadlines {
     history_backstop: Option<Instant>,
     pending_expiry: Option<Instant>,
     live_poll: Option<Instant>,
+    /// When the first event about the Inbox came, and when to ask for it.
+    inbox: Option<(Instant, Instant)>,
 }
 
 impl Deadlines {
@@ -141,6 +148,7 @@ impl Deadlines {
             self.history_backstop,
             self.pending_expiry,
             self.live_poll,
+            self.inbox.map(|(_, due)| due),
         ]
         .into_iter()
         .flatten()
@@ -177,6 +185,7 @@ impl CronState {
             look_seq: 0,
             stop_check: None,
             stops: BTreeMap::new(),
+            inbox: inbox::Inbox::default(),
             deadlines: Deadlines::default(),
             timer: None,
         }
@@ -215,6 +224,7 @@ pub enum CronAction {
     Reload,
     Save,
     OpenRun,
+    MarkUnread,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,7 +296,23 @@ pub enum CronInput {
         seq: u64,
         result: Result<Option<BTreeSet<String>>, RestFailure>,
     },
+    InboxListed {
+        seq: u64,
+        result: Result<InboxReply, InboxFailure>,
+    },
+    InboxMarked {
+        session_id: String,
+        read: bool,
+        result: Result<(), InboxFailure>,
+    },
+    /// The session that the last `OpenSession` asked for is on the screen. Nothing comes when it
+    /// did not open.
+    RunOpened {
+        session_id: String,
+    },
     Changed,
+    /// Some session changed, so the Inbox may have changed too.
+    SessionsChanged,
     Tick,
     Connection {
         up: bool,
@@ -307,6 +333,8 @@ pub enum CronEffect {
     Edit(EditRequest),
     StopRun { job_id: String },
     LiveRuns { seq: u64 },
+    InboxList { seq: u64 },
+    InboxRead { session_id: String, read: bool },
     OpenSession { session_id: String },
     Notice(String),
     ScheduleTick { after: Duration },
@@ -492,6 +520,7 @@ pub struct CronView {
 pub enum CronBody {
     Message(String),
     List(ListView),
+    Inbox(InboxView),
     Detail(DetailView),
     Form(FormView),
 }
@@ -593,6 +622,7 @@ pub fn update(
             state.deadlines.minute = Some(next_minute(now, wall_unix));
             state.deadlines.backstop = Some(now + Duration::from_secs(60));
             state.request_list(&mut effects);
+            state.request_inbox(&mut effects);
             if mode == CronOpen::NewJob {
                 state.new_form(&mut effects);
             }
@@ -605,14 +635,19 @@ pub fn update(
             if state.deadlines.debounce.is_none() {
                 state.deadlines.debounce = Some(now + Duration::from_millis(300));
             }
+            state.inbox_changed(now);
         }
         CronInput::Changed => {}
+        CronInput::SessionsChanged => state.inbox_changed(now),
         CronInput::Tick => state.tick(now, wall_unix, &mut effects),
         CronInput::Connection { up } => {
             state.connected = up;
             if up && (state.open || state.unknown_write) {
                 state.unknown_write = false;
                 state.request_list(&mut effects);
+            }
+            if up {
+                state.request_inbox(&mut effects);
             }
         }
         CronInput::Listed { seq, result } => state.listed(seq, result, now, &mut effects),
@@ -754,6 +789,13 @@ pub fn update(
             state.stop_answered(&job_id, result, now, &mut effects)
         }
         CronInput::LiveLoaded { seq, result } => state.live_loaded(seq, result, now, &mut effects),
+        CronInput::InboxListed { seq, result } => state.inbox_listed(seq, result, &mut effects),
+        CronInput::InboxMarked {
+            session_id,
+            read,
+            result,
+        } => state.inbox_marked(session_id, read, result, &mut effects),
+        CronInput::RunOpened { session_id } => state.run_opened(session_id, &mut effects),
     }
     let earliest = state.deadlines.earliest();
     if earliest != state.timer {
@@ -866,7 +908,11 @@ impl CronState {
             return;
         }
         self.close_detail();
-        self.mode = Mode::Form(form::Editor::new());
+        let mut editor = form::Editor::new();
+        if self.inbox.worked {
+            editor.offer_inbox();
+        }
+        self.mode = Mode::Form(editor);
         if self.rest_available.is_ok() {
             effects.push(CronEffect::DeliveryTargets);
         }
@@ -1147,6 +1193,10 @@ impl CronState {
             }
             return;
         }
+        if matches!(self.mode, Mode::Inbox) {
+            self.inbox_key(&key, effects);
+            return;
+        }
         match key {
             CronKey::Action(CronAction::New) if matches!(self.mode, Mode::List) => {
                 self.new_form(effects)
@@ -1156,6 +1206,7 @@ impl CronState {
             CronKey::Action(CronAction::Reload) => {
                 self.request_list(effects);
                 self.request_runs(effects);
+                self.request_inbox(effects);
             }
             CronKey::Action(CronAction::TogglePause) | CronKey::Action(CronAction::Remove) => {
                 if self.write.is_some() {
@@ -1211,6 +1262,7 @@ impl CronState {
                     && (matches!(run_status(&row), RunStatus::Finished(_))
                         || (row.source == "cron" && run_status(&row) == RunStatus::Stopped))
                 {
+                    self.inbox.forget_opening();
                     effects.push(CronEffect::OpenSession { session_id: row.id });
                 } else {
                     self.notify("Only a finished agent run can be opened.".into(), effects);
@@ -1251,6 +1303,10 @@ impl CronState {
                 }
             }
             _ if matches!(self.mode, Mode::Detail(_)) => self.detail_key(key, wall),
+            CronKey::Tab | CronKey::BackTab if self.inbox.shown() => {
+                self.mode = Mode::Inbox;
+                self.notice = None;
+            }
             CronKey::Char(c) if !c.is_control() => {
                 self.filter.push(c);
                 self.fix_selection(None);
@@ -1480,6 +1536,9 @@ impl CronState {
             self.deadlines.backstop = None;
             self.request_list(effects);
         }
+        if self.deadlines.inbox.is_some_and(|(_, due)| due <= now) {
+            self.request_inbox(effects);
+        }
         if self.deadlines.minute.is_some_and(|d| d <= now) {
             self.deadlines.minute = Some(next_minute(now, wall));
         }
@@ -1570,6 +1629,7 @@ impl CronState {
                 }
             }
             Mode::List => self.list_body(wall),
+            Mode::Inbox => self.inbox_body(wall),
         };
         let question = match &self.question {
             Some(Question::Discard) => Some(
@@ -1602,23 +1662,43 @@ impl CronState {
         } else {
             "Ctrl+T run now"
         };
+        let tab = if self.inbox.shown() {
+            "Tab inbox · "
+        } else {
+            ""
+        };
         let hints = match &self.mode {
             Mode::Form(_) => "Tab next field · Ctrl+S save · Esc cancel".into(),
             Mode::Detail(d) if d.run_card.is_some() => "↑↓ scroll · Esc back".into(),
             Mode::Detail(_) => format!(
                 "Tab fields/runs · Ctrl+G edit · {run} · Enter run details · o open run · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc back"
             ),
+            Mode::Inbox if self.inbox.is_empty() => "Tab jobs · Ctrl+R reload · Esc close".into(),
+            Mode::Inbox => {
+                "Enter open · Ctrl+U mark unread · Tab jobs · Ctrl+R reload · Esc close".into()
+            }
             Mode::List => format!(
-                "Enter details · Ctrl+N new · {run} · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close"
+                "{tab}Enter details · Ctrl+N new · {run} · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close"
             ),
         };
         CronView {
-            title: format!("Scheduled jobs · profile {}", text::clean(&self.profile)),
+            title: self.title(),
             banner: self.warning.as_ref().map(|s| text::clean(s)),
             body,
             notice: self.notice.as_ref().map(|s| text::clean(s)),
             question,
             hints,
+        }
+    }
+    /// The page that is on the screen comes first.
+    fn title(&self) -> String {
+        let profile = text::clean(&self.profile);
+        match self.inbox.header() {
+            Some(inbox) if matches!(self.mode, Mode::Inbox) => {
+                format!("{inbox} · scheduled jobs of profile {profile}")
+            }
+            Some(inbox) => format!("Scheduled jobs · {inbox} · profile {profile}"),
+            None => format!("Scheduled jobs · profile {profile}"),
         }
     }
     fn list_body(&self, wall: i64) -> CronBody {
@@ -1687,7 +1767,7 @@ impl CronState {
         field("Id", &job.job_id, 1);
         field("Schedule", &job.schedule, 1);
         field("Repeat", &job.repeat, 1);
-        field("Deliver", &job.deliver, 1);
+        field("Deliver", &form::delivery_names(&job.deliver), 1);
         field("State", &self.state_label(job, wall), 1);
         if let Some(paused) = &job.paused_at {
             field("Paused", &wall_text(paused, wall), 1);
