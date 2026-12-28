@@ -18,6 +18,18 @@ only for a provider that is not ready, and the page had taken both from the key 
 **Generalizable rule.** Before you close a wrong way, list what came through it, and test the rest with answers copied from the
 real peer.
 
+## 2026-12-28 — A mark at the end of a row is the first thing that a fixed width cuts
+
+**Evidence.** With a remote chosen, "Gateway health check" was off and gave its reason, but its row in the menu read
+"Gateway health check (disa" at 120 columns and "Ga" at 60. "Next waiting request" and "Talaria settings" had lost the end
+of the mark too, while "Fleet" and the voice entries were whole. `every_entry_that_is_off_carries_its_whole_mark_at_every_width` in
+[`menu_actions.rs`](../../crates/talaria-tui/tests/integration/menu_actions.rs) fails without the fix.
+
+**Mechanism.** A dropdown was 30 columns wide, or less at the right edge of the window. The tests asked for `enabled` and for the
+reason in the data of an entry, and never looked at the row that is drawn.
+
+**Generalizable rule.** Test a mark in the drawn row of every entry and at every width, and let the name give way before the mark.
+
 ## 2026-12-28 — Hermes does two things over its web address that it can't do over the connection
 
 **Evidence.** Stock Hermes v1.1.1 over the session socket. `skills.manage` with `search` answers `5024`,

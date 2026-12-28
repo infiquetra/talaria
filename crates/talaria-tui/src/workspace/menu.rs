@@ -10,7 +10,7 @@ use ratatui::{
     widgets::{Clear, Widget},
 };
 
-use talaria_core::this_computer::{OnlyHere, Remote};
+use talaria_core::this_computer::{COMMANDS, OnlyHere, Remote};
 use talaria_core::voice::{REMOTE_AUDIO_OFF, REMOTE_VOICE};
 
 const HEADINGS: [&str; 6] = ["Session", "Model", "View", "Voice", "Settings", "Help"];
@@ -43,6 +43,48 @@ pub struct MenuItem {
     pub reason: String,
     /// True when the item reflects a preference that is currently on.
     pub checked: bool,
+}
+
+impl MenuBinding {
+    /// The page it leads to, if that page works with the Hermes on this computer only.
+    fn only_here(self) -> Option<OnlyHere> {
+        match self {
+            // The next waiting request is a row of the fleet view.
+            Self::KeyAction("fleet_view_open" | "attention_next") => Some(OnlyHere::Fleet),
+            Self::LocalCommand(command) => COMMANDS
+                .iter()
+                .find_map(|(name, page)| (*name == command).then_some(*page)),
+            Self::KeyAction(_) | Self::VoiceRead => None,
+        }
+    }
+}
+
+const DISABLED: &str = " (disabled)";
+
+impl MenuItem {
+    /// The row in a dropdown. `compact` names the menu too, because all of them share one list.
+    fn row(&self, compact: bool) -> String {
+        let mark = if self.checked { "[x]" } else { "   " };
+        let end = if self.enabled { "" } else { DISABLED };
+        if compact {
+            format!("{mark} {}: {}{end}", self.menu, self.label)
+        } else {
+            format!("{mark} {}{end}", self.label)
+        }
+    }
+
+    /// The row in `width` columns. A name gives way before the mark that says it is off.
+    fn row_in(&self, compact: bool, width: usize) -> String {
+        let row = self.row(compact);
+        let count = row.chars().count();
+        if self.enabled || count <= width {
+            return row;
+        }
+        let name = count - DISABLED.len();
+        let room = width.saturating_sub(DISABLED.len() + 1).min(name);
+        let start: String = row.chars().take(room).collect();
+        format!("{}…{DISABLED}", start.trim_end())
+    }
 }
 
 /// A key the menu understands while it is on screen.
@@ -176,13 +218,8 @@ impl MenuState {
         entries
             .into_iter()
             .map(|(menu, label, binding)| {
-                let only_here = match binding {
-                    Key("fleet_view_open") | Key("attention_next") => Some(OnlyHere::Fleet),
-                    Command("config") => Some(OnlyHere::Settings),
-                    Command("doctor") => Some(OnlyHere::HealthCheck),
-                    _ => None,
-                };
-                let reason = if let (Some(page), Some(remote)) = (only_here, &self.remote) {
+                let reason = if let (Some(page), Some(remote)) = (binding.only_here(), &self.remote)
+                {
                     page.sentence(remote)
                 } else if !self.fleet_enabled
                     && matches!(binding, Key("fleet_view_open") | Key("attention_next"))
@@ -365,17 +402,26 @@ impl MenuState {
             return;
         }
         let heading_index = self.menu_index.min(5);
-        let x = if area.width < 60 {
+        let compact = area.width < 60;
+        let x = if compact {
             area.x
         } else {
             area.x + heading.find(HEADINGS[heading_index]).unwrap_or(0) as u16
         };
-        let width = area.right().saturating_sub(x).min(30);
         let items = self.items();
         let items: Vec<_> = items
             .iter()
-            .filter(|item| area.width < 60 || item.menu == HEADINGS[heading_index])
+            .filter(|item| compact || item.menu == HEADINGS[heading_index])
             .collect();
+        // Under its heading while the rows fit there. Otherwise it moves to the left.
+        let longest = items
+            .iter()
+            .map(|item| item.row(compact).chars().count())
+            .max()
+            .unwrap_or(0);
+        let longest = u16::try_from(longest).unwrap_or(u16::MAX);
+        let x = x.min(area.right().saturating_sub(longest)).max(area.x);
+        let width = area.right().saturating_sub(x).min(longest.max(30));
         let capacity = usize::from(area.height.saturating_sub(1));
         let offset = self.item_index.saturating_add(1).saturating_sub(capacity);
         for (index, item) in items.into_iter().enumerate().skip(offset) {
@@ -383,21 +429,7 @@ impl MenuState {
             if y >= area.bottom() {
                 break;
             }
-            let mark = if item.checked { "[x]" } else { "   " };
-            let text = if area.width < 60 {
-                format!(
-                    "{mark} {}: {}{}",
-                    item.menu,
-                    item.label,
-                    if item.enabled { "" } else { " (disabled)" }
-                )
-            } else {
-                format!(
-                    "{mark} {}{}",
-                    item.label,
-                    if item.enabled { "" } else { " (disabled)" }
-                )
-            };
+            let text = item.row_in(compact, usize::from(width));
             let style = if !item.enabled {
                 views.style(t::MENU_DROPDOWN_DISABLED, Style::default())
             } else if self.focused && index == self.item_index {

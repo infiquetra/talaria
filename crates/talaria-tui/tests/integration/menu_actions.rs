@@ -1,6 +1,7 @@
+use ratatui::{buffer::Buffer, layout::Rect};
 use talaria_app::app::FLEET_DISABLED;
 use talaria_core::commands::LocalCommandTable;
-use talaria_core::this_computer::Remote;
+use talaria_core::this_computer::{COMMANDS, OnlyHere, Remote};
 use talaria_core::voice::{REMOTE_VOICE, VoiceCommand, parse_voice_args};
 use talaria_tui::keys::Action;
 use talaria_tui::workspace::menu::{MenuBinding, MenuItem, MenuKey, MenuState};
@@ -299,5 +300,127 @@ fn client_voice_on_a_remote_gateway_needs_only_the_consent_to_send_sound() {
         assert!(!enabled);
         assert!(reason.contains("[voice] backend"), "{reason}");
         assert!(reason.contains("Client voice can work here"), "{reason}");
+    }
+}
+
+/// The page that an entry opens, if that page stays closed on a remote. A key action has to be named
+/// here, so that a new one can't be forgotten.
+fn closed_page(binding: MenuBinding) -> Option<OnlyHere> {
+    let command = match binding {
+        MenuBinding::LocalCommand(name) => name,
+        MenuBinding::KeyAction("session_picker_open") => "resume",
+        MenuBinding::KeyAction("model_picker") => "model",
+        // The next waiting request is a row of the fleet view.
+        MenuBinding::KeyAction("fleet_view_open" | "attention_next") => "fleet",
+        MenuBinding::VoiceRead
+        | MenuBinding::KeyAction(
+            "voice_record" | "layout_panel" | "toggle_menu_bar" | "toggle_tasks" | "agents_panel"
+            | "transcript_open",
+        ) => return None,
+        MenuBinding::KeyAction(name) => panic!("name the page that {name} opens"),
+    };
+    COMMANDS
+        .iter()
+        .find_map(|(name, page)| (*name == command).then_some(*page))
+}
+
+/// What the open dropdown shows, row by row.
+fn dropdown(state: &MenuState, width: u16) -> Vec<String> {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, width, 24));
+    state.draw(buffer.area, &mut buffer);
+    (1..buffer.area.height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+fn on_a_remote(remote: &Remote) -> MenuState {
+    MenuState {
+        dropdown_open: true,
+        remote: Some(remote.clone()),
+        remote_gateway: true,
+        ..MenuState::shown()
+    }
+}
+
+#[test]
+fn every_entry_whose_page_stays_closed_on_a_remote_is_off_and_says_why() {
+    let work = Remote::new(Some("work"), true);
+    let items = on_a_remote(&work).items();
+    let mut closed = 0;
+    for item in &items {
+        let Some(page) = closed_page(item.binding) else {
+            assert!(
+                !item.reason.contains("on this computer only"),
+                "{} works there: {}",
+                item.label,
+                item.reason
+            );
+            continue;
+        };
+        closed += 1;
+        assert!(!item.enabled, "{} leads to a closed page", item.label);
+        assert_eq!(item.reason, page.sentence(&work), "{}", item.label);
+    }
+    assert!(closed >= 4, "only {closed} entries of {}", items.len());
+}
+
+#[test]
+fn every_entry_that_is_off_carries_its_whole_mark_at_every_width() {
+    const HEADINGS: [&str; 6] = ["Session", "Model", "View", "Voice", "Settings", "Help"];
+    let mut state = on_a_remote(&Remote::new(Some("work"), true));
+    for width in [160, 120, 100, 80, 70, 60, 59, 45, 40, 30] {
+        for (place, item) in state.items().into_iter().enumerate() {
+            state.compact = width < 60;
+            state.menu_index = HEADINGS
+                .iter()
+                .position(|heading| *heading == item.menu)
+                .unwrap();
+            state.item_index = if state.compact {
+                place
+            } else {
+                state
+                    .items()
+                    .iter()
+                    .filter(|other| other.menu == item.menu)
+                    .position(|other| other.label == item.label)
+                    .unwrap()
+            };
+            let rows = dropdown(&state, width);
+            // A narrow window can cut the end of a name, and never the mark.
+            let start: String = item.label.chars().take(4).collect();
+            let row = rows
+                .iter()
+                .find(|row| row.contains(item.label))
+                .or_else(|| rows.iter().find(|row| row.contains(&start)))
+                .unwrap_or_else(|| panic!("{} at {width}: {rows:#?}", item.label));
+            assert_eq!(
+                row.contains(" (disabled)"),
+                !item.enabled,
+                "{} at {width}: {row:?}",
+                item.label
+            );
+            if width >= 60 {
+                assert!(row.contains(item.label), "at {width}: {row:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dropdown_that_has_room_stays_where_it_was() {
+    let mut state = MenuState {
+        dropdown_open: true,
+        ..MenuState::shown()
+    };
+    for (menu_index, column) in [10, 20, 28, 35, 43, 54].into_iter().enumerate() {
+        state.menu_index = menu_index;
+        for row in dropdown(&state, 120)
+            .iter()
+            .filter(|row| !row.trim().is_empty())
+        {
+            let mark = row.find("[x]").unwrap_or(usize::MAX);
+            let label = row.find(|ch: char| ch.is_ascii_uppercase()).unwrap();
+            assert_eq!(label.min(mark.saturating_add(4)), column + 4, "{row:?}");
+        }
     }
 }
