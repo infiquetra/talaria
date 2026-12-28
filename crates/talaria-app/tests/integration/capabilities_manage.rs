@@ -310,6 +310,49 @@ async fn a_look_back_reads_the_list_that_proves_it() {
     );
 }
 
+#[tokio::test]
+async fn a_look_back_waits_for_a_broken_connection() {
+    for effect in [
+        CapEffect::LookBack {
+            profile: "fixture".into(),
+            tab: CapTab::Plugins,
+            op_id: 9,
+        },
+        CapEffect::ReadBack {
+            profile: "fixture".into(),
+            tab: CapTab::Plugins,
+            op_id: 9,
+        },
+    ] {
+        let mut harness = Harness::new().await;
+        harness.gateway.push_method_result(
+            "plugins.manage",
+            checked("1.1.0", "1.1.0 (bbbbbbb)", "1.1.0 (bbbbbbb)"),
+        );
+        harness.gateway.kill_connection().await;
+        while !matches!(
+            harness.inbound.next().await,
+            Some(hermes_client::Inbound::Closed(_))
+        ) {}
+        let service = harness.service();
+        let reading = tokio::spawn(async move { service.execute(effect).await.pop() });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        harness.gateway.replace_connection(&harness.socket).await;
+        let data = match reading.await.unwrap() {
+            Some(CapInput::LookedBack { data, look, .. }) => {
+                assert!(look.is_ok(), "{look:?}");
+                data
+            }
+            Some(CapInput::ReadBack { result, .. }) => result,
+            other => panic!("the list was expected, not {other:?}"),
+        };
+        assert!(
+            matches!(&data, Ok(CapData::Plugins(rows)) if rows[0].version == "1.1.0"),
+            "{data:?}"
+        );
+    }
+}
+
 // Updating a plugin.
 
 fn update_plugin(accept_rights: bool, accept_scan: bool, shown: Rights) -> CapEffect {

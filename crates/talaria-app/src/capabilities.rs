@@ -23,6 +23,28 @@ const ACTION_LIMIT: Duration = Duration::from_secs(120);
 const ACTION_PAUSE: Duration = Duration::from_millis(400);
 /// How long Hermes may fetch, scan and install one update.
 const COMMAND_SECONDS: u64 = 300;
+/// How long the look after a change waits for a connection that broke meanwhile.
+const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
+const CONNECTION_PAUSE: Duration = Duration::from_millis(250);
+
+/// Read once the connection is there again. Only for reads: each try asks Hermes anew.
+async fn once_connected<T, F>(read: impl Fn() -> F) -> Result<T, CapError>
+where
+    F: Future<Output = Result<T, CapError>>,
+{
+    let end = tokio::time::Instant::now() + CONNECTION_LIMIT;
+    loop {
+        match read().await {
+            Err(
+                CapError::NotConnected
+                | CapError::Unknown
+                | CapError::Connect
+                | CapError::Dropped { .. },
+            ) if tokio::time::Instant::now() < end => tokio::time::sleep(CONNECTION_PAUSE).await,
+            result => return result,
+        }
+    }
+}
 
 // The local response projection tolerates omitted display metadata and drops
 // filesystem fields before they can enter application state.
@@ -447,7 +469,7 @@ impl CapabilitiesService {
                 op_id,
             } => CapInput::ReadBack {
                 op_id,
-                result: self.load(&profile, tab).await,
+                result: once_connected(|| self.load(&profile, tab)).await,
             },
             CapEffect::FetchDetail {
                 profile,
@@ -638,7 +660,7 @@ impl CapabilitiesService {
                 tab,
                 op_id,
             } => {
-                let look = self.updates(&profile, tab).await;
+                let look = once_connected(|| self.updates(&profile, tab)).await;
                 let data = match &look {
                     // This answer brings the list with it.
                     Ok(UpdateLook::Plugins { rows, .. }) if !rows.is_empty() => {

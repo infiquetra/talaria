@@ -762,7 +762,8 @@ Browse keys can be changed in `[keys]`; text entry and confirmations use fixed c
 `x` removes the selected skill that came from the skill hub, or a plugin that you installed. The question names
 it and the profile. The whole folder is deleted, also what you changed in it. Talaria says "Removed" only
 after it has read the list again and Hermes no longer has it there. Otherwise it shows what Hermes said last. When
-the connection is lost, it says that the skill or plugin may or may not have been removed, and reads the list.
+the connection is lost, it says that the skill or plugin may or may not have been removed. It waits up to 30
+seconds for the connection and then reads the list. An update does the same.
 
 These cannot be removed, and Talaria says why: a skill or plugin that ships with Hermes (turn it off instead), a
 skill that Hermes learned or that you wrote yourself, a skill from a folder outside the profile, and a plugin that
