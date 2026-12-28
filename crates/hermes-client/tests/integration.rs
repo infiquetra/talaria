@@ -54,6 +54,8 @@ mod handshake_hello;
 mod kanban_rest;
 #[path = "integration/kanban_updates.rs"]
 mod kanban_updates;
+#[path = "integration/learning_api.rs"]
+mod learning_api;
 #[path = "integration/live_reconnect.rs"]
 mod live_reconnect;
 #[path = "integration/live_remote.rs"]
