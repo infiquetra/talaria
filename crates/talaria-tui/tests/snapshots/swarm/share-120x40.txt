@@ -1,0 +1,40 @@
+┌ Swarm run ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ no-lost-wakeups                 │ Pieces  2/4 done                        │ Tokens  191.0k of 2.0M                   │
+│ ◐ Round 1                       │ ━━━━━━━━━━━━━━──────────────            │ ━━━───────────────────────────────────   │
+│ Elapsed 20m06s                  │ 2 working                               │ $0.04 of $5.00 · 5 unpriced              │
+│ Swarm  Map  Team [Board]                                                                          Round ◂ Start [1] ▸│
+│Coordinator  Three places can lose a wake-up. Each gets a fix of its own.                                             │
+│Check        ✓ passed 1m06s ago · cargo test -p queue                                                                 │
+│┌ Board ─────────────────────────────────────────────────────────────────────┐ ┌ Inspector ──────────────────────────┐│
+││   1m12s  You          goal      The queue must not lose a wake-up at shutd…│ │ Stops                               ││
+││   1m12s  Talaria      joins     the quick check passed                     │ │ 18m00s · Talaria                    ││
+││  Round 1 ──────────────────────────────────────────────────────────────────│ │                                     ││
+││   3m00s  Coordinator  plan      Three places can lose a wake-up. Each gets…│ │ Used      1.7M of 2.0M tokens       ││
+││   3m00s  Coordinator  new work  @heron: Check and sleep in one step        │ │ Kept      300.0k for the final      ││
+││   3m00s  Coordinator  new work  @dunlin: Stop the retry timer from waking …│ │           answer                    ││
+││   3m00s  Coordinator  new work  @plover: Flush the log writer before it sl…│ │                                     ││
+││   3m00s  Coordinator  new work  @wren: Count the wake-ups                  │ │ Only the part of the budget for     ││
+││   3m00s  @heron       started   Check and sleep in one step                │ │ the final answer was left, so       ││
+││   3m00s  @dunlin      started   Stop the retry timer from waking early     │ │ whoever still worked was stopped.   ││
+││   3m00s  @plover      started   Flush the log writer before it sleeps      │ │ What they did is kept, and it goes  ││
+││   3m00s  @wren        started   Count the wake-ups                         │ │ on when the run gets a larger       ││
+││   8m00s  Talaria      joins     Check and sleep in one step: joined; the q…│ │ budget.                             ││
+││   8m00s  @heron       result    Check and sleep in one step: The check and…│ │ · Coordinator                       ││
+││  10m00s  Talaria      joins     Flush the log writer before it sleeps: the…│ │ · Stop the retry timer from waking  ││
+││  10m00s  @plover      started   Flush the log writer before it sleeps · tr…│ │   early                             ││
+││  13m00s  Talaria      joins     Flush the log writer before it sleeps: the…│ │ · Flush the log writer before it    ││
+││  13m00s  Talaria      moves up  Flush the log writer before it sleeps: gpt…│ │   sleeps                            ││
+││  13m00s  @plover      started   Flush the log writer before it sleeps · tr…│ │                                     ││
+││  16m00s  Talaria      joins     Stop the retry timer from waking early: th…│ │                                     ││
+││  16m00s  @dunlin      started   Stop the retry timer from waking early · t…│ │                                     ││
+││  18m00s  Talaria      joins     Count the wake-ups: joined; the quick chec…│ │                                     ││
+││  18m00s  @wren        result    Count the wake-ups: Every wake-up is count…│ │                                     ││
+││> 18m00s  Talaria      stops     Coordinator, Stop the retry timer from wak…│ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+││                                                                            │ │                                     ││
+│└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
+│                                                                                                                      │
+│↑↓ Move · Enter Open · [ Back a round · o Session                                                                     │
+│p Pause · X Stop · n Note · b Limits · f Only this kind · i Hide inspector · Tab Swarm · Esc Close                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
