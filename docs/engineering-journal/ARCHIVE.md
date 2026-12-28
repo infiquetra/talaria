@@ -5,8 +5,9 @@
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
-[scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed) and for
-[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+[scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed), for
+[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check) and for
+[the yes for a session](DECISIONS.md#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself).
 
 ### I-092, and a part of I-099. Edit a scheduled job in place, and stop a running one
 
@@ -23,6 +24,10 @@ The owner dropped the number as a release check. Talaria ends the player and sta
 ### I-048. No single written statement about voice safety
 
 [Privacy and data](../privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) has it, with the owner's yes. Each sentence was compared with the code first.
+
+### I-160. One yes to workflows and swarms for a whole session
+
+[A person can say it once](../workflows/session-yes.md), on the approval of a plan or a swarm, in the chat or with `/session-yes on`. Talaria then starts later Hyper plans and `/swarm` charters itself and asks about everything that is unclear. Scripts, built-in workflows and remote gateways ask as before.
 
 ## Answers of the owner of 2026-12-28
 

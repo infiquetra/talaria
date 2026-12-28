@@ -2,6 +2,30 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — The end of a turn says how many prompts were in it
+
+**Evidence.** In stock Hermes v1.1.1, `message.complete` has `persisted_turn` with the `submission_id` of the turn and
+`user_row_ids`, the stored rows of its prompts. One prompt gives one row. A message that steers the running turn sends no
+event, but adds a row. With two windows on one session, the second one sent `/steer look at the readme too` while the prompt of
+the first was worked on. The first window saw no event for it, found one row too many at the end, and asked. The tests in
+`crates/talaria-core/src/session/author.rs` hold each case.
+
+**Mechanism.** Hermes stores a steering message as a row of the user in the same turn. A client that only reads events of its own
+prompt sees the start and the end of its turn and never the message in between.
+
+**Generalizable rule.** To know whether a turn answers one prompt, count what the turn stored and do not rely on the events that
+came. When the count is missing, take it as unknown.
+
+## 2026-12-28 — What ends while another session is in front must not count as failed
+
+**Evidence.** A Hyper plan whose turn ended after the person had switched to another session was gone when they came back.
+`it_belongs_to_one_session_of_this_window` in `crates/talaria-app/src/app/hivecode_visibility_tests/session_yes.rs` fails without the fix.
+
+**Mechanism.** The snapshot of a session that is opened again has no running turn. The code that waits for the end of the turn
+took "no turn, and I did not see its end" for "it failed", and threw the plan away without a word.
+
+**Generalizable rule.** After a gap, look at the result itself. Treat an end that nobody saw as unknown, not as a failure.
+
 ## 2026-12-28 — What a program shows is not always what it reads back
 
 **Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as

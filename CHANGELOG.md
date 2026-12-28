@@ -12,6 +12,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Say yes to workflows and swarms once for a whole session](docs/workflows/session-yes.md): press S on the approval of a Hyper plan or a swarm, type `yes for this session` when a plan waits in the chat, or run `/session-yes on` twice. Later plans that you ask for in this window, and swarms from your `/swarm` screen, then start without a question. Each plan gets a token limit that you see and can change first. A new check command, a plan from a file, a follow-up run and everything unclear still ask, and one line says why. The status line shows `session yes` while it is on. Alt+Y or `/session-yes off` takes it back at once. It is never saved, and it ends when you close Talaria.
+- `talaria workflow result --wait <run-id>` waits until a run has ended and then prints its result. It starts nothing.
 - `/cd -` takes this session back to the folder it was in before its last move; running it again returns to the folder it just left. With no earlier folder it says so and moves nothing.
 - Workflow scripts can start a [swarm](docs/workflows/swarms.md) with `swarm()`: a coordinator cuts a question into pieces, hands them to workers it names, reads what comes back and decides what to do next, until it has an answer. It only investigates, unless its charter names files that it may change. Each turn works in its own copy of the project, and a copy that nobody changed is removed when the turn ends.
 - A workflow run with a swarm opens on a honeycomb: the coordinator and the goal in the middle, and a cell for each member with what it does now. New work and results travel between them, and `r` replays the rounds. Tab shows a map of the pieces that grows with each round. Enter opens a page that starts with the answer, a piece's result or what the coordinator said last, and `[` and `]` look at earlier rounds. A run that ended without an answer says why, and the page of the goal has the whole command that lets a stopped run go on ([guide](docs/workflows/swarms.md#watch-it)).
@@ -51,6 +53,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A Hyper plan that was finished while you looked at another session is there when you come back. Before, it was dropped without a word.
 - The footer of `/cron` shows the keys that you have bound under `[keys]`. Before, it always showed the default ones. Long hints, errors and notices on that screen are wrapped instead of cut.
 - `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
