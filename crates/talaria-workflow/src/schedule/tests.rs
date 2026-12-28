@@ -1865,3 +1865,49 @@ async fn another_model_of_a_limited_provider_is_not_given_back() {
     c.step(60).await;
     drop(permit(waits.await));
 }
+
+/// A model that the person adds while the run works has its price at once. Its provider keeps the
+/// limit of agents that it has, or gets the one of now, and no limit goes up.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_added_model_has_its_price_and_raises_no_limit() {
+    let mut c = Context::new(data(), 10).await;
+    let one = ProviderLimits { max_in_flight: 1 };
+    c.table.providers.insert("alpha".into(), one);
+    let (s, _) = c.start().await;
+    let added = |provider: &str, most| crate::swarm::added::Addition {
+        id: provider.into(),
+        role: crate::swarm::charter::Who::Worker,
+        step: 1,
+        model: "m".into(),
+        provider: provider.into(),
+        effort: crate::engine::Effort::Low,
+        at_ms: 0,
+        price: Some(crate::swarm::added::ListedPrice {
+            input: "$1.00".into(),
+            output: "$2.00".into(),
+        }),
+        provider_at_once: Some(most),
+        revision: String::new(),
+    };
+    s.add_model(&added("alpha", 5));
+    s.add_model(&added("beta", 2));
+    for (provider, most, first) in [("alpha", 1, 0), ("beta", 2, 10)] {
+        let l = launch("fixture", provider);
+        let mut working = Vec::new();
+        for at in 0..most {
+            let turn = s.acquire(&request(first + at), &l, GateReason::Fresh);
+            working.push(permit(turn.await));
+        }
+        let mut next = s.acquire(&request(first + most), &l, GateReason::Fresh);
+        assert!(poll!(&mut next).is_pending(), "{provider}");
+    }
+    let l = launch("fixture", "beta");
+    let turns = vec![(cost(0.0, "unknown"), json!({}))];
+    c.record(&request(20), &l, 0, turns, false).await;
+    drop(permit(
+        s.acquire(&request(21), &l, GateReason::Reattach).await,
+    ));
+    let spend = s.status().spend;
+    assert!((spend.money_usd - 0.002).abs() < 1e-12, "{spend:?}");
+    assert_eq!(spend.money_unknown_turns, 0);
+}

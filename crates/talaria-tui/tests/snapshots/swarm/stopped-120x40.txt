@@ -36,5 +36,5 @@
 │└────────────────────────────────────────────────────────────────────────────┘ └─────────────────────────────────────┘│
 │                                                                                                                      │
 │↑↓←→ Move · Enter Open · [ Back a round · o Session                                                                   │
-│p Pause · X Stop · n Note · b Limits · i Hide inspector · Tab Team · Esc Close                                        │
+│p Pause · X Stop · n Note · b Limits · u Model · i Hide inspector · Tab Team · Esc Close                              │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

@@ -179,6 +179,7 @@ fn title(facts: &Facts<'_>, room: u16) -> String {
             Kind::Share => "stops for the answer",
             Kind::Raise => "limits you raised",
             Kind::Shift => "steps you changed",
+            Kind::Model => "models you added",
             Kind::End => "the end",
             Kind::Unknown => "what is new to this version",
         }
@@ -459,6 +460,13 @@ impl Told {
                 };
                 ("You".into(), "limits", Some(tone), about)
             }
+            Post::Addition { addition, refused } => {
+                let (tone, about) = match refused {
+                    None => (Tone::Normal, sections::added(facts, addition)),
+                    Some(why) => (Tone::Warning, format!("nothing is added, because {why}")),
+                };
+                ("You".into(), "model", Some(tone), about)
+            }
             Post::Read { notes } => {
                 let who = match line.by.as_str() {
                     "coordinator" => coordinator(),
@@ -479,8 +487,12 @@ impl Told {
                 (line.by.clone(), "unknown", Some(Tone::Muted), about.into())
             }
         };
+        let time = match &line.post {
+            Post::Addition { addition, .. } => facts.since_start(addition.at_ms),
+            _ => facts.time(line.after.as_deref()),
+        };
         Self {
-            time: facts.time(line.after.as_deref()),
+            time,
             who,
             what: what.into(),
             tone,
@@ -577,6 +589,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             }
         }
         Post::Result {
+            piece,
             outcome,
             summary,
             not_done,
@@ -584,6 +597,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             ..
         } => {
             sections::gave(*outcome, summary, text);
+            sections::needs_a_model(facts, piece, text);
             sections::left_over(not_done, saved_branch.as_deref(), text);
         }
         Post::Landed(landed) => sections::joined(landed, facts, text),
@@ -616,7 +630,7 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
             Some(verdict) => sections::criteria(facts, Some(verdict), text),
             None => text.plain(why.as_deref().unwrap_or_default()),
         },
-        Post::Asked(ask) => sections::asks(ask, text),
+        Post::Asked(ask) => sections::asks(facts, ask, text),
         Post::Note { note, .. } => {
             let ids = std::slice::from_ref(&note.id);
             noted(facts, ids).for_each(|noted| sections::note(facts, noted, text));
@@ -655,6 +669,13 @@ pub(super) fn inspect(facts: &Facts<'_>, text: &mut Text<'_>) {
         } => match refused {
             None => text.plain(&format!("{}.", raised(was, &raise.to))),
             Some(why) => text.plain(&format!("Nothing is raised, because {why}.")),
+        },
+        Post::Addition { addition, refused } => match refused {
+            None => {
+                text.plain(&format!("{}.", sections::added(facts, addition)));
+                text.quiet(&sections::added_how(addition));
+            }
+            Some(why) => text.plain(&format!("Nothing is added, because {why}.")),
         },
         Post::Read { notes } => {
             noted(facts, notes).for_each(|noted| sections::note(facts, noted, text));

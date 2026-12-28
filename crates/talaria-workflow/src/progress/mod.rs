@@ -3,6 +3,7 @@ pub mod agent_session;
 pub mod blobs;
 pub mod control;
 pub mod live;
+pub mod model_field;
 mod nodes;
 pub mod note_field;
 pub mod notes;
@@ -29,6 +30,7 @@ pub mod journal_tree {
 use crate::{
     hivecode_plan::{STARTS_FROM, dependencies},
     journal::{Manifest, OpenQuestion, RecordLine},
+    swarm::added::Addition,
     tokens::Reading,
 };
 use serde_json::Value;
@@ -344,7 +346,7 @@ impl RunProgress {
             a.last_tool = None;
             a.subagents = talaria_core::subagents::SubagentTree::new();
             a.restart_requested = false;
-            a.failure_reason = None;
+            a.waits_after = a.failure_reason.take();
         }
         match kind.as_str() {
             "call_intent" => {
@@ -376,6 +378,7 @@ impl RunProgress {
             }
             "turn_intent" => {
                 a.turn = record["turn"].as_u64().unwrap_or(0) as u32;
+                a.waits_after = None;
                 a.prompt = record["text"].as_str().map(str::to_owned);
                 a.prompt_ref = serde_json::from_value(record["text_ref"].clone()).ok();
                 a.step = None;
@@ -513,8 +516,16 @@ impl RunProgress {
             (self.run.token_budget, self.run.money_budget) = self.budget;
         }
     }
+    /// A model that the person added since the run started has a price of its own.
+    fn read_price(&mut self, event: &Value) {
+        let is_taken = event["event"] == "swarm_addition" && event.get("is_refused").is_none();
+        if is_taken && let Some(added) = Addition::in_event(event) {
+            self.prices = self.prices.with(&added);
+        }
+    }
     fn engine(&mut self, event: &Value, at_ms: i64) {
         self.read_budget(event);
+        self.read_price(event);
         let path = strings(&event["workflow_path"]);
         match string(event, "event").as_str() {
             "started" | "child_started" => {

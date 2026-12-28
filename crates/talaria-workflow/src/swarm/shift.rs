@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::charter::{Charter, Route};
-use crate::staffing::{Price, PriceBook, PriceValue};
+use super::{added::with_prices, charter::Charter};
+use crate::staffing::PriceBook;
 
 /// Start the next turn of this piece on this step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,30 +29,8 @@ pub fn revision(charter: &Charter, piece: &str, now: usize, step: usize) -> Stri
 /// The models of a step with what they cost, for a question.
 fn models(charter: &Charter, prices: &PriceBook, step: usize) -> String {
     let routes = charter.roles.worker.ladder.get(step.wrapping_sub(1));
-    let routes = routes.map(Vec::as_slice).unwrap_or_default().iter();
-    let named = routes.map(|route| {
-        let price = match route {
-            Route::Tier(_) => None,
-            Route::Full {
-                model, provider, ..
-            } => prices.of(provider, model),
-        };
-        let price = match price.filter(|price| price.known()) {
-            Some(Price {
-                input: PriceValue::Free,
-                output: PriceValue::Free,
-                ..
-            }) => "free".into(),
-            Some(price) => format!(
-                "{} in and {} out for a million tokens",
-                price.input.text(),
-                price.output.text()
-            ),
-            None => "no price is listed".into(),
-        };
-        format!("{} ({price})", route.named())
-    });
-    named.collect::<Vec<_>>().join(", or ")
+    let routes = routes.map(Vec::as_slice).unwrap_or_default();
+    with_prices(routes, prices).join(", or ")
 }
 
 /// The question that comes before a move. `is_busy` says that the piece may have no next turn, and

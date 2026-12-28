@@ -16,6 +16,7 @@ use talaria_app::{
 };
 use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
+    engine::Effort,
     journal::{OnUnknown, Resolution},
     progress::swarm::{after_the_last_turn, is_out_of_turns},
     runner::{
@@ -201,6 +202,9 @@ pub enum WorkflowCommand {
     /// Give a swarm more tokens, money or turns, while it runs or before you resume it. This says
     /// what it can cost and asks first.
     Raise(RaiseArgs),
+    /// Let a role of the swarm of a run use one more model, for example when every model that it
+    /// may use has reached its limit. It asks first, and the limits stay.
+    AddModel(AddModelArgs),
     /// Move one piece of a running swarm to a stronger or weaker step of its models, from its next
     /// turn. This says what it means and asks first.
     Step(StepArgs),
@@ -542,6 +546,51 @@ pub struct RaiseArgs {
     /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RoleArg {
+    Workers,
+    Coordinator,
+    Verifier,
+}
+#[derive(Clone, Debug, Args)]
+pub struct AddModelArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// The model, by the name that Hermes has for it.
+    #[arg(long, value_name = "NAME", value_parser = required_text)]
+    pub model: String,
+    /// The provider of the model, by the name that Hermes has for it.
+    #[arg(long, value_name = "NAME", value_parser = required_text)]
+    pub provider: String,
+    /// How hard the model thinks: none, minimal, low, medium, high, xhigh, max or ultra.
+    #[arg(long, value_name = "LEVEL", value_parser = effort)]
+    pub effort: Effort,
+    /// Who may use it.
+    #[arg(long, value_enum, default_value_t = RoleArg::Workers)]
+    pub role: RoleArg,
+    /// Which step of the workers gets it, from 1 for the weakest. It is needed only where the
+    /// charter has several.
+    #[arg(long, value_name = "N")]
+    pub step: Option<usize>,
+    /// Add without a question what this revision names. A run of the command without it says the
+    /// revision.
+    #[arg(long, value_name = "SHA256", value_parser = required_text)]
+    pub charter_revision: Option<String>,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+fn effort(word: &str) -> Result<Effort, String> {
+    Effort::parse(word).ok_or_else(|| {
+        let words = Effort::ALL.map(Effort::word).join(", ");
+        format!("there are these levels: {words}")
+    })
 }
 #[derive(Clone, Debug, Args)]
 pub struct StepArgs {
@@ -964,6 +1013,16 @@ impl Renderer {
                     self.json(&json!({"event":"scheduler","value":event}));
                 } else {
                     self.text(&format!("scheduler: {event}\n"));
+                    let paused = event["provider"].as_str();
+                    let paused = paused.filter(|_| event["event"] == "lane_paused");
+                    let dir = self.dir.as_deref();
+                    let closed = paused
+                        .zip(dir)
+                        .and_then(|(p, dir)| runner::closed_role(dir, p));
+                    if let (Some(closed), Some(dir)) = (closed, dir) {
+                        let command = add_model_line(dir);
+                        self.text(&format!("{}. To add another: {command}\n", safe(&closed)));
+                    }
                 }
             }
             RunnerEvent::Parked {
@@ -1041,6 +1100,12 @@ impl Renderer {
                     ));
                     if use_reply {
                         self.text(&format!("  use-reply: {USE_REPLY_HELP}\n"));
+                    }
+                    if let Some(dir) = self.dir.as_deref().filter(|_| cause == "no_route") {
+                        let command = add_model_line(dir);
+                        self.text(&format!(
+                            "  or add a model, and it goes on by itself: {command}\n"
+                        ));
                     }
                     if let Some(branch) = saved_branch {
                         self.text(&format!(
@@ -1790,6 +1855,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
         }
         WorkflowCommand::Note(args) => note_command(&args),
         WorkflowCommand::Raise(args) => raise_command(&args),
+        WorkflowCommand::AddModel(args) => add_model_command(&args).await,
         WorkflowCommand::Step(args) => step_command(&args),
         WorkflowCommand::StopPiece(args) => stop_piece_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
@@ -2073,6 +2139,118 @@ fn raise_command(args: &RaiseArgs) -> u8 {
         Ok(Taken::NoRunner) => ("waiting", format!("Nobody works on this run now. {resume}")),
         Ok(Taken::No(why)) => ("refused", why),
         Err(e) => return fail(e, 1),
+    };
+    if args.json {
+        let printed = said(state, &says);
+        return if state == "refused" { 1 } else { printed };
+    }
+    if state == "refused" {
+        return fail(says, 1);
+    }
+    print(&format!("{}\n", safe(&says)))
+}
+/// The command that lets a role of this run use one more model, still without the model.
+fn add_model_line(dir: &Path) -> String {
+    format!(
+        "talaria workflow add-model {}{} --model NAME --provider NAME --effort LEVEL",
+        safe(&dir.file_name().unwrap_or_default().to_string_lossy()),
+        runs_dir_flag(dir.parent()),
+    )
+}
+async fn add_model_command(args: &AddModelArgs) -> u8 {
+    use runner::{NoteError, Taken};
+    use talaria_workflow::swarm::{added::NewModel, charter::Who};
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let dir = match runner::find_run(&runs, &args.target) {
+        Ok(dir) => dir,
+        Err(e) => return fail(e, 2),
+    };
+    let new = NewModel {
+        role: match args.role {
+            RoleArg::Workers => Who::Worker,
+            RoleArg::Coordinator => Who::Coordinator,
+            RoleArg::Verifier => Who::Verifier,
+        },
+        step: args.step,
+        model: args.model.clone(),
+        provider: args.provider.clone(),
+        effort: args.effort,
+    };
+    let services = match runner::services_for(&dir) {
+        Ok(services) => services,
+        Err(e) => return fail(e, 1),
+    };
+    let offer = match runner::offer_model(&services, &dir, &new).await {
+        Ok(offer) => offer,
+        Err(e @ NoteError::Target(_)) => return fail(e, 2),
+        Err(e) => return fail(safe(&e.to_string()), 1),
+    };
+    let mut means: Vec<String> = offer.lines.iter().map(|line| safe(line)).collect();
+    let asks = means.remove(0);
+    let means = means.join("\n");
+    let revision = format!("Revision: {}", offer.revision());
+    let said = |state: &str, says: &str| {
+        let line = json!({
+            "event": "add_model",
+            "state": state,
+            "role": offer.addition.role,
+            "step": offer.addition.step,
+            "model": offer.addition.model,
+            "provider": offer.addition.provider,
+            "effort": offer.addition.effort,
+            "price": offer.addition.price,
+            "question": offer.lines,
+            "charter_revision": offer.revision(),
+            "says": says,
+        });
+        print(&format!("{line}\n"))
+    };
+    let is_approved = match &args.charter_revision {
+        Some(approved) if approved == offer.revision() => true,
+        Some(_) => {
+            let why = "the charter, the limits or the price are not what this revision names. Nothing was added";
+            return outdated(why, &format!("{asks}\n{means}\n{revision}"));
+        }
+        None if args.json => false,
+        // The question itself comes last, right before the answer.
+        None => match asked(&format!("{means}\n{revision}\n{asks}")) {
+            Some(true) => true,
+            Some(false) => return fail("Nothing was added.", 2),
+            None => false,
+        },
+    };
+    if !is_approved {
+        let way = "Nothing is added yet. To add the model, run the command again with --charter-revision and this revision.";
+        if args.json {
+            said("not_approved", way);
+        } else {
+            print(&format!("{asks}\n{means}\n{revision}\n{way}\n"));
+        }
+        return 2;
+    }
+    let left = runner::add_model(&services, &dir, &new, offer.revision()).await;
+    let taken = match left.map(|left| left.wait(NOTE_WAIT)) {
+        Ok(Ok(taken)) => taken,
+        Ok(Err(e)) => return fail(e, 1),
+        Err(e) => return fail(safe(&e.to_string()), 1),
+    };
+    let resume = format!(
+        "The new model counts from the next resume: talaria workflow resume{} {}",
+        runs_dir_flag(dir.parent()),
+        safe(&args.target)
+    );
+    let whom = offer.addition.role.named();
+    let (state, says) = match taken {
+        Taken::Yes => (
+            "added",
+            format!("The {whom} can use {} now.", offer.addition.route().named()),
+        ),
+        Taken::NotYet => (
+            "waiting",
+            format!("The run has not taken it yet. If it is stopping for its budget: {resume}"),
+        ),
+        Taken::NoRunner => ("waiting", format!("Nobody works on this run now. {resume}")),
+        Taken::No(why) => ("refused", why),
     };
     if args.json {
         let printed = said(state, &says);

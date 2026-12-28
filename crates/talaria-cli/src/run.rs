@@ -5096,7 +5096,9 @@ impl<W: io::Write> TuiScreen<W> {
         }
         if let Event::Paste(text) = &event
             && let Some(progress) = view.workflow_progress
-            && (progress.note().is_some() || progress.raise().is_some())
+            && (progress.note().is_some()
+                || progress.raise().is_some()
+                || progress.model_field().is_some())
         {
             let key = talaria_workflow::progress::note_field::TypeKey::Text(text.clone());
             return vec![UserAction::Workflow(

@@ -1,3 +1,4 @@
+use crate::swarm::added::Addition;
 use serde::Serialize;
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -123,6 +124,16 @@ impl PriceBook {
             profile: v["profile"].as_str().unwrap_or_default().into(),
             prices,
         }
+    }
+    /// The same prices with that of a model that a person let a swarm use. Hermes said it later, so
+    /// it counts for more.
+    pub fn with(&self, addition: &Addition) -> Self {
+        let mut book = self.clone();
+        if let Some(price) = &addition.price {
+            let models = book.prices.entry(addition.provider.clone()).or_default();
+            models.insert(addition.model.clone(), price.price());
+        }
+        book
     }
     /// What a model costs with the profile that the prices are of.
     pub fn of(&self, provider: &str, model: &str) -> Option<&Price> {

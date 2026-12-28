@@ -118,6 +118,8 @@ mod usage_cmd;
 mod voice_recording;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
+#[path = "integration/workflow_add_model.rs"]
+mod workflow_add_model;
 #[path = "integration/workflow_authoring.rs"]
 mod workflow_authoring;
 #[path = "integration/workflow_builtins_live.rs"]

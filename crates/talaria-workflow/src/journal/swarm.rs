@@ -19,7 +19,9 @@ use crate::{
         RecordedSwarm, ReplayEntry, RunOutcomeKind, SwarmReplay, Told,
     },
     swarm::{
-        SwarmTurn, board,
+        SwarmTurn,
+        added::Addition,
+        board,
         board::{Ledger, Written},
         charter::Charter,
         route::TurnEnd,
@@ -164,6 +166,9 @@ pub(crate) struct SwarmLog {
     items: Vec<Item>,
     /// How many of them the current execution has written.
     position: usize,
+    /// The models that the person added, with the numbers of their swarms. Every execution says
+    /// them again.
+    added: Vec<(u32, Addition)>,
 }
 impl SwarmLog {
     pub fn resumed(&mut self) {
@@ -192,11 +197,20 @@ impl SwarmLog {
     pub fn key(&self, call: &CallId) -> Option<&String> {
         self.keys.get(call)
     }
-    pub fn charter(&self, number: u32) -> Option<&Charter> {
-        self.items.iter().find_map(|item| match item {
+    /// The charter that this swarm goes by now: the one that was approved, and what the person has
+    /// added since.
+    pub fn charter(&self, number: u32) -> Option<Charter> {
+        let opened = self.items.iter().find_map(|item| match item {
             Item::Opened { swarm, charter, .. } if *swarm == number => Some(&**charter),
             _ => None,
-        })
+        });
+        let mut charter = opened?.clone();
+        self.additions(number).for_each(|added| charter.add(added));
+        Some(charter)
+    }
+    pub fn additions(&self, number: u32) -> impl Iterator<Item = &Addition> {
+        let added = self.added.iter();
+        added.filter_map(move |(swarm, added)| (*swarm == number).then_some(added))
     }
     /// What this event adds to the sequence of openings and deliveries.
     fn item(&self, event: &EngineEvent) -> Option<Item> {
@@ -262,6 +276,12 @@ impl SwarmLog {
             EngineEvent::SwarmShift { swarm, shift, .. } => Some(Item::Told {
                 swarm: *swarm,
                 told: Told::Wish(Wish::Shift(shift.clone())),
+            }),
+            EngineEvent::SwarmAddition {
+                swarm, addition, ..
+            } => Some(Item::Told {
+                swarm: *swarm,
+                told: Told::Wish(Wish::Addition(addition.clone())),
             }),
             EngineEvent::SwarmRaise { swarm, raise, .. } => Some(Item::Told {
                 swarm: *swarm,
@@ -338,6 +358,12 @@ impl SwarmLog {
                     stopped.or_insert(StopSource::Share);
                 }
             }
+            EngineEvent::SwarmAddition {
+                swarm,
+                addition,
+                is_refused: false,
+                ..
+            } => note_addition(&mut self.added, *swarm, addition),
             EngineEvent::SwarmLetGo { call, .. } => {
                 let stopped = self.stopped.entry(call.clone());
                 stopped.or_insert(StopSource::Needless);
@@ -394,6 +420,13 @@ impl SwarmLog {
             "session {} of swarm {} no longer matches the recorded run: {differs}. Nothing was started or paid for. Resume with the Talaria version that started the run, or start a new run",
             turn.session, turn.swarm,
         )))
+    }
+}
+
+/// Every execution writes the additions before it again, and one counts once.
+fn note_addition(added: &mut Vec<(u32, Addition)>, swarm: u32, addition: &Addition) {
+    if !added.iter().any(|(_, known)| known.id == addition.id) {
+        added.push((swarm, addition.clone()));
     }
 }
 
@@ -727,10 +760,7 @@ impl Board {
 }
 
 /// The rules of the run's last swarm, as far as the journal goes.
-pub(crate) fn last_rules(
-    dir: &Path,
-    records: &[RecordLine],
-) -> Result<Option<(u32, Swarm)>, JournalError> {
+fn last_rules(dir: &Path, records: &[RecordLine]) -> Result<Option<(u32, Swarm)>, JournalError> {
     let mut index = Index::default();
     for record in records {
         index.apply(record.clone(), dir)?;
@@ -748,14 +778,56 @@ pub(crate) fn last_rules(
     Ok(board.ledger.swarm())
 }
 
+/// The rules of the run's last swarm, as they are once it has taken the raises and the models that
+/// wait in the folder of the run. So whoever wants something more sees what is wanted already.
+pub(crate) fn rules_to_be(
+    dir: &Path,
+    records: &[RecordLine],
+) -> Result<Option<(u32, Swarm)>, JournalError> {
+    let mut last = last_rules(dir, records)?;
+    if let Some((number, rules)) = &mut last {
+        for (_, wish) in wishes::waiting(dir)
+            .into_iter()
+            .filter(|(swarm, _)| swarm == number)
+        {
+            match wish {
+                Wish::Raise(raise) => drop(rules.raised(raise)),
+                Wish::Addition(addition) => drop(rules.added(addition)),
+                Wish::Note(_) | Wish::Stop(_) | Wish::Shift(_) => {}
+            }
+        }
+    }
+    Ok(last)
+}
+
+/// The models that the person added to the swarms of a run, as its journal has them.
+fn additions(dir: &Path, records: &[RecordLine]) -> Result<Vec<(u32, Addition)>, JournalError> {
+    let mut added = Vec::new();
+    for line in records {
+        if let Some(EngineEvent::SwarmAddition {
+            swarm,
+            addition,
+            is_refused: false,
+            ..
+        }) = blobs::event(dir, &line.record, line.seq)?
+        {
+            note_addition(&mut added, swarm, &addition);
+        }
+    }
+    Ok(added)
+}
+
 /// The budget of a run for its next execution.
 pub(crate) struct Raised {
     pub tokens: Option<u64>,
     pub usd: Option<f64>,
     /// A raise gave its swarm room to go on.
     pub has_room: bool,
-    /// The raises that waited, by their ids. One that comes later is not in these numbers.
+    /// The raises and the models that waited, by their ids. One that comes later is not in this.
     pub seen: BTreeSet<String>,
+    /// The models that the person has added: those on record, and those that waited and that the
+    /// swarm will take.
+    pub added: Vec<(u32, Addition)>,
 }
 
 /// The budget that a run has which started with `stored`: with what was raised since, and with the
@@ -776,18 +848,26 @@ pub(crate) fn raised_budget(
             raises.push(raise.to);
         }
     }
-    let waiting = wishes::waiting_raises(dir);
+    let mut added = additions(dir, records)?;
+    let waiting = wishes::waiting(dir);
     let mut last = None;
     if !waiting.is_empty() || !raises.is_empty() {
         last = last_rules(dir, records)?;
     }
     let mut seen = BTreeSet::new();
     if let Some((number, rules)) = &mut last {
-        for (_, raise) in waiting.into_iter().filter(|(swarm, _)| swarm == number) {
-            seen.insert(raise.id.clone());
-            if rules.why_no_raise(&raise).is_none() {
-                raises.push(raise.to);
-                rules.raised(raise);
+        for (_, wish) in waiting.into_iter().filter(|(swarm, _)| swarm == number) {
+            seen.insert(wish.id().to_owned());
+            match wish {
+                Wish::Raise(raise) if rules.why_no_raise(&raise).is_none() => {
+                    raises.push(raise.to);
+                    rules.raised(raise);
+                }
+                Wish::Addition(addition) if rules.why_no_addition(&addition).is_none() => {
+                    note_addition(&mut added, *number, &addition);
+                    rules.added(addition);
+                }
+                _ => {}
             }
         }
     }
@@ -807,6 +887,7 @@ pub(crate) fn raised_budget(
         usd,
         has_room,
         seen,
+        added,
     })
 }
 
@@ -852,10 +933,12 @@ pub(crate) fn kept_keys(
     Ok(keys)
 }
 
-/// What the run's last swarm was opened with, and whether it has closed.
+/// What the run's last swarm was opened with and what was added to it since, and whether it has
+/// closed.
 pub(crate) fn last_swarm(
     dir: &Path,
     records: &[RecordLine],
+    added: &[(u32, Addition)],
 ) -> Result<Option<(Charter, bool)>, JournalError> {
     let mut last: Option<(u32, Charter, bool)> = None;
     for line in records {
@@ -876,7 +959,11 @@ pub(crate) fn last_swarm(
             _ => {}
         }
     }
-    Ok(last.map(|(_, charter, closed)| (charter, closed)))
+    Ok(last.map(|(number, mut charter, closed)| {
+        let added = added.iter().filter(|(swarm, _)| *swarm == number);
+        added.for_each(|(_, added)| charter.add(added));
+        (charter, closed)
+    }))
 }
 
 /// The hash of the script that a resume goes on with when it is given none: the latest one. But one
