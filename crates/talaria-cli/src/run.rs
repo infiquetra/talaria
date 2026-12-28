@@ -985,8 +985,9 @@ fn attachment_key(
         (Action::DeleteForward, AttachmentAction::DeleteForward),
     ] {
         if bound(key_action)
-            && view.highlights.iter().any(|(range, _)| {
-                draft.get(range.clone()).is_some()
+            && view.highlights.iter().any(|(range, style)| {
+                *style != LabelStyle::Name
+                    && draft.get(range.clone()).is_some()
                     && if key_action == Action::DeleteBackward {
                         range.end == caret
                     } else {
@@ -1310,6 +1311,12 @@ fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
         }
         _ => None,
     }
+}
+
+/// The keys of an approval that say yes: to this one, and to the whole session.
+fn approves(key: &crossterm::event::KeyEvent) -> bool {
+    use crossterm::event::KeyCode::{Char, Enter};
+    matches!(key.code, Enter | Char('s' | 'S'))
 }
 
 /// Whether Enter would start the swarm or ask the model, and `area` has no row below it.
@@ -2237,6 +2244,7 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
             u32::try_from(state.notices().warning_count()).unwrap_or(u32::MAX)
         }),
         hivecode: view.hivecode,
+        session_yes: view.session_yes,
         profile: view
             .connected_display_name
             .map(str::trim)
@@ -4600,6 +4608,16 @@ impl<W: io::Write> TuiScreen<W> {
         {
             return actions;
         }
+        // A yes can be taken back wherever its sign is on the screen or under it.
+        if view.session_yes
+            && let Event::Key(raw) = &event
+            && raw.kind == crossterm::event::KeyEventKind::Press
+            && !self.terminal.is_released()
+            && self.keymap.resolve(&Key::from(*raw), KeyContext::Composer)
+                == Some(Action::SessionYesOff)
+        {
+            return vec![UserAction::SessionYesOff];
+        }
         if let Some(hosts) = view.hosts
             && !matches!(event, Event::Resize(..))
         {
@@ -4695,7 +4713,7 @@ impl<W: io::Write> TuiScreen<W> {
             let input = match event {
                 // Nobody approves a command that is not on the screen.
                 Event::Key(raw)
-                    if raw.code == crossterm::event::KeyCode::Enter
+                    if approves(&raw)
                         && plan.is_some_and(|plan| {
                             talaria_tui::hivecode_plan::check_is_cut(plan, area)
                         }) =>
@@ -4706,12 +4724,11 @@ impl<W: io::Write> TuiScreen<W> {
                 Event::Key(raw)
                     if let Some(PlanSurface::Charter(page)) = plan
                         && let Some(below) = talaria_tui::swarm_charter::rows_below(page, area)
-                        && raw.code
-                            == if below > 0 {
-                                crossterm::event::KeyCode::Enter
-                            } else {
-                                crossterm::event::KeyCode::Down
-                            } =>
+                        && if below > 0 {
+                            approves(&raw)
+                        } else {
+                            raw.code == crossterm::event::KeyCode::Down
+                        } =>
                 {
                     None
                 }
@@ -6909,6 +6926,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         crate::workflow::launch_swarm(launch)
     }
 
+    fn launch_plan(
+        launch: talaria_app::session_yes::PlanLaunch,
+    ) -> impl std::future::Future<Output = talaria_app::session_yes::PlanRun> + Send + 'static {
+        crate::workflow::launch_plan(launch)
+    }
+
     fn can_offer_review(&self) -> bool {
         self.composer.is_empty() && !self.composer.is_collecting_burst() && self.editing.is_none()
     }
@@ -9029,7 +9052,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     (
                         range.clone(),
                         match style {
-                            LabelStyle::Accent => self.theme.views.attachment_accent(),
+                            LabelStyle::Accent | LabelStyle::Name => {
+                                self.theme.views.attachment_accent()
+                            }
                             LabelStyle::Dimmed => Style::default().add_modifier(Modifier::DIM),
                         },
                     )
@@ -11822,6 +11847,14 @@ mod tests {
             attachment_key(&map, &plain(KeyCode::Delete), &view, "[Image #1]", 0),
             Some(AttachmentAction::DeleteForward)
         );
+        view.highlights = vec![(8..16, LabelStyle::Name)];
+        for (code, caret) in [(KeyCode::Backspace, 16), (KeyCode::Delete, 8)] {
+            assert_eq!(
+                attachment_key(&map, &plain(code), &view, "look at /review-", caret),
+                None,
+                "the name of a skill is edited letter by letter"
+            );
+        }
     }
 
     #[test]

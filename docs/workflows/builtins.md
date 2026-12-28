@@ -361,7 +361,9 @@ An approved plan names the model, provider and effort of every assignment, and
 your approval of that revision (`--plan-revision`) is what admits the run. It is
 compiled from the plan file and does not go through this script, so the
 `no-budget` check does not apply to it and it needs no budget in the staffing
-file. Three things differ from the built-in:
+file. Under a [yes for this session](session-yes.md) Talaria starts the plan for you
+with the token limit that you gave with the yes. The built-ins themselves always
+ask in the chat. Three things differ from the built-in:
 
 - Nothing runs after the judge, so nothing reorders its answer. State the rule
   that a passing attempt always ranks first in the judge's assignment, as above,

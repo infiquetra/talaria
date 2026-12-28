@@ -1,5 +1,8 @@
 use std::{collections::HashSet, sync::Arc};
-use talaria_core::models::{Catalog, DisplayZone, Effort, PickerView};
+use talaria_core::{
+    models::{Catalog, DisplayZone, Effort, PickerView},
+    session_yes::{Proposal, Size, propose},
+};
 use talaria_workflow::{
     hivecode_plan::{HivecodePlan, PlanNode, SharedFile},
     staffing::{Price, PriceBook, PriceValue, StaffingTable},
@@ -11,6 +14,7 @@ use crate::drafts::{
     Answer, MAX_BYTES,
     checklist::{Checklist, ChecklistRow, toggle_toolset},
     effort::{EffortSelector, step_effort},
+    limit::{LimitField, SessionKey},
     route_picker::{Chosen, RoutePicker, Scope},
     routes::{KnownRoutes, effort_on_route, route_text},
     text::{TextEdit, clean_text},
@@ -122,12 +126,16 @@ pub enum Decision {
     Chat,
     Save,
     Approve,
+    /// Approve it, and later ones of this session too, each with at most this many tokens.
+    ApproveSession(u64),
     OpenEditor(EditorHandoff),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirmation {
     Approve,
+    /// A yes for the whole session. The limit is asked for first.
+    ApproveSession,
     RemoveAssignment,
 }
 
@@ -140,12 +148,16 @@ pub struct Editor {
     edit: Option<TextEdit>,
     overlay: Option<Overlay>,
     confirmation: Option<Confirmation>,
+    session_key: SessionKey,
+    limit: Option<LimitField>,
     /// Taken when the approval opens, so that drawing it reads no prompts.
     shared_files: Vec<SharedFile>,
     graph: Option<PlanGraph>,
     from_graph: bool,
     prices: Option<(String, Arc<PriceBook>)>,
     routes: KnownRoutes,
+    /// The upper end of the rollup.
+    most_tokens: u64,
     // Page zero holds the rollup. The remaining pages follow the plan's node order.
     estimates: Vec<String>,
 }
@@ -258,11 +270,14 @@ impl Editor {
             edit: None,
             overlay: None,
             confirmation: None,
+            session_key: SessionKey::default(),
+            limit: None,
             shared_files: Vec::new(),
             graph: None,
             from_graph: false,
             prices: None,
             routes: KnownRoutes::new(),
+            most_tokens: 0,
             estimates: Vec::new(),
         };
         editor.update_estimates();
@@ -316,6 +331,7 @@ impl Editor {
             self.estimates.push(estimate.text());
         }
         self.estimates[0] = total.text();
+        self.most_tokens = total.tokens.map_or(0, |(_, most)| most as u64);
     }
 
     pub fn cost_estimate(&self, page: usize) -> &str {
@@ -529,6 +545,31 @@ impl Editor {
         self.confirmation
     }
 
+    /// Whether the open approval takes a yes for the session.
+    pub fn offers_session(&self) -> bool {
+        self.session_key.is_offered()
+    }
+
+    /// The token limit that a yes for the session asks for.
+    pub fn limit(&self) -> Option<&LimitField> {
+        self.limit
+            .as_ref()
+            .filter(|_| self.confirmation == Some(Confirmation::ApproveSession))
+    }
+
+    /// How many agents the plan has, and the upper end of its estimate.
+    pub(crate) fn size(&self) -> Size {
+        Size {
+            assignments: self.plan.nodes.len(),
+            tokens: self.most_tokens,
+        }
+    }
+
+    /// The limit to propose for each plan of a session that starts with this one.
+    pub(crate) fn proposal(&self) -> Proposal {
+        propose(Some(self.size()), self.routes.budget)
+    }
+
     /// Files that assignments may both change at the same time, while the approval is open.
     pub fn shared_files(&self) -> &[SharedFile] {
         &self.shared_files
@@ -587,8 +628,23 @@ impl Editor {
         if key.alt || key.super_key || key.other {
             return Decision::None;
         }
-        if let Some(confirmation) = self.confirmation {
+        if self.confirmation == Some(Confirmation::ApproveSession)
+            && let Some(limit) = self.limit.as_mut()
+        {
+            match limit.key(key) {
+                Answer::Closed => self.confirmation = Some(Confirmation::Approve),
+                Answer::Chosen(tokens) => {
+                    self.confirmation = None;
+                    return Decision::ApproveSession(tokens);
+                }
+                _ => {}
+            }
+        } else if let Some(confirmation) = self.confirmation {
             match (key.ctrl, key.code) {
+                _ if confirmation == Confirmation::Approve && self.session_key.is(key) => {
+                    self.limit = Some(LimitField::new(self.proposal()));
+                    self.confirmation = Some(Confirmation::ApproveSession);
+                }
                 (false, Esc) => self.confirmation = None,
                 (false, Enter) => {
                     self.confirmation = None;
@@ -640,6 +696,7 @@ impl Editor {
                 }
                 (true, Char('a')) => {
                     self.shared_files = self.plan.shared_files();
+                    self.session_key = SessionKey::default();
                     self.confirmation = Some(Confirmation::Approve);
                 }
                 (true, Char('n')) => {

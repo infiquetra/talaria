@@ -683,7 +683,7 @@ fn chat_approves_the_displayed_bytes_with_a_separate_snapshot() {
     let load = job(planner.load(&owner, false));
     assert!(matches!(finish(&mut planner, &owner, load), Reply::Redraw));
     assert!(matches!(planner.view(&owner), Some(Surface::Choose { .. })));
-    assert!(planner.chat_approval(&owner, "yes", true).is_none());
+    assert!(planner.chat_approval(&owner, "yes", true, true).is_none());
 
     let Reply::Chat(lines) = key(&mut planner, &owner, InputCode::Char('c')) else {
         panic!("expected chat review")
@@ -694,7 +694,7 @@ fn chat_approves_the_displayed_bytes_with_a_separate_snapshot() {
         && line.contains("m on p")
         && line.contains("after test")));
     assert!(planner.view(&owner).is_none());
-    let approve = job(planner.chat_approval(&owner, "yes", true).unwrap());
+    let approve = job(planner.chat_approval(&owner, "yes", true, true).unwrap());
     let Reply::Approve {
         path: approved,
         digest: approved_digest,
@@ -733,7 +733,7 @@ fn chat_review_names_files_that_parallel_assignments_share_and_still_takes_a_yes
     assert_eq!(warnings.len(), 6, "{lines:?}");
     assert!(warnings[0].starts_with("Warning: src/1.rs: "), "{lines:?}");
     assert!(warnings[5].contains("not shown here: 2."), "{lines:?}");
-    let approve = job(planner.chat_approval(&owner, "yes", true).unwrap());
+    let approve = job(planner.chat_approval(&owner, "yes", true, true).unwrap());
     assert!(matches!(
         finish(&mut planner, &owner, approve),
         Reply::Approve { .. }
@@ -793,7 +793,7 @@ fn planner_edits_dependencies_and_refuses_to_approve_an_unsaved_or_changed_draft
         Reply::Chat(_)
     ));
     assert!(matches!(
-        planner.chat_approval(&owner, "yes", true),
+        planner.chat_approval(&owner, "yes", true, true),
         Some(Reply::Notice(_))
     ));
 
@@ -845,7 +845,7 @@ fn clarification_keeps_previous_review_and_refresh_preserves_assignment_focus() 
     assert!(routed.contains(&revision(&first)));
     let load = job(planner.load(&owner, false));
     assert!(matches!(finish(&mut planner, &owner, load), Reply::None));
-    assert!(planner.chat_approval(&owner, "yes", true).is_none());
+    assert!(planner.chat_approval(&owner, "yes", true, true).is_none());
     std::fs::write(&path, "invalid").unwrap();
     let load = job(planner.load(&owner, false));
     assert!(matches!(
@@ -899,7 +899,7 @@ fn draft_paths_and_approvals_stay_bound_to_the_profile_and_session() {
     let load = job(planner.load(&owner, false));
     assert!(matches!(finish(&mut planner, &owner, load), Reply::Redraw));
     key(&mut planner, &owner, InputCode::Char('c'));
-    let approve = job(planner.chat_approval(&owner, "yes", true).unwrap());
+    let approve = job(planner.chat_approval(&owner, "yes", true, true).unwrap());
     assert!(matches!(finish(&mut planner, &other, approve), Reply::None));
     assert!(planner.view(&other).is_none());
 }

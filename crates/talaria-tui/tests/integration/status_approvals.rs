@@ -60,8 +60,8 @@ fn row_with(rows: &[String], needle: &str) -> String {
 
 #[test]
 fn segment_position_priority_and_snapshot() {
-    // Priority and position: after the model, dropped after voice.
-    assert_eq!(Segment::Approvals.priority(), 4);
+    // Priority and position: after the model, dropped after voice and a yes for the session.
+    assert_eq!(Segment::Approvals.priority(), 5);
     assert_eq!(Segment::Approvals.position(), 5);
     assert!(Segment::Model.position() < Segment::Approvals.position());
     assert!(Segment::Approvals.position() < Segment::Folder.position());

@@ -44,6 +44,7 @@ fn full() -> StatusInputs {
         notice: None,
         warning_count: 0,
         hivecode: false,
+        session_yes: false,
         host_alias: None,
         profile: None,
         workflow_run: None,

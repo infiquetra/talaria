@@ -48,6 +48,54 @@ costs nothing but that wait.
 
 **Revisit when.** Somebody measures the recorders of the guide with real microphones.
 
+### A yes for the session starts plans and swarms from Talaria itself
+
+**Decision.** A person can say yes to Hyper plans and `/swarm` charters once for a session
+([guide](../workflows/session-yes.md)). This replaces decision 6 of #272, "There is no session-wide waiver", for these two.
+For the lead nothing changes: it asks before every run, and it is never told that a yes stands. Six things hold it:
+
+1. The yes is in the memory of one window ([`session_yes.rs`](../../crates/talaria-core/src/session_yes.rs)). The type cannot
+   be written to a file, and only keys of that window give it.
+2. Talaria starts the run of a covered plan itself, as it always did for a charter. The lead gets the path, the revision, the
+   run and the limit afterwards. So the limit is an argument that Talaria gives and not one that the lead can leave out, and no
+   approval can get lost on its way. A run that the lead starts has no mark of the yes, whatever its limit is.
+3. A plan counts as the person's own only when Hermes names the submission of this window for the turn, and says at the end
+   of the turn that exactly one prompt was in it ([`author.rs`](../../crates/talaria-core/src/session/author.rs)). No other turn
+   may have come after it, also none that this window missed: a plan that got ready behind another session is read on the way
+   back, and by then a scheduled job can have written to its file.
+4. A plan has no token limit of its own, so the yes comes with one. Talaria proposes the highest of 500,000, 100,000 for each
+   agent and ten times the estimate, and never more than `budget.tokens` of `staffing.toml`.
+5. Before Talaria starts a plan it looks for any run of the same work
+   ([`plan_starts.rs`](../../crates/talaria-workflow/src/runner/plan_starts.rs)), because the lead sometimes types the start
+   command in the turn in which it wrote the plan. A start by command holds a shared lock on the folder of the runs until its
+   own folder is there, and Talaria takes that lock alone before it looks. The other way round, a start by command is refused
+   while the run under the yes works.
+6. Whatever is not plainly covered asks as before, and one line says why.
+
+**What the yes never covers.** A check command that the person has not approved in this session, in this folder. A plan from a
+file. A turn that nobody prompted in this window, so also a follow-up run. A prompt that was joined with others or got another
+message. A plan over the limit. A plan or charter that has a run already, whoever started it. Scripts and built-in workflows, a
+remote gateway, higher limits, another model for a piece, resume and restart, joining and landing, removing folders, posts to GitHub, parked
+questions and `/second-opinion`.
+
+**Rationale.** A standing yes in the context of the model would outlive its end, a compaction and a copy of the session, and
+scheduled jobs would read it in the skill. With the lead between the yes and the run there would also be a gap: a yes that is
+taken back could still start something, and nobody could tell whether the run is the approved one. Talaria closes both by starting
+the run.
+
+**Consequence.** The lead did not start the run, so it has no notice of its end. `talaria workflow result --wait <run>` waits
+for it and starts nothing. A plan that was finished while another session was in front is kept now and opens on return, also
+without a yes; before, it was dropped. A plan that the lead writes over the approved one, in a turn that nobody asked for, is
+named in one line and opens only on `/hyper plan`, so nothing comes up over what a person types. When Hermes does not take the message about a start, its text does not go to the
+composer, where one Enter would send it as a prompt of the person. An approval of one plan by hand still goes through the lead, and
+comes back to the composer when it gets lost, as before.
+
+**Rejected.** To tell the lead that it need not ask: see above. A setting or an option that gives the yes: then a session that
+nobody watches could start runs. To ask Hermes's transcript who wrote a prompt: another window can send the same words.
+
+**Revisit when.** Hermes sends an event when a running turn gets another message, a plan gets a field for its limit, or the
+runner can prove who approved a script.
+
 ### A skill inside a prompt is loaded by the first word of a second request
 
 **Decision.** A name that a person chose with Tab in the middle of a prompt is loaded in two steps. Talaria sends
@@ -250,7 +298,8 @@ scheduled job on a remote gateway into an ordinary chat asks first (#888).
 **Rationale.** The yes for a session takes away a question that a person answers the same way each time, and leaves the limits of
 each run. A `!` command that Talaria ran itself would skip a refusal of dangerous commands, and nobody would miss it until it mattered.
 
-**Consequence.** Decision 6 of #272, "There is no session-wide waiver", ends with the change that builds this. Until then each run asks.
+**Consequence.** Decision 6 of #272, "There is no session-wide waiver", ended with
+[the change that built this](#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself).
 
 **Rejected.** A setting that gives the yes beforehand: then a session that nobody watches could start runs.
 

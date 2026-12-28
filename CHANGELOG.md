@@ -12,6 +12,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Say yes to workflows and swarms once for a whole session](docs/workflows/session-yes.md): press S on the approval of a Hyper plan or a swarm, type `yes for this session` when a plan waits in the chat, or run `/session-yes on` twice. Later plans that you ask for in this window, and swarms from your `/swarm` screen, then start without a question. Each plan gets a token limit that you see and can change first. A new check command, a plan from a file, a follow-up run and everything unclear still ask, and one line says why. The status line shows `session yes` while it is on. Alt+Y or `/session-yes off` takes it back at once. It is never saved, and it ends when you close Talaria.
+- `talaria workflow result --wait <run-id>` waits until a run has ended and then prints its result. It starts nothing.
 - `/cd -` takes this session back to the folder it was in before its last move; running it again returns to the folder it just left. With no earlier folder it says so and moves nothing.
 - Workflow scripts can start a [swarm](docs/workflows/swarms.md) with `swarm()`: a coordinator cuts a question into pieces, hands them to workers it names, reads what comes back and decides what to do next, until it has an answer. It only investigates, unless its charter names files that it may change. Each turn works in its own copy of the project, and a copy that nobody changed is removed when the turn ends.
 - A workflow run with a swarm opens on a honeycomb: the coordinator and the goal in the middle, and a cell for each member with what it does now. New work and results travel between them, and `r` replays the rounds. Tab shows a map of the pieces that grows with each round. Enter opens a page that starts with the answer, a piece's result or what the coordinator said last, and `[` and `]` look at earlier rounds. A run that ended without an answer says why, and the page of the goal has the whole command that lets a stopped run go on ([guide](docs/workflows/swarms.md#watch-it)).
@@ -63,6 +65,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Client voice sends no text to a speech service when no player is set or the player is not there. Before, it paid for speech that nobody heard. After a failed player it sends nothing more until you change the setting or type `/voice read on`.
 - The menu offers voice on a remote gateway when client voice may work there, and names the setting when it may not. Before, both entries were always off there.
 - A recording is no longer lost when the sound card needs more than half a second to close.
+
+- A Hyper plan that was finished while you looked at another session is there when you come back. Before, it was dropped without a word.
+
 - The screen part of a flight recording now holds the whole screen, so other players for asciicast files show it right too. Before, the finished text above the input area disappeared with each redraw. `talaria flight replay` and `talaria flight clip` put it back in older recordings.
 
 - Signing out of a remote gateway now [ends the login on the gateway](docs/remote-gateways.md#what-a-sign-out-ends) too, with `talaria remote logout`, with `L` in `/hosts` and when you remove a remote. Before, it only deleted the tokens here, and a copy of them still worked. The old login also ends when you sign in again or change the address. If the gateway does not confirm it within five seconds, the tokens here are deleted all the same, and Talaria says that the login may stay valid there until it expires. Other Talaria windows that use the same sign-in lose their connection. Needs Hermes 1.1; a dashboard with the password provider can do it too.

@@ -140,6 +140,27 @@ fn saved_hivecode_and_hyper_runs_open_with_the_current_display_name() {
     }
 }
 
+/// Whoever opens the run later sees that nobody was asked before it.
+#[test]
+fn a_run_says_that_a_yes_for_the_session_started_it() {
+    let origin = "started under your yes for this session";
+    for (policy, is_said) in [
+        (serde_json::json!({}), false),
+        (
+            serde_json::json!({"session_yes": {"revision": "ab", "tokens": 500_000}}),
+            true,
+        ),
+    ] {
+        let mut manifest = manifest();
+        manifest.approval_policy = policy;
+        let state = ProgressState::new(RunProgress::from_records(&manifest, &review_lines()));
+        for (width, height) in [(135, 35), (60, 20), (50, 12)] {
+            let screen = paint(&state, width, height);
+            assert_eq!(screen.contains(origin), is_said, "{screen}");
+        }
+    }
+}
+
 #[test]
 fn future_assignment_is_selectable_before_the_runner_admits_its_agent() {
     use talaria_workflow::progress::live::{NodeKey, ProgressInput, ProgressKey, update};

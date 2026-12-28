@@ -1,4 +1,4 @@
-Keys  Filter: type to filter                                                                                       1/448
+Keys  Filter: type to filter                                                                                       1/450
 Composer
 > Submit the draft.                                        Enter                           submit
   Bookmark and keep the local flight. Use /mark [note] t…  Alt+M                           flight_mark
@@ -22,8 +22,8 @@ Composer
   List live sessions and keep the current draft.           Alt+L                           fleet_view_open
   Open the subagent panel.                                 Alt+S                           agents_panel
   Open the latest workflow run this window saw start aft…  Alt+W                           workflow_view
+  Take back your yes for this session, also over another…  Alt+Y                           session_yes_off
   Start with the oldest waiting background request.        Alt+A                           attention_next
-  Start or stop push-to-talk; in fleet view, record for …  Alt+R                           voice_record
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 submit · Enter · Submit the draft.
 

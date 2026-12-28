@@ -10,6 +10,7 @@ pub(crate) mod leftover;
 #[cfg(feature = "mock")]
 pub mod mock_support;
 mod notes;
+pub mod plan_starts;
 mod raises;
 mod recording;
 pub mod resolver;

@@ -114,7 +114,9 @@ and its commit, the profile, the models of all roles in the order in which they 
 of the file. Where there is no room for all of it, a long goal is cut and the criteria are only counted; Esc goes back
 to where they stand in full.
 **Enter** on that screen approves it and starts the swarm. If something is below the screen, scroll to it first; Enter
-works when you have reached the end.
+works when you have reached the end. **S** says [yes for this session](session-yes.md) instead of yes for this one swarm.
+While that yes stands, Ctrl+A starts a swarm at once if nothing about it is unclear. It still asks about a check that you
+have not approved in this session, and about a charter that was started before.
 
 An Enter there does nothing in the first moment, and for three quarters of a second after any other key or paste, except
 the arrow keys that scroll. The screen says "That Enter came too soon", so wait a second and press it once. An Enter that
@@ -126,7 +128,7 @@ down, unless your system takes longer than that to repeat it.
   calls that already run when the limit is reached still finish. Without a price for each model the row says that the
   cost is not known.
 - If a swarm of this charter runs already, the question says so, whoever started it. You can still start it a second
-  time.
+  time. A yes for this session never does that.
 - Talaria starts exactly the file that you approved, on the commit that you approved. If one of them has changed since,
   nothing starts, and the screen says so and shows the new commit. If the gateway cannot use one of the models, the reason is at the row of that role. If you went to
   another chat meanwhile, you read it when you come back.

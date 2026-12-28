@@ -59,6 +59,8 @@ pub struct StatusInputs {
     pub warning_count: u32,
     /// Workflow routing is enabled for the foreground session.
     pub hivecode: bool,
+    /// Its workflows and swarms start without a question.
+    pub session_yes: bool,
     /// The connected host alias, without the display prefix, when the host should be shown.
     pub host_alias: Option<String>,
     /// The connected profile's custom label or named profile slug. Unlabeled default is hidden.
@@ -235,6 +237,8 @@ pub enum Segment {
     External,
     /// The approvals state (#237).
     Approvals,
+    /// Workflows and swarms of this session start without a question.
+    SessionYes,
     /// Background rows whose turn failed.
     Failed,
     /// Background rows whose turn is done.
@@ -247,10 +251,11 @@ pub enum Segment {
 
 impl Segment {
     /// Every segment, from the one dropped last to the one dropped first.
-    pub const ALL: [Segment; 18] = [
+    pub const ALL: [Segment; 19] = [
         Segment::Connection,
         Segment::NeedsYou,
         Segment::Voice,
+        Segment::SessionYes,
         Segment::Approvals,
         Segment::Failed,
         Segment::Model,
@@ -274,21 +279,22 @@ impl Segment {
             Segment::Connection => 1,
             Segment::NeedsYou => 2,
             Segment::Voice => 3,
-            Segment::Approvals => 4,
-            Segment::Failed => 5,
-            Segment::Model => 6,
-            Segment::Profile => 7,
-            Segment::Host => 8,
-            Segment::Context => 9,
-            Segment::Plan => 10,
-            Segment::Folder => 11,
-            Segment::Working => 12,
-            Segment::Done => 13,
-            Segment::Cost => 14,
-            Segment::Cache => 15,
-            Segment::PullRequest => 16,
-            Segment::External => 17,
-            Segment::Hivecode => 18,
+            Segment::SessionYes => 4,
+            Segment::Approvals => 5,
+            Segment::Failed => 6,
+            Segment::Model => 7,
+            Segment::Profile => 8,
+            Segment::Host => 9,
+            Segment::Context => 10,
+            Segment::Plan => 11,
+            Segment::Folder => 12,
+            Segment::Working => 13,
+            Segment::Done => 14,
+            Segment::Cost => 15,
+            Segment::Cache => 16,
+            Segment::PullRequest => 17,
+            Segment::External => 18,
+            Segment::Hivecode => 19,
         }
     }
 
@@ -301,18 +307,19 @@ impl Segment {
             Segment::Model => 3,
             Segment::Hivecode => 4,
             Segment::Approvals => 5,
-            Segment::Folder => 6,
-            Segment::Context => 7,
-            Segment::Plan => 8,
-            Segment::Cache => 9,
-            Segment::Cost => 10,
-            Segment::NeedsYou => 11,
-            Segment::Failed => 12,
-            Segment::Working => 13,
-            Segment::Done => 14,
-            Segment::PullRequest => 15,
-            Segment::Voice => 16,
-            Segment::External => 17,
+            Segment::SessionYes => 6,
+            Segment::Folder => 7,
+            Segment::Context => 8,
+            Segment::Plan => 9,
+            Segment::Cache => 10,
+            Segment::Cost => 11,
+            Segment::NeedsYou => 12,
+            Segment::Failed => 13,
+            Segment::Working => 14,
+            Segment::Done => 15,
+            Segment::PullRequest => 16,
+            Segment::Voice => 17,
+            Segment::External => 18,
         }
     }
 }
@@ -423,6 +430,10 @@ fn plan_status(
     add(&mut pieces, Segment::Model, model_segment(inputs));
     add(&mut pieces, Segment::Hivecode, hivecode_segment(inputs));
     add(&mut pieces, Segment::Approvals, approvals_segment(inputs));
+    let yes = inputs
+        .session_yes
+        .then(|| ("session yes".into(), Tone::Warning));
+    add(&mut pieces, Segment::SessionYes, yes);
     add(&mut pieces, Segment::Folder, folder_segment(inputs));
     add(&mut pieces, Segment::Context, context_segment(inputs));
     add(&mut pieces, Segment::Plan, plan_segment(inputs));

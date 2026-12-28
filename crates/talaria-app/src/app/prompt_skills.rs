@@ -506,5 +506,5 @@ pub(super) fn highlights(state: &AppState) -> impl Iterator<Item = (Range<usize>
         .live()
         .iter()
         .filter(|skill| state.draft.get(skill.range.clone()) == Some(skill.name.as_str()))
-        .map(|skill| (skill.range.clone(), LabelStyle::Accent))
+        .map(|skill| (skill.range.clone(), LabelStyle::Name))
 }

@@ -10,7 +10,10 @@ use std::{
 use clap::{Args, ColorChoice, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use serde_json::{Value, json};
-use talaria_app::swarm_charter::{Launch, Launched};
+use talaria_app::{
+    session_yes::{PlanLaunch, PlanRun},
+    swarm_charter::{Launch, Launched},
+};
 use talaria_workflow::swarm::charter::file::is_charter_path;
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
@@ -19,6 +22,7 @@ use talaria_workflow::{
         self, Refusal, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
         control::{GateChange, GateError, request_pause, request_unpause},
         execute,
+        plan_starts::{EarlierRun, begin_alone, plan_runs},
         runs::GateState,
         runs_dir_flag,
     },
@@ -34,6 +38,8 @@ pub mod builtins;
 #[path = "workflow_compile.rs"]
 mod compile_command;
 
+/// How often `workflow result --wait` looks at the run.
+const RESULT_POLL: Duration = Duration::from_secs(1);
 const MAX_WORKFLOW_ARGS_BYTES: u64 = 1024 * 1024;
 
 fn invalid_args_file(reason: &str) -> io::Error {
@@ -458,6 +464,9 @@ pub struct ResultArgs {
     /// The agent's label or key. Omit to read the run's own result.
     #[arg(long, value_parser = required_text)]
     pub agent: Option<String>,
+    /// Wait until the run has ended or stopped, then print its result.
+    #[arg(long, conflicts_with = "agent")]
+    pub wait: bool,
     /// Print one JSON document instead of text.
     #[arg(long)]
     pub json: bool,
@@ -2266,8 +2275,25 @@ fn restart_command(args: RestartArgs) -> u8 {
     text.push_str(&format!("finished agents stay kept. Next: {next}\n"));
     print(&text)
 }
+/// Wait as long as the run in `path` is active. Nothing is started or changed.
+fn wait_for_end(path: &Path) {
+    let is_active = || runner::runs::summarize_run(path).status.is_active();
+    // A run that is about to start has a moment in which no process holds it.
+    while is_active() || {
+        std::thread::sleep(RESULT_POLL);
+        is_active()
+    } {
+        std::thread::sleep(RESULT_POLL);
+    }
+}
 fn result_command(args: ResultArgs) -> u8 {
     let runs = runner::runs_dir(args.runs_dir.as_deref());
+    // An unknown run is said below.
+    if args.wait
+        && let Ok(path) = runner::runs::find_run(&runs, &args.target)
+    {
+        wait_for_end(&path);
+    }
     let Some(agent) = &args.agent else {
         // The run's result, printed by the same renderer a resume replay uses.
         let mut renderer = Renderer::new(args.json);
@@ -2362,7 +2388,76 @@ pub async fn launch_second_opinion(
     }
 }
 
-/// Start the detached run of a charter that was approved on the screen.
+/// Start the detached run of a plan that a person's yes for the session covers.
+pub async fn launch_plan(launch: PlanLaunch) -> PlanRun {
+    let most = crate::workflow_charter::staffing(None);
+    let most = most.and_then(|table| table.budget.tokens);
+    let tokens = most.map_or(launch.tokens, |most| most.min(launch.tokens));
+    let (tell, told) = std::sync::mpsc::channel();
+    let prepare = async move || {
+        let (plan, revision) = talaria_workflow::hivecode_plan::read(&launch.file)?;
+        if revision != launch.revision {
+            return Err("its file changed after it was read.".to_owned());
+        }
+        let mut req = confirmed_request(launch.file, launch.folder, launch.owner.profile)?;
+        // The agent can have started it itself, in the turn in which it wrote it.
+        let _start = begin_alone(&req.runs_dir, OTHER_STARTS)
+            .await
+            .ok_or("another plan is being started, and it takes long.")?;
+        let earlier = plan_runs(&req.runs_dir, &plan).into_iter();
+        // A person who approves this very plan may want it once more, when the first one is over.
+        let mut earlier = earlier.filter(|run| !launch.is_approved || run.status.is_active());
+        if let Some(run) = earlier.next() {
+            return Err(is_there_already(&run));
+        }
+        req.budget_tokens = Some(tokens);
+        req.approved_plan = Some(Box::new(plan));
+        req.session_model = launch.session_model;
+        let hear = &mut |event: &RunnerEvent| {
+            if let RunnerEvent::Diagnostic { text } = event {
+                let _ = tell.send(text.clone());
+            }
+        };
+        let prepared = execute::prepare_under_session_yes(&req, &revision, None, hear).await;
+        prepared.map_err(|exit| exit.problems.join("\n"))
+    };
+    let child = ["--local", "--budget-tokens", &tokens.to_string()].map(str::to_owned);
+    let started = launch_detached("the plan", prepare, child.into()).await;
+    let mut warnings: Vec<String> = told.try_iter().collect();
+    // The limit says what it may cost.
+    warnings.retain(|line| !line.starts_with(runner::ESTIMATED_COST));
+    match started {
+        Ok((run, trouble)) => {
+            warnings.extend(trouble);
+            PlanRun {
+                run: Ok(run),
+                tokens,
+                warnings,
+            }
+        }
+        Err(NotLaunched::Refused(error) | NotLaunched::Failed(error)) => PlanRun::refused(error),
+    }
+}
+
+/// How long the start of a plan waits for other starts of plans to get their folder.
+const OTHER_STARTS: Duration = Duration::from_secs(20);
+
+fn is_there_already(run: &EarlierRun) -> String {
+    let mut text = format!("a run of this plan is there already: {}.", run.run_id);
+    if !run.is_under_yes {
+        text += " Talaria did not start it, so your yes does not cover it.";
+    }
+    if run.tokens.is_none() {
+        text += " It has no token limit.";
+    }
+    if run.status.is_active() {
+        text += " /workflows opens it, and Shift+X stops it there.";
+    }
+    text
+}
+
+/// Start the detached run of a charter that was approved on the screen, or that a person's yes
+/// for the session covers.
 pub async fn launch_swarm(launch: Launch) -> Launched {
     let tokens = launch.charter.tokens;
     let because = |text| Refusal { row: None, text };
@@ -2380,7 +2475,11 @@ pub async fn launch_swarm(launch: Launch) -> Launched {
                 let _ = tell.send(text.clone());
             }
         };
-        let prepared = execute::prepare_new_from(&req, None, None, hear).await;
+        let revision = req.approved_charter.as_ref().map(|it| it.revision.clone());
+        let prepared = match revision.filter(|_| launch.is_under_session) {
+            Some(revision) => execute::prepare_under_session_yes(&req, &revision, None, hear).await,
+            None => execute::prepare_new_from(&req, None, None, hear).await,
+        };
         prepared.map_err(|mut exit| {
             if exit.refused.is_empty() {
                 let problems = exit.problems.split_off(exit.warnings);
@@ -2469,7 +2568,7 @@ mod launch_tests {
 
     #[tokio::test]
     async fn an_error_names_what_was_to_start() {
-        for name in ["the swarm", "/second-opinion"] {
+        for name in ["the plan", "the swarm", "/second-opinion"] {
             let broken = async || -> Result<execute::PreparedRun, ()> { panic!("on purpose") };
             let started = launch_detached(name, broken, Vec::new()).await;
             let Err(NotLaunched::Failed(error)) = started else {
@@ -2478,6 +2577,62 @@ mod launch_tests {
             let start = format!("could not start {name}: ");
             assert!(error.starts_with(&start), "{error}");
         }
+    }
+
+    #[test]
+    fn a_run_that_the_lead_started_is_told_with_its_limit_and_how_to_stop_it() {
+        let mut run = EarlierRun {
+            run_id: "R1".into(),
+            status: runner::runs::RunStatus::Running,
+            tokens: None,
+            is_under_yes: false,
+        };
+        assert_eq!(
+            is_there_already(&run),
+            "a run of this plan is there already: R1. Talaria did not start it, so your yes does \
+             not cover it. It has no token limit. /workflows opens it, and Shift+X stops it there."
+        );
+        run.is_under_yes = true;
+        run.tokens = Some(9);
+        run.status = runner::runs::RunStatus::Completed;
+        let text = is_there_already(&run);
+        assert_eq!(text, "a run of this plan is there already: R1.");
+    }
+
+    /// Between the look at a plan and its start somebody can write to the file.
+    #[tokio::test]
+    async fn a_plan_that_changed_or_is_gone_is_not_started() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("a.plan.json");
+        let text = json!({"session_id": "s", "name": "a", "description": "Read", "nodes": [
+            {"id": "read", "title": "Read", "prompt": "Read it", "expected_result": "A report",
+             "model": "m", "provider": "p", "effort": "low", "toolsets": ["todo"],
+             "depends_on": []}]});
+        std::fs::write(&file, text.to_string()).unwrap();
+        let (plan, revision) = talaria_workflow::hivecode_plan::read(&file).unwrap();
+        let launch = |file: &Path, revision: &str| PlanLaunch {
+            owner: talaria_core::directory::rows::RowKey {
+                profile: "p".into(),
+                session_id: "s".into(),
+            },
+            plan: plan.clone(),
+            file: file.to_owned(),
+            revision: revision.to_owned(),
+            is_approved: true,
+            tokens: 500_000,
+            folder: home.path().to_owned(),
+            session_model: None,
+        };
+        std::fs::write(&file, format!("{text} ")).unwrap();
+        let changed = launch_plan(launch(&file, &revision)).await;
+        assert_eq!(
+            changed.run,
+            Err("its file changed after it was read.".into())
+        );
+        let gone = launch_plan(launch(&home.path().join("b.plan.json"), &revision)).await;
+        assert!(gone.run.is_err());
+        // Nothing but the file is there.
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
     }
 }
 

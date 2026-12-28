@@ -147,7 +147,8 @@ releases, let go before pressing it again. Otherwise, press a different key firs
 then press the answer key again. In a text field, digits still type normally.
 
 The same shortcuts work in [Hyper](workflows/hyper.md), a mode where
-plain prompts can lead to workflow proposals that you review before they run.
+plain prompts can lead to workflow proposals that you review before they run. If you start many of them,
+you can [say yes once for a whole session](workflows/session-yes.md).
 
 A Talaria session running in a Herdr terminal is a seat. [Running Talaria as a Herdr seat](herdr-seat.md) says what that seat reports and how to drive it from outside.
 

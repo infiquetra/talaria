@@ -7,6 +7,7 @@
 
 pub mod choice;
 mod prompt_skills;
+mod session_yes;
 mod settings_search;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -228,6 +229,8 @@ pub enum UserAction {
     SecondOpinion(u64, OpinionInput),
     HivecodePlan(crate::hivecode_plan::Input),
     SwarmCharter(crate::swarm_charter::Input),
+    /// Take back the yes for the session in front, at once.
+    SessionYesOff,
     /// In a workflow agent's session opened from the run view: go back to the session the
     /// person came from and open the run view again.
     WorkflowAgentBack,
@@ -636,6 +639,8 @@ pub struct View<'a> {
     /// The background counters the status line shows.
     pub fleet_counts: StatusCounts,
     pub hivecode: bool,
+    /// Workflows and swarms of the session in front start without a question.
+    pub session_yes: bool,
     pub hivecode_plan: Option<crate::hivecode_plan::Surface<'a>>,
     pub second_opinion: Option<OpinionView<'a>>,
     /// The foreground session's active workflow run, for the dock line and the status bar.
@@ -707,6 +712,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
         Self: Sized,
     {
         async { crate::swarm_charter::Launched::refused("this screen cannot start one.") }
+    }
+    /// Start a run of a plan that a yes for the session covers. It goes on by itself.
+    fn launch_plan(
+        _launch: crate::session_yes::PlanLaunch,
+    ) -> impl Future<Output = crate::session_yes::PlanRun> + Send + 'static
+    where
+        Self: Sized,
+    {
+        async { crate::session_yes::PlanRun::refused("this screen cannot start one.") }
     }
     fn can_offer_review(&self) -> bool {
         self.draft_snapshot()
@@ -1176,6 +1190,7 @@ pub struct AppState {
     planner: crate::hivecode_plan::Planner,
     /// In a box, because a debug build has many copies of this state on one stack.
     pub(crate) charters: Box<crate::swarm_charter::Charters>,
+    pub(crate) session_yes: Box<crate::session_yes::State>,
     opinion: Option<Box<Opinion>>,
     hivecode_requests: std::collections::HashMap<SessionId, u64>,
     /// Where the per-session switch is saved; none in tests.
@@ -1789,6 +1804,7 @@ impl AppState {
             hivecode: crate::hivecode::HivecodeService::default(),
             planner: crate::hivecode_plan::Planner::default(),
             charters: Box::default(),
+            session_yes: Box::default(),
             opinion: None,
             hivecode_requests: std::collections::HashMap::new(),
             hivecode_file: None,
@@ -2142,6 +2158,7 @@ impl AppState {
                     .map(|s| SessionId::new(s.session_id.clone()))
                     .as_ref(),
             ),
+            session_yes: session_yes::is_on(self),
             workflow_run: self.opened.as_ref().and_then(|opened| {
                 self.hivecode
                     .active_run(&SessionId::new(opened.session_id.clone()))
@@ -2688,6 +2705,8 @@ pub enum AppMessage {
     },
     HivecodePlan(crate::hivecode_plan::Finished),
     SwarmCharter(crate::swarm_charter::Finished),
+    /// What became of a plan that Talaria started under a yes for the session.
+    PlanStarted(Box<crate::session_yes::PlanStarted>),
     SecondOpinion(Box<OpinionReply>),
     HivecodeNotice {
         text: String,
@@ -3468,6 +3487,8 @@ pub enum AppEffect {
         request: crate::hivecode_plan::EditorRequest,
     },
     SwarmCharter(crate::swarm_charter::Job),
+    /// Start a plan that a yes for the session covers.
+    StartPlan(Box<crate::session_yes::PlanLaunch>),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -5168,6 +5189,8 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
     effects.extend(goal_answers(state));
+    session_yes::loaded(state, &effects);
+    effects.extend(session_yes::look(state));
     if state.charters.has_news() {
         let owner = plan_owner(state);
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
@@ -5266,6 +5289,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::HivecodeRuns { .. }
         | AppMessage::HivecodePlan(_)
         | AppMessage::SwarmCharter(_)
+        | AppMessage::PlanStarted(_)
         | AppMessage::SecondOpinion(_)
         | AppMessage::BackgroundDone { .. }
         | AppMessage::DoctorFacts(_)
@@ -6466,13 +6490,18 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             let reply = state.planner.finish(owner.as_ref(), finished);
             planner_reply(state, reply)
         }
+        AppMessage::PlanStarted(started) => session_yes::plan_started(state, &started),
         AppMessage::SwarmCharter(finished) => {
-            if let Some((owner, since_ms)) = finished.started() {
-                let session = SessionId::new(owner.session_id.clone());
-                let profile = &owner.profile;
-                state
-                    .hivecode
-                    .arm(&session, profile, since_ms, state.now_ms);
+            if let Some((owner, run, since_ms)) = finished.started() {
+                if state.charters.is_starting_under_session(owner) {
+                    session_yes::watch(state, owner, run, since_ms);
+                } else {
+                    let session = SessionId::new(owner.session_id.clone());
+                    let profile = &owner.profile;
+                    state
+                        .hivecode
+                        .arm(&session, profile, since_ms, state.now_ms);
+                }
             }
             let owner = plan_owner(state);
             state.charters.finish(owner.as_ref(), finished)
@@ -7046,6 +7075,22 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     }
     effects.extend(checklist_effects(state));
     effects.extend(authoring_effects(state));
+    let is_running = turn_running(state);
+    let is_over = state.planner.turn_over(is_running);
+    if !is_running {
+        let owner = plan_owner(state);
+        let comes_back = state.planner.comes_back(owner.as_ref());
+        if let Some(owner) = owner {
+            if comes_back {
+                let reply = state.planner.may_be_ready(&owner, None);
+                effects.extend(planner_reply(state, reply));
+            }
+            if comes_back || is_over {
+                let reply = state.planner.look_again(&owner);
+                effects.extend(planner_reply(state, reply));
+            }
+        }
+    }
     redraw |= kanban_before != state.kanban.as_ref().map(|s| s.frame());
     redraw |= background_version
         != state
@@ -7193,6 +7238,10 @@ fn authoring_effects(state: &mut AppState) -> Vec<AppEffect> {
         &session,
         opened.state.cells(),
         opened.state.turn(),
+        |submission| {
+            use talaria_core::session::TurnAuthor::{CutShort, Unseen};
+            !matches!(opened.state.turn_author(submission), CutShort | Unseen)
+        },
         state.now_ms,
     );
     let Some(finished) = finished else {
@@ -7203,11 +7252,19 @@ fn authoring_effects(state: &mut AppState) -> Vec<AppEffect> {
         .map(|line| vec![notice_lines(&line), AppEffect::Redraw])
         .unwrap_or_default();
     if let Some(owner) = plan_owner(state) {
-        let reply = state.planner.turn_finished(
-            &owner,
-            &finished.submission_id,
-            finished.end == talaria_core::hivecode::authoring::AuthoringEnd::Completed,
-        );
+        let is_complete =
+            finished.end == talaria_core::hivecode::authoring::AuthoringEnd::Completed;
+        let submission = &finished.submission_id;
+        let author = state.opened.as_ref();
+        let author = author.map(|opened| opened.state.turn_author(submission));
+        let planner = &mut state.planner;
+        let mut reply = planner.turn_finished(&owner, submission, is_complete);
+        if matches!(reply, crate::hivecode_plan::Reply::None)
+            && is_complete
+            && author == Some(talaria_core::session::TurnAuthor::Joined)
+        {
+            reply = planner.may_be_ready(&owner, Some(submission));
+        }
         effects.extend(planner_reply(state, reply));
     }
     effects
@@ -9083,6 +9140,9 @@ fn local_effect(
     if action == LocalAction::Swarm {
         return swarm_command(state, &argument);
     }
+    if action == LocalAction::SessionYes {
+        return session_yes::command(state, &argument, &typed);
+    }
     if action == LocalAction::Hivecode {
         if let Some(path) = crate::hivecode_plan::import_argument(&argument) {
             let Some(owner) = plan_owner(state) else {
@@ -9506,6 +9566,7 @@ fn charter_input(state: &mut AppState, input: crate::swarm_charter::Input) -> Ve
     if let Some(question) = state.charters.question.take() {
         effects.extend(ask_for_goal(state, &owner, question));
     }
+    effects.extend(session_yes::charter_approved(state, &owner));
     effects
 }
 
@@ -10160,7 +10221,9 @@ fn cd_input(state: &mut AppState, input: CdInput) -> Vec<AppEffect> {
 }
 
 fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
+    session_yes::drafted(state, &action);
     match action {
+        UserAction::SessionYesOff => session_yes::take_back(state),
         UserAction::SecondOpinion(id, input) => opinion_input(state, id, input),
         UserAction::HivecodePlan(input) => {
             let Some(owner) = plan_owner(state) else {
@@ -10953,7 +11016,11 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             state.flight_why.close();
             vec![AppEffect::Redraw]
         }
-        UserAction::MenuCommand(command) => submit(state, command),
+        UserAction::MenuCommand(command) => {
+            let origin = crate::session_yes::Origin::Loaded;
+            state.session_yes.drafted(&command, origin);
+            submit(state, command)
+        }
         UserAction::DismissWorkPanel => {
             if state.layout.dismiss_panel() {
                 vec![AppEffect::Redraw]
@@ -11229,7 +11296,11 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
             | PaletteEffect::Redraw => {}
         }
     }
-    replace.map_or_else(Vec::new, |text| load_draft(state, text))
+    let Some(text) = replace else {
+        return Vec::new();
+    };
+    state.session_yes.completed();
+    load_draft(state, text)
 }
 
 fn palette_input(state: &mut AppState, input: PaletteInput) -> Vec<AppEffect> {
@@ -11536,6 +11607,7 @@ fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Ve
         }
         Reply::Job(job) => vec![AppEffect::HivecodePlan(job), AppEffect::Redraw],
         Reply::OpenEditor { request } => vec![AppEffect::HivecodePlanOpenEditor { request }],
+        Reply::Start(start) => session_yes::start_plan(state, *start),
         Reply::Approve { path, digest } => {
             let Some(owner) = plan_owner(state) else {
                 return Vec::new();
@@ -11550,6 +11622,7 @@ fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Ve
             }
             let text = crate::hivecode_plan::approval_text(&path, &digest);
             let submission_id = state.next_submission_id();
+            session_yes::plan_approved(state, &owner);
             state.planner.approved(&owner, submission_id.clone());
             let session = SessionId::new(owner.session_id);
             state.hivecode.arm(
@@ -11591,9 +11664,11 @@ fn intercept_hivecode(
     }
 }
 
-fn bind_hivecode_plan(state: &mut AppState, actions: &mut [crate::hivecode::Action]) {
+/// Have the lead publish the plan that the person's `prompt` brings where only it can.
+fn bind_hivecode_plan(state: &mut AppState, actions: &mut [crate::hivecode::Action], prompt: &str) {
     if let Some(owner) = plan_owner(state) {
         state.planner.route(&owner, actions);
+        session_yes::asked(state, &owner, prompt);
     }
 }
 
@@ -12560,6 +12635,7 @@ fn forget_host_sessions(state: &mut AppState) {
             .drop_session_payloads(&SessionId::new(old.session_id));
     }
     state.opened_profile = None;
+    state.session_yes.forget();
     state.retained_sessions.clear();
     state.list_title = None;
     state.pending_switch = None;
@@ -13970,6 +14046,7 @@ fn tasks_key(state: &AppState, key: &InputKey) -> bool {
 /// question, then slash lines, then the held-prompt rule and `prompt.submit`. Neither a command
 /// nor a side question is ever held or queued behind a turn.
 fn submit(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    state.session_yes.sent(&text);
     let bypassed = state
         .opened
         .as_ref()
@@ -14024,6 +14101,9 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             return hivecode_actions(state, actions);
         }
         return Vec::new();
+    }
+    if let Some(refusal) = session_yes::hidden(&text) {
+        return refusal;
     }
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
@@ -14137,7 +14217,9 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     }
     let ready = !turn_running(state);
     if let Some(owner) = plan_owner(state)
-        && let Some(reply) = state.planner.chat_approval(&owner, &text, ready)
+        && let origin = state.session_yes.origin_of(&text)
+        && let is_typed = origin == crate::session_yes::Origin::Typed
+        && let Some(reply) = state.planner.chat_approval(&owner, &text, ready, is_typed)
     {
         clear_submitted_draft(state);
         return planner_reply(state, reply);
@@ -14174,7 +14256,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
                 }
                 clear_submitted_draft(state);
             }
-            bind_hivecode_plan(state, &mut actions);
+            bind_hivecode_plan(state, &mut actions, &text);
             let mut effects = hivecode_actions(state, actions);
             if !skills.is_empty() {
                 effects.push(notice_lines(&format!(
@@ -14196,6 +14278,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
 
 /// Submit pasted text as a plain prompt without local command, slash, or shell routing.
 fn submit_literal(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    state.session_yes.sent(&text);
     if text.trim().is_empty() {
         return Vec::new();
     }
@@ -16346,6 +16429,9 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         hub_effects.push(AppEffect::Untrack(session_id.clone()));
                     }
                     if let Some(stored) = rotated {
+                        if let Some(key) = &key {
+                            session_yes::moved(state, &key.profile, &session_id, &stored);
+                        }
                         state
                             .hivecode
                             .rotate(&SessionId::new(session_id.clone()), &stored);
@@ -16549,6 +16635,8 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                         .and_then(Value::as_str)
                         .filter(|stored| !stored.is_empty())
                 {
+                    let profile = state.profile.clone();
+                    session_yes::moved(state, &profile, &session_id, stored);
                     state
                         .hivecode
                         .rotate(&SessionId::new(session_id.clone()), stored);
@@ -17218,6 +17306,13 @@ fn opened_session(
     // The switch belongs to the stored session, so a return from another session, a restart or
     // a compaction finds it again.
     let hivecode_session = SessionId::new(opened.session_id.clone());
+    let profile = state.profile.clone();
+    session_yes::moved(
+        state,
+        &profile,
+        &opened.session_id,
+        &opened.stored_session_id,
+    );
     let announce_hivecode = state
         .hivecode
         .adopt(&hivecode_session, &opened.stored_session_id)
@@ -17271,6 +17366,10 @@ fn opened_session(
     let returned_call = returned_call.or(retained_call);
     if let Some(mut old) = state.retained_sessions.remove(&key) {
         carried_open = open_prompt_keys(&old.state);
+        let (seen, now) = (&old.cursor, &opened.cursor);
+        if seen.replay_epoch != now.replay_epoch || seen.last_sequence < now.last_sequence {
+            old.state.missed_events();
+        }
         carry_over(&mut old.state, &mut opened.state);
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
@@ -17607,7 +17706,7 @@ fn opened_session(
             }
             hivecode_note_conversation(state, &session);
             if let Some(mut actions) = intercept_hivecode(state, &session, &text, request) {
-                bind_hivecode_plan(state, &mut actions);
+                bind_hivecode_plan(state, &mut actions, &text);
                 effects.extend(apply_hivecode(state, actions, false));
                 continue;
             }
@@ -17861,7 +17960,8 @@ fn submit_done_non_foreground(
             .get(&owner)
             .and_then(|retained| retained.state.queue.ledger.get(&SubmissionId(id.clone())))
             .filter(|entry| entry.retried || reason == "session_reclaimed")
-            .map(|entry| talaria_core::hivecode::shown_text(&entry.text).to_owned());
+            .map(|entry| talaria_core::hivecode::shown_text(&entry.text).to_owned())
+            .filter(|text| !session_yes::is_word(text));
         if reason != "session_reclaimed"
             && let Some(retained) = state.retained_sessions.get_mut(&owner)
             && !retained.state.reclaimed()
@@ -17984,16 +18084,22 @@ fn submit_outcome(
         }
         ExecuteOutcome::VoiceStopped => ("voice stop", failure::voice_stop_notice()),
     };
-    // A refused retry of a lost submit hands its text back (#232); the reducer forgets it.
-    let returned = state.opened.as_ref().and_then(|opened| {
-        opened
-            .state
-            .queue
-            .ledger
-            .get(&SubmissionId(id.clone()))
-            .filter(|entry| entry.retried)
-            .map(|entry| talaria_core::hivecode::shown_text(&entry.text).to_owned())
+    let sent = state.opened.as_ref().and_then(|opened| {
+        let ledger = &opened.state.queue.ledger;
+        let sent = ledger.get(&SubmissionId(id.clone()))?;
+        Some((
+            sent.retried,
+            talaria_core::hivecode::shown_text(&sent.text).to_owned(),
+        ))
     });
+    let is_about_a_start = (sent.as_ref()).is_some_and(|(_, text)| session_yes::is_word(text));
+    let notice = match is_about_a_start {
+        true => talaria_core::hivecode::PLAN_STARTED_LOST.to_owned(),
+        false => notice,
+    };
+    // A refused retry of a lost submit hands its text back (#232); the reducer forgets it.
+    let returned = sent.filter(|(retried, _)| *retried && !is_about_a_start);
+    let returned = returned.map(|(_, text)| text);
     // A routed prompt that was not sent builds no workflow.
     state.hivecode.submission_failed(&id);
     let mut effects = reduce(
@@ -23108,6 +23214,15 @@ fn apply<S: Screen>(
                 let launch: fn(crate::swarm_charter::Launch) -> _ = S::launch_swarm;
                 executor.send_later(async move {
                     AppMessage::SwarmCharter(job.run(client, home, launch).await)
+                });
+            }
+            AppEffect::StartPlan(launch) => {
+                let start: fn(crate::session_yes::PlanLaunch) -> _ = S::launch_plan;
+                let since_ms = (state.wall_s * 1000.0) as i64;
+                executor.send_later(async move {
+                    AppMessage::PlanStarted(Box::new(
+                        crate::session_yes::PlanStarted::from(*launch, since_ms, start).await,
+                    ))
                 });
             }
             AppEffect::SwarmCharterOpenEditor(request) => {
@@ -32167,6 +32282,8 @@ mod session_operation_tests {
 
 #[cfg(test)]
 mod hivecode_visibility_tests {
+    mod session_yes;
+
     use super::*;
     use talaria_core::hivecode::{HivecodeCommand, notice};
 

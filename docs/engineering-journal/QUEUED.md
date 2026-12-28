@@ -178,12 +178,6 @@ It is the last model picker with a plain look of its own. Its steps, warnings an
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### I-160. One yes to workflows and swarms for a whole session
-
-Today each run asks. The question gets a second answer that holds until the session ends. Only a person can give it, never a model, a
-plan or a file. The limits of each run stay, and a check command that the person has not seen yet still asks, because Talaria runs it
-itself. It changes "A previous yes never authorizes another run" in [Hyper workflows](../workflows/hyper.md). M.
-
 #### Another model for a swarm that works
 
 The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was

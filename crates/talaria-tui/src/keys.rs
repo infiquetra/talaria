@@ -1074,6 +1074,8 @@ pub enum Action {
     AgentsPanel,
     /// Open the foreground session's workflow run, or the run list when it has none.
     WorkflowView,
+    /// Ask before each workflow and swarm of this session again.
+    SessionYesOff,
     /// Move the panel selection one row up.
     AgentsUp,
     /// Move the panel selection one row down.
@@ -1283,7 +1285,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 241] = [
+    pub const ALL: [Self; 242] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1424,6 +1426,7 @@ impl Action {
         Self::FleetProfilePrev,
         Self::AgentsPanel,
         Self::WorkflowView,
+        Self::SessionYesOff,
         Self::AgentsUp,
         Self::AgentsDown,
         Self::AgentsTail,
@@ -1565,6 +1568,7 @@ impl Action {
             Self::DoctorRight => "doctor_right",
             Self::Submit => "submit",
             Self::FlightMark => "flight_mark",
+            Self::SessionYesOff => "session_yes_off",
             Self::Newline => "newline",
             Self::Interrupt => "interrupt",
             Self::Cancel => "cancel",
@@ -1833,6 +1837,9 @@ impl Action {
             Self::Submit => "Submit the draft.",
             Self::FlightMark => {
                 "Bookmark and keep the local flight. Use /mark [note] to include a note."
+            }
+            Self::SessionYesOff => {
+                "Take back your yes for this session, also over another screen and while a turn runs. Talaria asks before each workflow and swarm again."
             }
             Self::Newline => "Insert a newline.",
             Self::Interrupt => {
@@ -2124,6 +2131,7 @@ impl Action {
             Self::SessionPickerOpen => KeyContext::Composer,
             Self::Submit
             | Self::FlightMark
+            | Self::SessionYesOff
             | Self::Newline
             | Self::Interrupt
             | Self::Cancel
@@ -2368,6 +2376,7 @@ impl Action {
             Self::DoctorRight => &["right"],
             Self::Submit => &["enter"],
             Self::FlightMark => &["alt+m"],
+            Self::SessionYesOff => &["alt+y"],
             Self::Newline => &["shift+enter", "alt+enter", "ctrl+j"],
             Self::Interrupt => &["esc"],
             Self::Cancel => &["ctrl+c"],
@@ -3897,7 +3906,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 241);
+        assert_eq!(Action::ALL.len(), 242);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4659,7 +4668,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 241);
+        assert_eq!(Action::ALL.len(), 242);
     }
 
     #[test]

@@ -1614,6 +1614,28 @@ pub fn seat_with(lines: Vec<Line>, width: u16, height: u16) -> Seat {
     Seat::of(progress, lines, story::START_MS, width, height)
 }
 
+/// On every tab: nobody was asked before this swarm.
+#[test]
+fn a_swarm_says_that_a_yes_for_the_session_started_it() {
+    let origin = "started under your yes for this session";
+    for is_covered in [false, true] {
+        let mut manifest = story::manifest("many");
+        if is_covered {
+            let yes = json!({"revision": "ab", "tokens": 500_000});
+            manifest.approval_policy["session_yes"] = yes;
+        }
+        for (width, height) in [(120, 40), (60, 20)] {
+            let progress = RunProgress::from_records(&manifest, &[]);
+            let lines = many(5, "Look");
+            let mut seat = Seat::of(progress, lines, story::START_MS, width, height);
+            for _ in 0..3 {
+                assert_eq!(seat.text().contains(origin), is_covered, "{}", seat.text());
+                seat.press(TAB);
+            }
+        }
+    }
+}
+
 #[test]
 fn five_hundred_pieces_can_be_walked_and_folded() {
     let mut seat = seat_with(many(500, "Look"), 120, 40);
