@@ -272,6 +272,13 @@ ones: look for `truncated`, `timed_out` or counts for each source in the answer.
 Hermes offers it only as a command; Talaria shows and copies it. Look for a choice in `mcp.servers.oauth.start`, or for `user_code` and
 `verification_url` in its answer.
 
+### #854. A skill that changes between the last look and the write
+
+`PUT` and `DELETE /api/learning/node` find a skill by its name alone. Talaria reads it right before, and a review that writes in the
+moment between loses its version. Look for an expected text, a hash or a revision that the route compares. Hermes also has no date for
+a single memory, no use count for one and no undo for a deletion; look for them in the nodes of `/api/learning/graph`.
+A skill whose `name:` was changed leaves that list until Hermes has used it, because Hermes counts by name; the page says so.
+
 ## Deliberately not built
 
 ### Members of a swarm that write to each other, and notes about changed interfaces

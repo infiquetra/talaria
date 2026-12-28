@@ -4,6 +4,44 @@
 
 ## 2026-12-28
 
+### An edit of a memory finds its own entry again, or none
+
+**Decision.** The tab [Learned](../terminal-ui.md#what-hermes-has-learned) changes an entry only while it has the text that the
+person saw, and offers an edited text only for the entry that it was written for. Six rules hold it:
+
+1. A memory is named by the print of its text that Hermes v1.1.1 puts into its id (`memory:memory:0:d8f4d16ecaa3`). The place in the
+   id means nothing. An id without a print can be read and not changed, because the place alone would soon name another entry.
+2. Right before each write the entry is read again and compared, letter by letter, with the text that the person saw
+   ([service](../../crates/talaria-app/src/memory/learned.rs)). Another text, or no entry, and nothing is sent.
+3. When nothing was sent, the list is read again, with every memory in full, because the list cuts a memory at 1,200 characters and does not
+   say so. The entry is then looked for ([`find.rs`](../../crates/talaria-core/src/memory/learned/find.rs)): its old print, the
+   new text, and last a successor.
+4. A successor must have taken the place of the old entry. Hermes replaces a memory where it stands and adds a new one at the end of the
+   file. So an entry that nobody saw before, alone between the same two neighbours, is the old one with other words, if it also shares at
+   least half of the words with it. At the end of the file the place proves nothing, so there it needs three
+   quarters of the words both ways, or all the words of one of the two. Two that fit count as none. When other entries of the old list
+   are gone too, the new one must have more words in common with the edited entry than with each of them.
+5. When no entry fits, the text is kept and can be copied. There is no list to choose from: it would only have neighbours in it.
+6. A write goes out once. After a lost answer the list says whether the text arrived. A third text there proves neither, and
+   Talaria then says that it does not know.
+
+**The text of the person** stays in memory until Hermes has it or the person throws it away, also when the page is closed or the
+profile changes. It is in no file but the one of the editor. That one is in a private folder under `~/.talaria/editing`, which goes when the
+editor ends or Talaria does ([`learned_editor.rs`](../../crates/talaria-app/src/learned_editor.rs)). When both cannot be had, the
+removal wins: these texts are about the person.
+
+**Rationale.** A background review can rewrite the list at any moment, and an editor can be open for an hour. An edit that lands on a
+neighbour destroys a memory that nobody looked at, and nobody would notice it. A wrong "it is gone" costs one paste.
+
+**Consequence.** An entry that was both moved and rewritten counts as gone. Each change is one more request. Hermes looks a memory up
+by its print while it holds its lock, so there is no gap for memories. For a skill there is one, between the last read and the write: Hermes takes
+its name alone.
+
+**Rejected.** The most similar entry of the whole list: two memories about one subject are often more alike than two versions of one. The
+same place in the list. Keeping an unsent text in a recovery file, as for other editors. Sending again after a lost answer.
+
+**Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
+
 ### A tool filter is read before and after each save
 
 **Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only

@@ -14,8 +14,13 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
 [settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
-[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
+
+### #854. See, correct and remove what Hermes has learned
+
+The [tab "Learned" of `/memory-settings`](../terminal-ui.md#what-hermes-has-learned) lists the skills and memories of a profile. One can be read in full, corrected in the person's editor, removed or archived. No text of it is recorded. What Hermes cannot do yet is in [QUEUED.md](QUEUED.md#854-a-skill-that-changes-between-the-last-look-and-the-write).
 
 ### #862. Old conversations of Claude Code and Codex
 

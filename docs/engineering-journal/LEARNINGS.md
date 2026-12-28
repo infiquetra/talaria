@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — Two memories about one subject read more alike than two versions of one
+
+**Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
+`crates/talaria-core/tests/integration/memory_learned.rs`. In round 994 an edited text was offered for a neighbour. The case is now
+`a_neighbour_that_moved_and_changed_is_not_taken_for_the_edited_entry`.
+
+**Mechanism.** The first rule for finding an edited memory again took a new entry in the old place if it shared at least half of the
+words. A review had removed the edited memory, and had removed its neighbour and added it again with new words, in the
+place where the edited one had been. Both were about the same machine, so the neighbour passed. The hand-written tests changed one entry
+at a time and never had two gone at once. The rule now also compares the new entry with every other one that is gone, and takes it only if
+the edited one is the closest.
+
+**Generalizable rule.** When a program decides that something is "the same one, changed", compare it with everything else that it could be,
+and let random changes look for the mistake.
+
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 
 **Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in
