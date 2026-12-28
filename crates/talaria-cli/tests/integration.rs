@@ -34,6 +34,8 @@ mod cli_sanitizers;
 mod config_check;
 #[path = "integration/configure_cmd.rs"]
 mod configure_cmd;
+#[path = "integration/council_screen.rs"]
+mod council_screen;
 #[path = "integration/doctor_cli.rs"]
 mod doctor_cli;
 #[path = "integration/effort_scale_card.rs"]

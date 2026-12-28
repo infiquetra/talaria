@@ -90,6 +90,32 @@ text in another form. The other reader of an export, the export dialog, writes t
 
 **Consequence.** The history of a new session is recorded once it is open, like that of any session.
 
+### A council leaves one receipt, at the end of its turn
+
+**Decision.** When Hermes asks advisor models first, their count stands on the working row, their first lines in a live block above it,
+and one receipt row is written when the turn has ended, after the reply and before the turn receipt
+([`council.rs`](../../crates/talaria-core/src/session/council.rs), [guide](../terminal-ui.md#a-turn-that-asks-advisor-models-first)).
+Five rules keep the row true:
+
+1. The working row says "finished" and the receipt "answered". Hermes counts a failed advisor as finished, so the two are different numbers.
+2. An advisor is its place in the round. Two advisors can have the same name and the same words.
+3. "Written by" needs a turn that completed with an answer. Hermes names the aggregator after an interrupt too, and it calls a turn
+   completed when the aggregator sent nothing; `failure_reason` tells the two apart.
+4. After a fallback the row says "another model", because no frame of the four names the new one.
+5. When a whole round may be missing, the row starts with "council (seen in part)".
+
+**Rationale.** A row in the scrollback cannot be changed ([ADR-0009](../../platform-specs/04-architecture/adrs/0009-finished-output-lives-in-native-scrollback.md)),
+and who wrote, how many rounds there were and whether there was an answer are known only at the end. The texts are not a cell while the turn
+runs, so they hold no finished output back. The texts of a finished turn are not carried into a session that Talaria reads again from Hermes:
+Hermes does not store them, and the place of the row in the stored conversation would be a guess.
+
+**Consequence.** The row is missing when the end of the turn was not seen: in the background, or while the connection was down.
+
+**Rejected.** A receipt per round, or one when the aggregator starts: both say who writes before anybody has. A timer or a count of our own.
+Comparing names. Storing the texts on disk.
+
+**Revisit when.** Hermes numbers the rounds, names the model that wrote, or stores what the advisors said.
+
 ### The recording goes first, and one stop follows a reconnect
 
 **Decision.** While the microphone is open, `Esc` ends the recording and nothing else, in the chat, in every view and over a question of
@@ -3523,7 +3549,7 @@ evidence, while retaining the distinction from the generated-contract pin.
 
 `tool.output_risk` has nothing to do. It is never delivered. The page section "Tool-output risk" carries the Hermes file and line. The reducer would ignore the name if a frame arrived.
 
-The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today.
+The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today. (Somebody asked: since 2026-12-28 they are [handled](#a-council-leaves-one-receipt-at-the-end-of-its-turn).)
 
 `voice.interrupted` is already handled. `voice_event` maps it at `crates/talaria-app/src/voice.rs:329`, called from `voice_link` at `app.rs:16829`. It is not an ignored event.
 

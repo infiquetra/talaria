@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use talaria_core::session::{Cell, CellId, PromptState, Settlement};
+use talaria_core::session::{Cell, CellId, PromptState, Round, Settlement};
 
 use super::render::PagerTheme;
 use crate::history::{CellLines, sanitize};
@@ -98,6 +98,8 @@ fn cell_id(cell: &Cell) -> Option<CellId> {
         Cell::Tool(inner) => Some(inner.id),
         Cell::Notice(inner) => Some(inner.id),
         Cell::Prompt(inner) => Some(inner.id),
+        // While the turn runs its id is only the next free one, and its texts still change.
+        Cell::Council(inner) => (!inner.is_live()).then_some(inner.id),
         Cell::Shell(_) | Cell::Side(_) | Cell::HermesCommand(_) | Cell::Background(_) => None,
     }
 }
@@ -174,6 +176,13 @@ fn parts_of<'a>(cell: &'a Cell, other: &'a dyn CellLines) -> Vec<Cow<'a, str>> {
                 }
                 PromptState::Open
                 | PromptState::Settled(Settlement::Elsewhere | Settlement::Sent) => {}
+            }
+        }
+        Cell::Council(inner) => {
+            parts.push(Cow::Owned(inner.receipt()));
+            for (_, advice) in inner.rounds.iter().flat_map(Round::answers) {
+                parts.push(Cow::Borrowed(advice.label.as_str()));
+                parts.push(Cow::Borrowed(advice.text.as_str()));
             }
         }
         _ => {

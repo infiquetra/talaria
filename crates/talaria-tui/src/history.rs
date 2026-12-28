@@ -215,6 +215,7 @@ impl CellLines for PlainCellLines {
                 width,
                 &crate::background::BackgroundTheme::default(),
             ),
+            Cell::Council(council) => vec![crate::council::receipt_line(council, None, width, dim)],
         }
     }
 }

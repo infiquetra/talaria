@@ -406,6 +406,41 @@ the turn total still includes successful calls hidden from view.
 Missing figures are omitted. On narrow screens, the token count drops
 first so the receipt stays on one line.
 
+## A turn that asks advisor models first
+
+A [Mixture of Agents preset](model-roles.md#mixture-of-agents) lets several advisor models speak before
+the model that writes the answer. Choose one with `/model`, or send one prompt with `/moa <prompt>`.
+
+While the advisors work, the working row counts them: `2 of 3 advisors finished, last custom:alpha`.
+These are the last numbers and the last name that Hermes sent, and it sends them about every five
+seconds. An advisor that failed is finished too.
+
+When all of them are through, the first lines of each text stand above the working row until the turn
+ends. When the preset asks its advisors again after a tool, the new texts take their place. They take
+at most a third of the terminal. An advisor that failed, was skipped or sent nothing
+says so instead, and advisors for which there is no room are counted.
+
+At the end of the turn one row stays in the conversation:
+
+| Row | Meaning |
+|---|---|
+| `council: 2 of 3 answered, written by custom:agg` | Two advisors gave an answer. The third failed, was skipped or sent nothing. |
+| `council: 2 rounds, 4 of 6 answered, written by custom:agg` | The preset asked its advisors again after a tool. The numbers are the sum of all rounds. |
+| `council: 2 of 3 answered, no final answer` | The turn was interrupted or failed, or the last model sent nothing. |
+| `council: 2 of 3 answered, written by another model` | Hermes had named the writer and then went to a fallback model. |
+| `council (seen in part): …` | Talaria came to the turn late or lost the connection, so it may not have seen all of it. |
+
+Ctrl+O shows every text in full, and why an advisor has none. It works while the turn still runs.
+
+Hermes does not store what the advisors said. Talaria keeps it for as long as it holds the session. The
+texts and the row are gone from the transcript view when Talaria reads the session again from Hermes:
+after a switch to another session and back, a rewind, a new start of Talaria, or a break in the
+connection that was too long to fill. A row that is already in the scrollback of your terminal stays there.
+
+No row appears for a council that ends while you look at another session, or while the connection is
+down. Hermes also sends nothing about the advisors of subagents and of background sessions.
+After `/reasoning hide` it sends nothing about any advisor, and the turn looks like every other one.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as

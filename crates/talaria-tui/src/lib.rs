@@ -10,6 +10,7 @@ pub mod composer;
 pub mod configure;
 pub mod connectors;
 pub mod context_view;
+pub mod council;
 pub mod cron;
 pub mod diff_view;
 pub mod doctor_view;
