@@ -782,6 +782,34 @@ A job that runs says "running now", wherever the run was started. Ctrl+X asks, a
 stops the run at its next check. The list says "stopping…" until Hermes reports that the run has
 ended, and the history shows it as stopped. The schedule stays as it is.
 
+### Finished runs in the Inbox
+
+A job whose delivery is **Inbox** puts each finished run into Hermes's Inbox. Choose it in the form,
+under the delivery targets. Tab in the list of jobs switches to the Inbox and back, and the first
+line of both says how many runs are unread. Talaria shows the newest 200 runs, and Hermes counts the
+unread ones among them, so "200+" means that there may be more. Hermes before 1.0 has no Inbox, and
+then nothing of this is on the screen.
+
+New runs appear by themselves while `/cron` is open. Talaria asks when Hermes reports a change, and
+never on a timer. Ctrl+R asks at once.
+
+- **Open.** Enter opens the session of the selected run. It counts as read once it is open; a
+  run that could not be opened stays unread. A run that still goes on opens when it has finished.
+- **Mark as unread.** Ctrl+U puts the mark back.
+- **Other clients.** The marks are Hermes's, so Hermes Desktop and other terminals share them.
+
+What a message to such a run does depends on how you reach Hermes, and Talaria says it when
+the run opens:
+
+- **On a local gateway** Hermes answers no messages there. `/clear` starts a new chat.
+- **On a gateway that you signed in to**, the first message turns the run into an ordinary chat, for
+  everybody and for good. Talaria asks once before it sends it: "This turns the scheduled run into a
+  chat. Send?" Press `y` to send it, or `n` or Esc to get your text back. Enter does not answer.
+- **A run that somebody already continued**, in Hermes Desktop for example, is an ordinary chat.
+  Hermes answers there, and Talaria asks nothing.
+
+`talaria -p --resume <id>` has nobody to ask, so it sends what you give it.
+
 ## MCP servers
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp catalogue` browses

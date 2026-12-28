@@ -5,8 +5,13 @@
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
-[scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed) and for
+[scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed), for
+[the Inbox](DECISIONS.md#the-inbox-a-run-is-read-when-it-is-open-no-timer-and-a-question-before-the-first-reply) and for
 [voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+
+### #888. Read the results of scheduled jobs in Talaria
+
+[The Inbox in `/cron`](../terminal-ui.md#finished-runs-in-the-inbox) lists the finished runs that Hermes keeps, with what is unread, opens them, and offers itself as a delivery target. The first message to a run asks before it turns the run into a chat.
 
 ### I-092, and a part of I-099. Edit a scheduled job in place, and stop a running one
 

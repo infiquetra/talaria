@@ -178,6 +178,8 @@ Every command and subcommand answers `--help` or `-h` with its options and exits
 
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) can attach to local or remote Hermes gateways over stdio through `talaria acp serve`. See the [ACP editor bridge](acp-bridge.md) guide for editor configurations, capability negotiation, and flight recording metadata.
 
+Work that has to happen at set times is a scheduled job of Hermes. Type `/cron` to make one, change it, run it now or stop it. Choose "Inbox" as its delivery, and its finished runs wait for you behind the Tab key on the same screen, with a mark on those you have not read; see [scheduled jobs](terminal-ui.md#scheduled-jobs).
+
 ## When something goes wrong
 
 To inspect a turn that just failed, clear the draft, press **Tab** to focus
