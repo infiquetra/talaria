@@ -38,8 +38,9 @@ whether you trust it.
 
    The first command looks for the program. The second also starts it for a moment and asks for its
    name. Neither opens a session or sends a prompt. Every agent gets a line, such as
-   `opencode: OpenCode - ok`. An agent without a line has a mistake in its recipe. Talaria then says
-   when it starts which entry it ignores.
+   `opencode: OpenCode - ok`. With `--probe` the line also has the name that the program gave, such as
+   `codex: Codex - ok - @agentclientprotocol/codex-acp, protocol 1`. An agent without a line has a
+   mistake in its recipe. Talaria then says when it starts which entry it ignores.
 4. Start Talaria again, open the fleet with Alt+L or `/fleet`, and press N. Write the first prompt, or
    leave it empty. Go to the profile with Tab and choose the agent with Left or Right, for example
    `acp:opencode · OpenCode`. Check the folder and press Enter.
@@ -82,16 +83,17 @@ too, but the whole start may take only 30 seconds.
 
 ## Recipes
 
-These come from the pages of the vendors. Nobody has tried them with Talaria in these versions: no
-program was installed or started for this page. Where the vendor's page leaves something open, the
-recipe says so. The version in each recipe is the one that the
-[ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) had on that day.
+Each recipe was checked on a Linux computer with the vendor's own program, without an account. Talaria
+found the program, started it and got its name in less than three seconds. That is all the check
+shows. It did not sign in, open a session or send a prompt. What a recipe says beyond the check comes
+from the pages of the vendors. Where such a page leaves something open, the recipe says so.
 
 If your shell does not find the program, write its full path as `command`. A `~` does not work there.
 
 ### OpenCode
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 2.6.7:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 2.6.7.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [ACP](https://opencode.ai/docs/cli/acp/).
 
 ```toml
@@ -113,7 +115,8 @@ allow_terminal = false
 
 ### Claude
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 0.120.1:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 0.120.1 of the adapter.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [adapter for the Claude Agent SDK](https://github.com/agentclientprotocol/claude-agent-acp#readme).
 
 ```toml
@@ -128,8 +131,10 @@ allow_terminal = false
 
 - **Install:** the adapter is a program of the ACP project, not a part of Claude Code. Its page offers
   finished programs that need no Node.js, and the npm package
-  `@agentclientprotocol/claude-agent-acp`, which needs Node.js 22 or later. The page does not say how
-  your shell finds the program afterwards, so you may need the full path.
+  `@agentclientprotocol/claude-agent-acp`, which needs Node.js 22 or later. Both answered. Install
+  the package with `-g`, so that your shell finds the program. The finished program comes with a
+  second one, `claude`. Leave the two in one folder, and put a link to `claude-agent-acp` in a folder
+  where your shell looks, or write its full path as `command`.
 - **Sign in:** `claude auth login`, from the page of
   [Claude Code](https://code.claude.com/docs/en/authentication), which the adapter runs. The
   adapter's page says that it needs a Claude login, but not how to get one. We could not tell whether
@@ -144,7 +149,8 @@ allow_terminal = false
 
 ### Codex
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 2.18.0:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 2.18.0 of the adapter.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [adapter for Codex CLI](https://github.com/agentclientprotocol/codex-acp#readme).
 
 ```toml
@@ -172,7 +178,8 @@ allow_terminal = false
 
 ### Antigravity
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 1.6.2:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 1.6.4.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [Agent Client Protocol](https://antigravity.google/docs/ide/extensions/acp/).
 
 ```toml
@@ -194,13 +201,15 @@ allow_terminal = false
 - **Folder:** Google's page wants the program to start in the folder of the project. Talaria starts
   every agent in the folder where you started Talaria, and names the folder of the session to it. So
   start Talaria in the project.
-- **Where the pages differ:** the registry starts it with `acp --process-per-session`, which gives
-  each session a process of its own. This recipe follows Google's page, which uses `acp` alone for a
-  program that you installed yourself.
+- **Where the pages differ:** the
+  [ACP registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) starts it with
+  `acp --process-per-session`, which gives each session a process of its own. This recipe follows
+  Google's page, which uses `acp` alone for a program that you installed yourself.
 
 ### goose
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 1.64.0:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 1.64.0.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [goose in Zed](https://goose-docs.ai/docs/guides/zed/).
 
 ```toml
@@ -223,7 +232,8 @@ allow_terminal = false
 
 ### Gemini CLI
 
-From the vendor's documentation; not checked by Talaria. Read on 2026-12-27, version 0.74.1:
+Checked with `talaria acp agents --probe` on 2026-12-28 against version 0.74.1.
+The rest is from the vendor's documentation, read on 2026-12-27:
 [ACP mode](https://geminicli.com/docs/cli/acp-mode/).
 
 ```toml
@@ -248,7 +258,8 @@ allow_terminal = false
 - **Files:** its page says that it reads and writes files through the client. With `allow_fs = false`
   Talaria does not offer that. By the source of the program, it then uses the files itself.
 - **Where the pages differ:** an older version knows only `--experimental-acp`, and Gemini's list of
-  options still names that one. The page about ACP and the registry use `--acp`.
+  options still names that one. The page about ACP uses `--acp`, and version 0.74.1
+  answered to it.
 
 ## When an agent does not start
 
