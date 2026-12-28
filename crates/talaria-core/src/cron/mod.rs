@@ -1767,7 +1767,7 @@ impl CronState {
         field("Id", &job.job_id, 1);
         field("Schedule", &job.schedule, 1);
         field("Repeat", &job.repeat, 1);
-        field("Deliver", &job.deliver, 1);
+        field("Deliver", &form::delivery_names(&job.deliver), 1);
         field("State", &self.state_label(job, wall), 1);
         if let Some(paused) = &job.paused_at {
             field("Paused", &wall_text(paused, wall), 1);

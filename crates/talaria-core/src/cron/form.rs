@@ -501,6 +501,15 @@ fn local() -> DeliveryTarget {
 
 const INBOX: &str = "inbox";
 
+/// Where a job delivers, with the Inbox by its name.
+pub(super) fn delivery_names(deliver: &str) -> String {
+    let named = |target: &str| match target.trim() {
+        INBOX => inbox().name,
+        _ => target.to_owned(),
+    };
+    deliver.split(',').map(named).collect::<Vec<_>>().join(",")
+}
+
 fn inbox() -> DeliveryTarget {
     DeliveryTarget {
         id: INBOX.into(),

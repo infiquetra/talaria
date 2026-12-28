@@ -726,3 +726,35 @@ fn a_job_that_delivers_to_the_inbox_shows_it_by_name() {
         assert_eq!(screen.form().deliver_index, 1);
     }
 }
+
+#[test]
+fn the_details_name_the_inbox() {
+    for (deliver, shown) in [
+        ("inbox", "Inbox"),
+        ("local", "local"),
+        ("telegram:42,inbox", "telegram:42,Inbox"),
+        ("telegram:inbox", "telegram:inbox"),
+    ] {
+        let (mut screen, _) = opened();
+        let seq = support::list_seq(&screen.act(CronAction::Reload));
+        let mut job = support::job(JOB, "daily digest", "scheduled");
+        job.deliver = deliver.into();
+        screen.send(CronInput::Listed {
+            seq,
+            result: Ok(ListReply {
+                jobs: vec![job],
+                warning: None,
+            }),
+        });
+        screen.key(CronKey::Enter);
+        let CronBody::Detail(detail) = screen.body() else {
+            panic!("the details of the job");
+        };
+        let line = detail
+            .fields
+            .iter()
+            .find(|(label, _)| label == "Deliver")
+            .map(|(_, lines)| lines.join(" "));
+        assert_eq!(line.as_deref(), Some(shown));
+    }
+}
