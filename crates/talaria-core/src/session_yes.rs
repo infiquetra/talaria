@@ -282,6 +282,9 @@ impl Why {
                 "another message came while the agent worked on it".into()
             }
             Self::Author(TurnAuthor::CutShort) => "the turn did not finish".into(),
+            Self::Author(TurnAuthor::Followed) => {
+                "the agent worked on something else after it".into()
+            }
             Self::Author(_) => {
                 "Talaria can't see that a prompt from this window asked for it".into()
             }

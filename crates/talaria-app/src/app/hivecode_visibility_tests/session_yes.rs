@@ -53,6 +53,13 @@ fn plan(name: &str, check: Option<&str>) -> Value {
     plan
 }
 
+fn end(submission: &str, prompts: usize) -> Value {
+    let rows: Vec<_> = (0..prompts).collect();
+    json!({"text": "Here is the plan.", "status": "complete",
+        "persisted_turn": {"complete": true, "row_ids": rows, "user_row_ids": rows,
+            "submission_id": submission}})
+}
+
 impl Window {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
@@ -233,6 +240,23 @@ impl Window {
         self.perform(effects).await;
     }
 
+    /// The same for the session "session" while another one is in front.
+    async fn frame_behind(&mut self, kind: &str, payload: Value) {
+        let mut behind = self.state.retained_sessions.values();
+        let behind = behind.find(|it| it.session_id == "session").unwrap();
+        let raw = json!({"session_id": "session", "replay_epoch": behind.cursor.replay_epoch,
+            "seq": behind.cursor.last_sequence + 1, "type": kind, "payload": payload});
+        self.update(AppMessage::Link(LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: hermes_client::channel::Generation(1),
+                frame: EventFrame::from_params(&raw).unwrap(),
+                raw,
+            }),
+            replayed: false,
+        }))
+        .await;
+    }
+
     /// The prompt that the lead got last asked for a plan. Write `plan` where it has to be.
     fn publish(&self, plan: &Value) -> String {
         let (text, submission) = self.told.last().expect("a prompt was sent");
@@ -249,11 +273,8 @@ impl Window {
 
     /// The turn of `submission` ends. Hermes stored `prompts` prompts for it.
     async fn ends(&mut self, submission: &str, prompts: usize) {
-        let rows: Vec<_> = (0..prompts).collect();
-        let payload = json!({"text": "Here is the plan.", "status": "complete",
-            "persisted_turn": {"complete": true, "row_ids": rows, "user_row_ids": rows,
-                "submission_id": submission}});
-        self.frame("message.complete", payload).await;
+        self.frame("message.complete", end(submission, prompts))
+            .await;
     }
 
     async fn answers(&mut self, plan: &Value) {
@@ -292,7 +313,14 @@ impl Window {
 
     /// Another session comes to the front, or an earlier one comes back.
     async fn opens(&mut self, runtime: &str, stored: &str) {
-        let effects = opened_session(&mut self.state, session(runtime, stored), None);
+        self.opens_at(runtime, stored, 0).await;
+    }
+
+    /// The same when Hermes has sent events up to the number `last`.
+    async fn opens_at(&mut self, runtime: &str, stored: &str, last: u64) {
+        let mut session = session(runtime, stored);
+        session.cursor.last_sequence = last;
+        let effects = opened_session(&mut self.state, session, None);
         self.perform(effects).await;
         // Every message ends with a look at what is new.
         self.frame("session.info", json!({})).await;
@@ -881,6 +909,49 @@ async fn a_plan_that_got_ready_unseen_asks_on_the_way_back() {
             if is_queued { "queued" } else { "running" },
             "Talaria can't see that a prompt from this window asked for it",
         );
+    }
+}
+
+/// The plan is read on the way back. A turn that came after the one of the prompt can have written
+/// to its file.
+#[tokio::test]
+async fn a_plan_that_got_ready_behind_starts_only_if_no_other_turn_came_after_it() {
+    for (case, later, missed) in [
+        ("nothing", None, 0),
+        ("a scheduled job", Some(json!({})), 0),
+        (
+            "another client",
+            Some(json!({"user_submission_id": "theirs"})),
+            0,
+        ),
+        ("something that did not arrive", None, 1),
+    ] {
+        let mut window = Window::with_yes().await;
+        window.types("Now fix the lexer").await;
+        let submission = window.publish(&plan("second", None));
+        window.starts(&submission).await;
+        window.opens("other", "stored-other").await;
+        window
+            .frame_behind("message.complete", end(&submission, 1))
+            .await;
+        let is_followed = later.is_some() || missed > 0;
+        if let Some(later) = later {
+            window.frame_behind("message.start", later).await;
+            window.publish(&plan("changed", None));
+            window
+                .frame_behind("message.complete", end("theirs", 1))
+                .await;
+        }
+        assert_eq!(window.launches.len(), 1, "{case}: nothing starts behind");
+        let mut behind = window.state.retained_sessions.values();
+        let behind = behind.find(|it| it.session_id == "session").unwrap();
+        let last = behind.cursor.last_sequence + missed;
+        window.opens_at("session", "stored-session", last).await;
+        if is_followed {
+            window.assert_asks(case, "the agent worked on something else after it");
+        } else {
+            assert_eq!(window.launches.len(), 2, "{case}: {:#?}", window.said);
+        }
     }
 }
 

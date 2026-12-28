@@ -115,3 +115,43 @@ fn authors_outlive_a_replaced_snapshot_and_only_the_latest_turns_are_kept() {
     assert_eq!(new.turn_author("first"), TurnAuthor::Unseen);
     assert_eq!(new.turn_author("later-19"), TurnAuthor::OnePrompt);
 }
+
+#[test]
+fn only_the_latest_turn_still_speaks_for_what_it_wrote() {
+    let own = || {
+        let mut state = state();
+        start(&mut state, 1, json!({"user_submission_id": "mine"}));
+        end(&mut state, 2, "mine", json!([7]));
+        assert_eq!(state.latest_turn_author("mine"), TurnAuthor::OnePrompt);
+        state
+    };
+    for (name, later) in [
+        ("nobody's", json!({})),
+        ("another one's", json!({"user_submission_id": "theirs"})),
+    ] {
+        let mut state = own();
+        start(&mut state, 3, later);
+        assert_eq!(
+            state.latest_turn_author("mine"),
+            TurnAuthor::Followed,
+            "{name}"
+        );
+        end(&mut state, 4, "theirs", json!([9]));
+        assert_eq!(
+            state.latest_turn_author("mine"),
+            TurnAuthor::Followed,
+            "{name}"
+        );
+        // Whose turn it was does not change by that.
+        assert_eq!(state.turn_author("mine"), TurnAuthor::OnePrompt, "{name}");
+    }
+    let mut missed = own();
+    missed.missed_events();
+    assert_eq!(missed.latest_turn_author("mine"), TurnAuthor::Followed);
+    // The end of a turn that runs names its prompt, whatever did not arrive before it.
+    let mut running = state();
+    start(&mut running, 1, json!({"user_submission_id": "mine"}));
+    running.missed_events();
+    end(&mut running, 9, "mine", json!([7]));
+    assert_eq!(running.latest_turn_author("mine"), TurnAuthor::OnePrompt);
+}

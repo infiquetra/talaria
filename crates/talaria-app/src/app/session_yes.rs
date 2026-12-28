@@ -241,16 +241,16 @@ fn why_plan(state: &AppState, owner: &RowKey, plan: &Fresh, limit: u64) -> Optio
         Asked::Suggested => return Some(Why::Suggested),
         Asked::Unknown => return Some(Why::NotTyped),
     }
+    if turn_running(state) {
+        return Some(Why::AnotherTurn);
+    }
     let opened = state.opened.as_ref();
     let author = opened.zip(plan.answered.as_ref()).map_or(
         talaria_core::session::TurnAuthor::Unseen,
-        |(opened, prompt)| opened.state.turn_author(prompt),
+        |(opened, prompt)| opened.state.latest_turn_author(prompt),
     );
     if author != talaria_core::session::TurnAuthor::OnePrompt {
         return Some(Why::Author(author));
-    }
-    if turn_running(state) {
-        return Some(Why::AnotherTurn);
     }
     let check = plan.check.clone();
     if let Some(command) = check

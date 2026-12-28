@@ -16917,6 +16917,10 @@ fn opened_session(
     let returned_call = returned_call.or(retained_call);
     if let Some(mut old) = state.retained_sessions.remove(&key) {
         carried_open = open_prompt_keys(&old.state);
+        let (seen, now) = (&old.cursor, &opened.cursor);
+        if seen.replay_epoch != now.replay_epoch || seen.last_sequence < now.last_sequence {
+            old.state.missed_events();
+        }
         carry_over(&mut old.state, &mut opened.state);
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
