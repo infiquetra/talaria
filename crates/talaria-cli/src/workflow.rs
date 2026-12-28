@@ -767,6 +767,12 @@ fn fail(text: impl std::fmt::Display, code: u8) -> u8 {
     eprintln!("{}", safe(&text.to_string()));
     code
 }
+/// The revision that was approved names something else than what is there now, which is `text`.
+fn outdated(why: &str, text: &str) -> u8 {
+    eprintln!("{}. This is how it stands:", safe(why));
+    text.lines().for_each(|line| eprintln!("{}", safe(line)));
+    1
+}
 /// True when `path` or one of its ancestors holds a `.git` entry (a folder, or the file a
 /// linked worktree uses).
 fn inside_git_repository(path: &Path) -> bool {
@@ -1850,8 +1856,10 @@ fn agent_error(e: runner::agents::AgentError) -> u8 {
     };
     fail(e, code)
 }
+/// Written out at once: a question that has no line break after it must be there before the answer.
 fn print(text: &str) -> u8 {
-    match io::stdout().write_all(text.as_bytes()) {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => 0,
         Err(e) => fail(e, 1),
     }
@@ -2027,10 +2035,7 @@ fn raise_command(args: &RaiseArgs) -> u8 {
             let text = offer_text(&offer);
             let why =
                 "the limits or the charter are not what this revision names. Nothing was raised";
-            return fail(
-                format!("{why}. This is how it stands:\n{}", text.trim_end()),
-                1,
-            );
+            return outdated(why, &text);
         }
         None if args.json => false,
         None => match asked(&format!("{}Raise the limits?", offer_text(&offer))) {
@@ -2108,10 +2113,7 @@ fn step_command(args: &StepArgs) -> u8 {
         Some(approved) if *approved == offer.revision => true,
         Some(_) => {
             let why = "the piece or the charter is not what this revision names. Nothing was moved";
-            return fail(
-                format!("{why}. This is how it stands:\n{question}\n{revision}"),
-                1,
-            );
+            return outdated(why, &format!("{question}\n{revision}"));
         }
         None if args.json => false,
         None => match asked(&question) {

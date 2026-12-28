@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A question without a line break is not on the screen before its answer
+
+**Evidence.** `talaria workflow raise` in a pseudo-terminal: after 20 seconds the terminal had the limits and the revision, and
+not the question. `talaria workflow step` had printed nothing at all. Both appeared once an answer was typed.
+`the_question_of_a_raise_is_there_before_its_answer` in
+[`workflow_questions.rs`](../../crates/talaria-cli/tests/integration/workflow_questions.rs) and the test beside it fail without
+the fix. The older tests read the output after the program had ended, and by then it was complete.
+
+**Mechanism.** Standard output is passed on at each line break. What follows the last one stays in the buffer of the program,
+and reading an answer does not empty it.
+
+**Generalizable rule.** Flush a question before you wait for its answer, and test it in a terminal by what is there before
+the answer.
+
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 
 **Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in

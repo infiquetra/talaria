@@ -114,6 +114,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 - The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
+- `talaria workflow raise` and `talaria workflow step` show their question before they wait for the answer. Before, a terminal showed it only after you had typed one. With a revision that no longer fits, they say line by line how it stands now, and no longer in one line with `\n` in it.
 
 ### Changed
 
