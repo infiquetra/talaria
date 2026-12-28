@@ -531,6 +531,18 @@ model roles, the route picker, memory, configure and the model picker, each with
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
 
+### What Hermes has learned
+
+These keys work on the tab [Learned](terminal-ui.md#what-hermes-has-learned) of `/memory-settings`.
+The keys that move, open, reload, copy, save and close are the `memory_*` keys of the tab beside it.
+The two tabs are never shown together, so a key can do one thing on each.
+
+- `e` (`learned_edit`) corrects the skill or memory in your editor.
+- `d` (`learned_delete`) removes the memory or archives the skill, after asking.
+
+In a long text, `PageUp`, `PageDown`, `Space`, `Home` and `End` scroll. Tab switches between the two
+tabs. A question takes `Left`, `Right`, `Tab`, `Enter` and `Esc`. These are fixed.
+
 ### Capabilities
 
 These keys remove and update in [`/capabilities`](terminal-ui.md#capabilities). Each of them asks before it changes

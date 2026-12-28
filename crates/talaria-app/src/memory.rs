@@ -9,6 +9,8 @@ use hermes_client::{
 use serde_json::{Map, Value, json};
 use talaria_core::memory::{self as core, FailText, MemoryEffect, MemoryInput, WriteOutcome};
 
+mod learned;
+
 pub struct MemoryService {
     rest: Arc<RestClient>,
     profile: String,
@@ -21,6 +23,14 @@ impl MemoryService {
 
     pub async fn execute(&self, effect: MemoryEffect) -> Vec<MemoryInput> {
         let input = match effect {
+            MemoryEffect::Learned(effect) => {
+                return self
+                    .learned(effect)
+                    .await
+                    .map(MemoryInput::Learned)
+                    .into_iter()
+                    .collect();
+            }
             MemoryEffect::LoadStatus => MemoryInput::StatusLoaded(
                 api::memory_status(&self.rest)
                     .await

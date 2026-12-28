@@ -86,6 +86,7 @@ fn view() -> MemoryView {
         editing: false,
         secret_editor: None,
         footer: vec![("enter".into(), "open".into()), ("u".into(), "use".into()), ("ctrl+r".into(), "reload".into()), ("esc".into(), "close".into())],
+        learned: None,
     }
 }
 

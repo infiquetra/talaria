@@ -2,6 +2,36 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A list of suggestions shows a command before it is typed
+
+**Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
+`/memory-settings` never opened. On a busy computer 12 of 122 runs failed in the same way, and none of 122 with the fix. The
+screen had the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+
+**Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
+suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then
+arrives behind fast letters, and the [paste detector](../../crates/talaria-tui/src/composer/paste_burst.rs) makes it a line.
+
+**Fix.** `Terminal::type_line` in the [test support](../../crates/talaria-cli/tests/support/mod.rs) waits until the draft itself
+shows the line, which it never does before its last letter was taken, and then for longer than the detector's 120 ms.
+
+**Generalizable rule.** Wait for a text at the one place where only your own input can put it, not anywhere on the screen.
+
+## 2026-12-28 — Two memories about one subject read more alike than two versions of one
+
+**Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
+`crates/talaria-core/tests/integration/memory_learned.rs`. In round 994 an edited text was offered for a neighbour. The case is now
+`a_neighbour_that_moved_and_changed_is_not_taken_for_the_edited_entry`.
+
+**Mechanism.** The first rule for finding an edited memory again took a new entry in the old place if it shared at least half of the
+words. A review had removed the edited memory, and had removed its neighbour and added it again with new words, in the
+place where the edited one had been. Both were about the same machine, so the neighbour passed. The hand-written tests changed one entry
+at a time and never had two gone at once. The rule now also compares the new entry with every other one that is gone, and takes it only if
+the edited one is the closest.
+
+**Generalizable rule.** When a program decides that something is "the same one, changed", compare it with everything else that it could be,
+and let random changes look for the mistake.
+
 ## 2026-12-28 — A part of a cell that takes the width of the screen loses a letter in each row
 
 **Evidence.** In the chat, "the applicable threshold" wrapped as "the a" and "plicable threshold": one letter of each full row

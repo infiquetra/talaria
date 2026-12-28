@@ -100,6 +100,7 @@ impl MemoryState {
                 EditorText::Plain(_) => None,
             }),
             footer: self.footer(),
+            learned: self.learned.is_shown().then(|| self.learned.view(now)),
         }
     }
 

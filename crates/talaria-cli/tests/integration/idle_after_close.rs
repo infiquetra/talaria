@@ -43,13 +43,6 @@ fn idle_bytes(terminal: &support::Terminal) -> usize {
     terminal.raw_output().len() - settled
 }
 
-fn type_line(terminal: &mut support::Terminal, text: &str) {
-    terminal.type_keys(text);
-    assert!(terminal.wait_for_text(text, Duration::from_secs(10)));
-    std::thread::sleep(Duration::from_millis(250));
-    terminal.type_keys("\r");
-}
-
 #[test]
 fn the_idle_screen_writes_nothing_after_the_effort_scale_and_a_thinking_row_close() {
     let home = temp_home();
@@ -87,7 +80,7 @@ fn the_idle_screen_writes_nothing_after_the_effort_scale_and_a_thinking_row_clos
         terminal.screen_text()
     );
 
-    type_line(&mut terminal, "/effort");
+    terminal.type_line("/effort");
     assert!(
         wait_for(&terminal, Duration::from_secs(10), |screen| {
             screen.contains("Enter apply") && screen.contains("Esc cancel")
@@ -109,7 +102,7 @@ fn the_idle_screen_writes_nothing_after_the_effort_scale_and_a_thinking_row_clos
         "the idle screen wrote {idle} bytes after /effort closed"
     );
 
-    type_line(&mut terminal, "look at the parser");
+    terminal.type_line("look at the parser");
     assert!(
         wait_for(&terminal, Duration::from_secs(10), |screen| {
             screen.contains("\u{2234} thinking\u{2026}")

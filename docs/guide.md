@@ -72,6 +72,10 @@ Type `/` to see every command: Talaria's first, with the ones you run most at th
 
 To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
 
+### What Hermes has learned
+
+Hermes keeps memories and skills from your conversations. `/memory-settings`, then Tab, opens [Learned](terminal-ui.md#what-hermes-has-learned), which lists them. Enter shows the whole text, `e` corrects it in your editor, and `d` removes it after a question. A memory is gone for good. A skill goes to Hermes's archive, and `hermes curator restore <name>` brings it back.
+
 ### Rewind
 
 `/rewind` goes back to an earlier prompt. When the session runs its commands in a container, Talaria shows: "This session runs its commands in a container, so Hermes keeps no checkpoints of its files."
