@@ -5,9 +5,8 @@ use std::sync::Arc;
 
 use hermes_client::{
     AssignScope, AssignmentReply, AuxiliaryModels, EffortField, MoaConfig, MoaPreset, MoaSlot,
-    ModelAssignment, ModelInfo, NamedPreset, RestClient, RestError, RestOptions, RouteFields,
-    assign_model, auxiliary_models, config_read, config_write, moa_config, model_info,
-    model_options, save_moa,
+    ModelAssignment, ModelInfo, NamedPreset, RestClient, RestError, RouteFields, assign_model,
+    auxiliary_models, config_read, config_write, moa_config, model_info, model_options, save_moa,
 };
 use hermes_contract::schemas::ModelOptionsResult;
 use serde_json::{Map, Value};
@@ -16,6 +15,8 @@ use talaria_core::model_roles::{
     EffortChange, Loaded, MoaConfigView, MoaPresetView, RawRoles, Read, RolesEffect, RolesError,
     RolesInfo, RolesInput, RouteCatalog, RouteTriple, Section, SlotView, StaleSlot,
 };
+
+use crate::local_hermes::LocalHermes;
 
 /// What the page needs in order to read and write one profile.
 pub struct ModelRolesService {
@@ -498,29 +499,18 @@ fn raw_view(raw: &Value) -> RawRoles {
 /// Find the running gateway and build the service for one profile. The gateway is never
 /// started or restarted from here. With no gateway the page reports it is not connected.
 pub async fn open_service(home: PathBuf, profile: String) -> Option<Arc<ModelRolesService>> {
-    use hermes_client::{DiscoverOptions, EnsurePolicy, NativeHttpMinter, discover_with};
-    let endpoint = Arc::new(
-        discover_with(
-            &home,
-            &DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            },
-        )
-        .await
-        .ok()?,
-    );
-    let origin = endpoint.api_origin().to_owned();
-    let served_profiles = endpoint
-        .profiles()
-        .iter()
-        .map(|served| served.name.clone())
-        .collect();
+    service_through(&LocalHermes::of_this_computer(home), profile).await
+}
+
+/// As [`open_service`], for a page of the interface.
+pub(crate) async fn service_through(
+    local: &LocalHermes,
+    profile: String,
+) -> Option<Arc<ModelRolesService>> {
+    let gateway = local.discover().await.ok()?;
     // An unserved profile gets no client; the service says so before it sends anything.
-    let rest = endpoint.resolve_profile(&profile).ok().and_then(|id| {
-        let minter = Arc::new(NativeHttpMinter::new(home.clone(), endpoint.clone(), id));
-        RestClient::new(&origin, minter, RestOptions::default()).ok()
-    });
+    let id = gateway.endpoint().resolve_profile(&profile).ok();
+    let rest = id.and_then(|id| gateway.rest(id).ok());
     let saved_default = crate::config::load_models().ok().and_then(|saved| {
         let chosen = saved.defaults.get(&profile)?;
         Some((chosen.provider.clone()?, chosen.model.clone()?))
@@ -528,9 +518,9 @@ pub async fn open_service(home: PathBuf, profile: String) -> Option<Arc<ModelRol
     Some(Arc::new(
         ModelRolesService::new(ModelRolesOpen {
             profile,
-            api_origin: Some(origin),
+            api_origin: Some(gateway.origin()),
             rest,
-            served_profiles,
+            served_profiles: gateway.profiles(),
         })
         .with_saved_default(saved_default),
     ))

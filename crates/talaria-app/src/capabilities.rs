@@ -1,5 +1,6 @@
 //! Executes capability effects without owning the overlay or its write lock.
 
+use crate::local_hermes::LocalHermes;
 use crate::settings::MinterFactory;
 use hermes_client::{
     CallError, CallOptions, Client, capabilities_api as api,
@@ -252,6 +253,9 @@ pub struct CapabilitiesService {
     socket: Client,
     hermes_home: String,
     user_home: String,
+    /// A remote Hermes: there are no dashboard routes, so the skill hub is asked over the
+    /// connection.
+    socket_only: bool,
 }
 impl fmt::Debug for CapabilitiesService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -286,10 +290,25 @@ impl CapabilitiesService {
             socket,
             hermes_home,
             user_home,
+            socket_only: false,
+        }
+    }
+    /// For a remote Hermes. Plugins and the skill hub work over the connection; what needs the
+    /// dashboard routes fails without a request.
+    pub fn over_socket(socket: Client) -> Self {
+        Self {
+            api_origin: None,
+            served_profiles: Vec::new(),
+            make_minter: LocalHermes::no_minters(),
+            socket,
+            hermes_home: String::new(),
+            user_home: String::new(),
+            socket_only: true,
         }
     }
     fn check_profile(&self, profile: &str) -> Result<(), CapError> {
-        if self.served_profiles.iter().any(|p| p == profile) {
+        // Which profiles a remote serves is for the remote to say.
+        if self.socket_only || self.served_profiles.iter().any(|p| p == profile) {
             Ok(())
         } else {
             Err(CapError::Forbidden {
@@ -660,11 +679,33 @@ impl CapabilitiesService {
             cleared_memory_provider: value["cleared_memory_provider"].as_bool().unwrap_or(false),
         })
     }
+    async fn hub_over_socket(
+        &self,
+        profile: &str,
+        action: SkillsAction,
+        query: &str,
+    ) -> Result<Value, CapError> {
+        self.call::<legacy::skills_manage::Marker>(
+            SkillsManageParams {
+                action,
+                query: Some(query.to_owned()),
+                profile: Some(profile.to_owned()),
+                ..Default::default()
+            },
+            45,
+        )
+        .await
+    }
     async fn search(&self, profile: &str, q: &str) -> Result<CapData, CapError> {
-        let reply = api::hub_search(&self.rest(profile)?, profile, q)
-            .await
-            .map_err(|e| self.rest_error(e))?;
-        let value = serde_json::to_value(reply).map_err(|_| CapError::BadBody)?;
+        let value = if self.socket_only {
+            self.hub_over_socket(profile, SkillsAction::Search, q)
+                .await?
+        } else {
+            let reply = api::hub_search(&self.rest(profile)?, profile, q)
+                .await
+                .map_err(|e| self.rest_error(e))?;
+            serde_json::to_value(reply).map_err(|_| CapError::BadBody)?
+        };
         let mut data = self.data(CapTab::Hub, value)?;
         if let CapData::Hub(page) = &mut data {
             page.query = Some(q.to_owned());
@@ -672,6 +713,22 @@ impl CapabilitiesService {
         Ok(data)
     }
     async fn preview(&self, profile: &str, identifier: &str) -> Result<String, CapError> {
+        if self.socket_only {
+            let reply = self
+                .hub_over_socket(profile, SkillsAction::Inspect, identifier)
+                .await?;
+            let skill = reply["info"]["skill_md_preview"]
+                .as_str()
+                .filter(|text| !text.is_empty());
+            return Ok(match (skill, reply["info"]["description"].as_str()) {
+                (Some(text), _) | (None, Some(text)) => self.content(text),
+                (None, None) => {
+                    return Err(CapError::NotFound {
+                        route: "skills.manage".into(),
+                    });
+                }
+            });
+        }
         let reply = api::hub_preview(&self.rest(profile)?, profile, identifier)
             .await
             .map_err(|e| self.rest_error(e))?;

@@ -1,13 +1,15 @@
 //! Executes memory effects for a single connection profile.
 
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use hermes_client::{
     memory_api::{self as api, MemoryApiError},
-    rest::{NativeHttpMinter, RestClient, RestError, RestOptions},
+    rest::{RestClient, RestError},
 };
 use serde_json::{Map, Value, json};
 use talaria_core::memory::{self as core, FailText, MemoryEffect, MemoryInput, WriteOutcome};
+
+use crate::local_hermes::LocalHermes;
 
 pub struct MemoryService {
     rest: Arc<RestClient>,
@@ -239,22 +241,14 @@ impl MemoryService {
 }
 
 /// Discover an existing gateway without starting it or changing its configuration.
-pub(crate) async fn discover_service(home: PathBuf, profile: &str) -> Option<Arc<MemoryService>> {
-    use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
-    let endpoint = Arc::new(
-        discover_with(
-            &home,
-            &DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            },
-        )
-        .await
-        .ok()?,
-    );
-    let profile_id = endpoint.resolve_profile(profile).ok()?;
-    let minter = Arc::new(NativeHttpMinter::new(home, endpoint.clone(), profile_id));
-    let rest = RestClient::new(endpoint.api_origin(), minter, RestOptions::default()).ok()?;
+pub(crate) async fn discover_service(
+    local: &LocalHermes,
+    profile: &str,
+) -> Option<Arc<MemoryService>> {
+    let gateway = local.discover().await.ok()?;
+    let rest = gateway
+        .rest(gateway.endpoint().resolve_profile(profile).ok()?)
+        .ok()?;
     Some(Arc::new(MemoryService::new(Arc::new(rest), profile.into())))
 }
 

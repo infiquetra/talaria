@@ -54,6 +54,7 @@ use crate::{
         folder::{Folder, Kind},
         routes::load_roster,
     },
+    local_hermes::LocalHermes,
     profiles_editor::RawEdit,
     worktree::GitRunner,
 };
@@ -742,7 +743,7 @@ impl Charters {
             let finished = if let Some(job) = jobs.pop() {
                 // They are all about files.
                 let no_start = |_| std::future::ready(Launched::refused(""));
-                job.run(None, PathBuf::new(), no_start).await
+                job.run(None, LocalHermes::closed(), no_start).await
             } else if self.is_starting() || self.editors().any(Editor::is_saving) {
                 match messages.recv().await {
                     Some(AppMessage::SwarmCharter(finished)) => finished,
@@ -915,7 +916,7 @@ impl Job {
     pub(crate) async fn run<L>(
         self,
         client: Option<Client>,
-        hermes_home: PathBuf,
+        local: LocalHermes,
         launch: impl FnOnce(Launch) -> L,
     ) -> Finished
     where
@@ -954,7 +955,7 @@ impl Job {
             Work::Start => {
                 let used = async {
                     client.as_ref()?;
-                    let service = crate::settings::discover_service(hermes_home).await?;
+                    let service = crate::settings::discover_service(&local).await?;
                     let config = service.effective_config(&owner.profile).await.ok()?;
                     Some(hermes_fallbacks(&config))
                 };

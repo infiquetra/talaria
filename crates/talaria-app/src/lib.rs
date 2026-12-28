@@ -33,6 +33,7 @@ pub mod herdr;
 pub mod hosts;
 pub mod kanban;
 pub mod launch;
+pub mod local_hermes;
 pub mod mcp;
 pub mod model_roles;
 pub mod models;

@@ -88,6 +88,7 @@ use talaria_core::side::{
     NO_SESSION_NOTICE, SHELL_EMPTY_HINT, SIDE_USAGE, Submission, btw_command, carry_over, classify,
     next_tick,
 };
+use talaria_core::this_computer::OnlyHere;
 use talaria_core::workspace::{
     CdContext, CdEffect, CdInput, CdState, FolderCheck, SessionFolder, parse_cd_command,
 };
@@ -124,6 +125,7 @@ use crate::launch::{
     Belongs, Launch, ListRow, MAX_HELD_PROMPTS, RESUME_HISTORY_CELLS, RemoteTarget, SessionRequest,
     StartMode, belongs, merge_rows, new_request_id, plain, plan, plan_remote, workspace_key,
 };
+use crate::local_hermes::LocalHermes;
 use crate::mutation::MutationClient;
 use crate::panes::{CommandRunner, PaneEnv, PaneOutcome, PaneSettings};
 use crate::peek::FleetSink;
@@ -521,6 +523,8 @@ pub struct View<'a> {
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
     pub menu_fleet_enabled: bool,
+    /// The remote Hermes that is the target, for the menu's reasons.
+    pub menu_remote: Option<talaria_core::this_computer::Remote>,
     pub menu_remote_gateway: bool,
     /// `[voice] remote_audio`, when client voice is the backend.
     pub client_voice: Option<bool>,
@@ -1161,7 +1165,9 @@ pub struct AppState {
     pub(crate) host_target: HostTarget,
     pending_host: Option<Box<HostSwitch>>,
     /// The launch dialed a remote gateway. Voice must not ask that gateway to record or speak.
-    remote_gateway: bool,
+    pub(crate) remote_gateway: bool,
+    /// Shut while a remote is the target. [`AppState::local_hermes`] gives out the passes.
+    pub(crate) local_door: crate::local_hermes::LocalDoor,
     /// The scheduled runs that the person wrote to, and what waits for a yes.
     first_replies: crate::first_reply::FirstReplies,
     /// Conversations of other programs that a person goes on with.
@@ -1652,6 +1658,7 @@ impl AppState {
             host_target: HostTarget::Local,
             pending_host: None,
             remote_gateway: false,
+            local_door: crate::local_hermes::LocalDoor::new(&HostTarget::Local),
             first_replies: crate::first_reply::FirstReplies::default(),
             old_conversations: Box::default(),
             bare_launch_uses_remote: false,
@@ -1967,6 +1974,7 @@ impl AppState {
             private_draft: old_conversation::has_private_draft(self),
             corrections: correction_views(self),
             menu_fleet_enabled: self.fleet_enabled,
+            menu_remote: self.chosen_remote(),
             menu_remote_gateway: self.remote_gateway,
             client_voice: self
                 .uses_client_voice()
@@ -2226,6 +2234,7 @@ impl AppState {
             self.remote_host.clone(),
             self.remote_target.clone(),
         );
+        copy.local_door = self.local_door.share();
         copy.client_voice_worker = self.client_voice_worker.clone();
         copy.connection_generation = self.connection_generation;
         copy.model_evidence = self.model_evidence.clone();
@@ -2289,6 +2298,7 @@ impl AppState {
         self.flight_why.reset_source();
         self.set_display_name(None);
         self.fleet_enabled = !remote && self.local_fleet.is_some();
+        self.local_door.follow(&target);
         self.host_target = target;
         self.remote_gateway = remote;
         self.remote_host = remote_host
@@ -2300,8 +2310,8 @@ impl AppState {
         self.profiles.set_remote_gateway(remote);
         self.hivecode.set_remote(remote);
         self.client_voice_worker = self.sender.as_ref().map(|sender| {
-            Arc::new(crate::voice::relay::ClientAudio::new(
-                self.hermes_home.clone(),
+            Arc::new(crate::voice::relay::ClientAudio::through(
+                self.local_hermes(),
                 self.host_target.audio_relay(),
                 remote,
                 self.client_voice_config.remote_audio,
@@ -3220,7 +3230,7 @@ pub enum AppEffect {
     Configure {
         generation: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
         client: Option<hermes_client::Client>,
         consent: crate::connectors::ConnectorsConsent,
         service: Option<Arc<crate::configure::Service>>,
@@ -3228,7 +3238,7 @@ pub enum AppEffect {
     },
     Capabilities {
         generation: u64,
-        home: PathBuf,
+        local: LocalHermes,
         service: Option<Arc<crate::capabilities::CapabilitiesService>>,
         socket: Option<hermes_client::Client>,
         effect: CapEffect,
@@ -3236,7 +3246,7 @@ pub enum AppEffect {
     Memory {
         generation: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
         service: Option<Arc<crate::memory::MemoryService>>,
         effects: Vec<talaria_core::memory::MemoryEffect>,
     },
@@ -3253,13 +3263,13 @@ pub enum AppEffect {
         epoch: u64,
         generation: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
         client: hermes_client::Client,
     },
     Connectors {
         generation: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
         client: Option<hermes_client::Client>,
         service: Option<Arc<crate::connectors::ConnectorsService>>,
         consent: crate::connectors::ConnectorsConsent,
@@ -3275,7 +3285,7 @@ pub enum AppEffect {
     Settings {
         generation: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
         service: Option<Arc<crate::settings::SettingsService>>,
         effect: talaria_core::settings::SettingsEffect,
     },
@@ -3295,7 +3305,7 @@ pub enum AppEffect {
     /// Read the profile's effective Hermes settings once and say which harmful ones are set.
     ConfigCheck {
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
     },
     DoctorGather,
     DoctorActiveWork,
@@ -3534,7 +3544,7 @@ pub enum AppEffect {
     ReadSettings {
         request: u64,
         profile: String,
-        home: PathBuf,
+        local: LocalHermes,
     },
     /// Check whether Hermes suppresses routine tool receipts.
     CheckToolProgress {
@@ -3945,6 +3955,7 @@ fn providers_input_with_serial(
     {
         service.open();
     }
+    state.providers.set_remote(state.chosen_remote());
     let mut effects: Vec<_> =
         talaria_core::providers::update(&mut state.providers, input, Instant::now())
             .into_iter()
@@ -3988,6 +3999,9 @@ fn profiles_input(state: &mut AppState, input: ProfilesInput) -> Vec<AppEffect> 
     }
     state.profiles.set_connected_profile(&state.profile);
     state.profiles.set_remote_gateway(state.remote_gateway);
+    state
+        .profiles
+        .set_models_refusal(state.only_here(OnlyHere::ModelRoles));
     let produced = state.profiles.update(input, state.now_ms);
     let mut effects = Vec::new();
     for effect in produced {
@@ -4085,7 +4099,7 @@ fn prepare_cron(state: &mut AppState, force: bool) -> Vec<AppEffect> {
         epoch: state.cron.epoch,
         generation: state.cron.generation,
         profile: state.profile.clone(),
-        home: state.hermes_home.clone(),
+        local: state.local_hermes(),
         client,
     }]
 }
@@ -4104,6 +4118,9 @@ fn cron_input(state: &mut AppState, input: CronInput) -> Vec<AppEffect> {
             .service
             .as_ref()
             .is_some_and(|service| service.rest_status().is_err());
+    let remote = state.chosen_remote();
+    // The dashboard routes of a remote are out of reach, so there is nothing to try again.
+    let retry_rest = retry_rest && remote.is_none();
     if let CronInput::Open(mode) = &input
         && state.cron.state.is_none()
     {
@@ -4118,6 +4135,7 @@ fn cron_input(state: &mut AppState, input: CronInput) -> Vec<AppEffect> {
         }
         return vec![AppEffect::CronFrame];
     };
+    cron.set_remote(remote);
     let mut effects = Vec::new();
     for effect in cron::update(cron, input, Instant::now(), state.wall_s as i64) {
         match effect {
@@ -4161,27 +4179,14 @@ fn open_cron(state: &mut AppState, mode: CronOpen) -> Vec<AppEffect> {
 
 async fn make_cron_service(
     client: hermes_client::Client,
-    home: PathBuf,
+    local: LocalHermes,
     profile: String,
     generation: u64,
 ) -> Arc<crate::cron::CronService> {
-    use hermes_client::rest::{NativeHttpMinter, RestClient, RestOptions};
-    let options = hermes_client::DiscoverOptions {
-        ensure: hermes_client::EnsurePolicy::Never,
-        ..Default::default()
-    };
-    let rest = match hermes_client::discover_with(&home, &options).await {
-        Ok(endpoint) => endpoint.resolve_profile(&profile).ok().and_then(|id| {
-            let endpoint = Arc::new(endpoint);
-            RestClient::new(
-                endpoint.api_origin(),
-                Arc::new(NativeHttpMinter::new(home, endpoint.clone(), id)),
-                RestOptions::default(),
-            )
-            .ok()
-        }),
-        Err(_) => None,
-    };
+    let rest = local.discover().await.ok().and_then(|gateway| {
+        let id = gateway.endpoint().resolve_profile(&profile).ok()?;
+        gateway.rest(id).ok()
+    });
     Arc::new(crate::cron::CronService::new(
         client, rest, profile, generation,
     ))
@@ -4910,6 +4915,9 @@ fn return_prompt(state: &mut AppState, text: String, attachments: bool) -> Vec<A
 }
 
 fn open_doctor(state: &mut AppState) -> Vec<AppEffect> {
+    if let Some(refusal) = not_here(state, OnlyHere::HealthCheck) {
+        return refusal;
+    }
     if matches!(state.doctor_restart, RestartState::Done(_)) {
         state.doctor_restart = RestartState::Idle;
     }
@@ -5059,12 +5067,15 @@ fn connectors_command(
     open: talaria_core::connectors::ConnectorsOpen,
     argument: &str,
 ) -> Vec<AppEffect> {
-    let name = match open {
+    let (name, page) = match open {
         talaria_core::connectors::ConnectorsOpen::Tab(
             talaria_core::connectors::ConnectorsTab::Messaging,
-        ) => "messaging",
-        talaria_core::connectors::ConnectorsOpen::Tab(_) => "connectors",
+        ) => ("messaging", OnlyHere::Messaging),
+        talaria_core::connectors::ConnectorsOpen::Tab(_) => ("connectors", OnlyHere::Connectors),
     };
+    if let Some(refusal) = not_here(state, page) {
+        return refusal;
+    }
     if !argument.is_empty() {
         return vec![notice_lines(&format!("Usage: /{name}"))];
     }
@@ -5142,7 +5153,7 @@ fn connectors_input(
         result.push(AppEffect::Connectors {
             generation: state.connectors_generation,
             profile: state.profile.clone(),
-            home: state.hermes_home.clone(),
+            local: state.local_hermes(),
             client: state
                 .service
                 .as_ref()
@@ -7204,6 +7215,9 @@ fn attention_wake(state: &mut AppState) -> Vec<AppEffect> {
 
 /// The jump key: open the fleet view on the oldest background request, or say why not.
 fn attention_next(state: &mut AppState) -> Vec<AppEffect> {
+    if let Some(refusal) = not_here(state, OnlyHere::Fleet) {
+        return refusal;
+    }
     let snapshot = state
         .fleet_snapshot
         .as_ref()
@@ -7668,6 +7682,9 @@ fn open_model_roles(state: &mut AppState) -> Vec<AppEffect> {
 
 /// Open the model roles page for one served profile, which need not be the connected one.
 fn open_model_roles_for(state: &mut AppState, profile: String) -> Vec<AppEffect> {
+    if let Some(refusal) = not_here(state, OnlyHere::ModelRoles) {
+        return refusal;
+    }
     let (mut page, effects) = talaria_core::model_roles::ModelRolesState::new(profile.clone());
     page.set_connection_profile(&state.profile);
     state.model_roles = Some(page);
@@ -7797,6 +7814,7 @@ fn capabilities_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> 
 }
 
 fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
+    let remote = state.chosen_remote();
     let Some(capabilities) = state.capabilities.as_mut() else {
         return Vec::new();
     };
@@ -7806,6 +7824,7 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
         .elapsed()
         .as_millis()
         .min(u128::from(u64::MAX)) as u64;
+    capabilities.set_remote(remote);
     let produced = capabilities.update(input, now_ms);
     let mut effects = Vec::new();
     for effect in produced {
@@ -7849,7 +7868,7 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
             }
             effect => effects.push(AppEffect::Capabilities {
                 generation: state.capabilities_generation,
-                home: state.hermes_home.clone(),
+                local: state.local_hermes(),
                 service: state.capabilities_service.clone(),
                 socket: state
                     .service
@@ -7872,46 +7891,22 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
 }
 
 async fn capabilities_service(
-    home: PathBuf,
+    local: LocalHermes,
     socket: hermes_client::Client,
 ) -> Option<Arc<crate::capabilities::CapabilitiesService>> {
-    use hermes_client::rest::{NativeHttpMinter, TicketMinter};
-    use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
-    let endpoint = Arc::new(
-        discover_with(
-            &home,
-            &DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            },
-        )
-        .await
-        .ok()?,
-    );
-    let origin = endpoint.api_origin().to_owned();
-    let profiles = endpoint
-        .profiles()
-        .iter()
-        .map(|profile| profile.name.clone())
-        .collect();
-    let hermes_home = home.to_string_lossy().into_owned();
-    let factory = Arc::new(move |name: &str| -> Arc<dyn TicketMinter> {
-        // The immutable served-profile list is checked before this factory is called.
-        let profile = endpoint
-            .resolve_profile(name)
-            .expect("served profile was validated");
-        Arc::new(NativeHttpMinter::new(
-            home.clone(),
-            endpoint.clone(),
-            profile,
-        ))
-    });
+    if !local.is_open() {
+        return Some(Arc::new(
+            crate::capabilities::CapabilitiesService::over_socket(socket),
+        ));
+    }
+    let gateway = local.discover().await.ok()?;
+    // The service checks the immutable served-profile list before it asks for a ticket.
     Some(Arc::new(crate::capabilities::CapabilitiesService::new(
-        Some(origin),
-        profiles,
-        factory,
+        Some(gateway.origin()),
+        gateway.profiles(),
+        gateway.minters(),
         socket,
-        hermes_home,
+        local.home().to_string_lossy().into_owned(),
         std::env::var("HOME").unwrap_or_default(),
     )))
 }
@@ -8138,6 +8133,9 @@ mod capabilities_wiring_tests {
 fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) -> Vec<AppEffect> {
     use talaria_core::memory::{MemoryEffect, MemoryInput};
     if let MemoryInput::Open { profile } = &input {
+        if let Some(refusal) = not_here(state, OnlyHere::MemorySettings) {
+            return refusal;
+        }
         if state.memory.is_busy() {
             return vec![notice_lines("Waiting for Hermes."), AppEffect::Redraw];
         }
@@ -8174,7 +8172,7 @@ fn memory_input(state: &mut AppState, input: talaria_core::memory::MemoryInput) 
         result.push(AppEffect::Memory {
             generation: state.memory_generation,
             profile: state.profile.clone(),
-            home: state.hermes_home.clone(),
+            local: state.local_hermes(),
             service: state.memory_service.clone(),
             effects: remote,
         });
@@ -8341,7 +8339,7 @@ fn configure_input(
         effects.push(AppEffect::Configure {
             generation: state.configure_generation,
             profile: state.profile.clone(),
-            home: state.hermes_home.clone(),
+            local: state.local_hermes(),
             client: state
                 .service
                 .as_ref()
@@ -8356,8 +8354,20 @@ fn configure_input(
     effects
 }
 
+/// Why `page` stays closed on the chosen remote, as effects. Nothing while it may open.
+fn not_here(state: &AppState, page: OnlyHere) -> Option<Vec<AppEffect>> {
+    let text = state.only_here(page)?;
+    Some(vec![notice_lines(&text), AppEffect::Redraw])
+}
+
 fn configure_command(state: &mut AppState, request: String, typed: String) -> Vec<AppEffect> {
     use talaria_core::configure::{ConfigureInput, ConfigureState};
+    if let Some(mut refusal) = not_here(state, OnlyHere::Configure) {
+        if crate::configure::service::detect_secret(&request) {
+            refusal.push(AppEffect::UnrecordSubmit(typed));
+        }
+        return refusal;
+    }
     if state
         .configure
         .as_ref()
@@ -8407,7 +8417,19 @@ fn settings_input(
     input: talaria_core::settings::SettingsInput,
     submitted: Option<String>,
 ) -> Vec<AppEffect> {
-    use talaria_core::settings::SettingsEffect;
+    use talaria_core::settings::{SettingsEffect, SettingsInput};
+    if matches!(
+        input,
+        SettingsInput::Command { .. } | SettingsInput::Open { .. } | SettingsInput::OpenAt { .. }
+    ) && let Some(mut refusal) = not_here(state, OnlyHere::Settings)
+    {
+        refusal.extend(
+            submitted
+                .filter(|line| talaria_core::settings::secret_config_args(line).is_some())
+                .map(AppEffect::UnrecordSubmit),
+        );
+        return refusal;
+    }
     if matches!(input, talaria_core::settings::SettingsInput::Key(_))
         && state.settings.view().profile != state.profile
     {
@@ -8455,7 +8477,7 @@ fn settings_input(
                 result.push(AppEffect::Settings {
                     generation: state.settings_generation,
                     profile: state.profile.clone(),
-                    home: state.hermes_home.clone(),
+                    local: state.local_hermes(),
                     service: state.settings_service.clone(),
                     effect,
                 });
@@ -9129,6 +9151,9 @@ fn local_effect(
         };
     }
     if action == LocalAction::Kanban {
+        if let Some(refusal) = not_here(state, OnlyHere::Kanban) {
+            return refusal;
+        }
         let board = if argument.trim().is_empty() {
             "default"
         } else {
@@ -11492,7 +11517,7 @@ fn config_check_effect(state: &mut AppState) -> Option<AppEffect> {
     }
     Some(AppEffect::ConfigCheck {
         profile: state.profile.clone(),
-        home: state.hermes_home.clone(),
+        local: state.local_hermes(),
     })
 }
 
@@ -12662,10 +12687,18 @@ fn host_switch_finished(state: &mut AppState, result: Result<(), String>) -> Vec
     vec![AppEffect::Redraw]
 }
 
+/// An answer that belongs to the Hermes that was the target when it was asked for. It is
+/// dropped when it arrives after a change of target.
+fn of_host(host: u64, message: AppMessage) -> AppMessage {
+    AppMessage::HostResult(host, Box::new(message))
+}
+
 /// Session ids, profile names and gateway generations can coincide on unrelated machines.
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
     forget_profile_views(state);
+    state.doctor = None;
+    state.doctor_restart = RestartState::Idle;
     bind_rewind_session(state, None);
     if let Some(old) = state.opened.take() {
         state
@@ -20748,6 +20781,7 @@ fn mcp_input(state: &mut AppState, input: talaria_core::mcp::McpInput) -> Vec<Ap
                 talaria_core::mcp::McpAction::Reload
             ))
         );
+    state.mcp.set_remote(state.chosen_remote());
     let mut effects: Vec<_> = talaria_core::mcp::update(&mut state.mcp, input, state.attention_at)
         .into_iter()
         .map(AppEffect::Mcp)
@@ -20781,32 +20815,24 @@ fn open_mcp(state: &mut AppState, open: talaria_core::mcp::McpOpen) -> Vec<AppEf
 
 async fn prepare_mcp(
     client: hermes_client::Client,
-    home: PathBuf,
+    local: LocalHermes,
     profile: String,
 ) -> Result<Arc<crate::mcp::McpService>, String> {
-    use hermes_client::{
-        discovery::{DiscoverOptions, EnsurePolicy},
-        rest::{NativeHttpMinter, RestClient, RestOptions},
-    };
-    let endpoint = hermes_client::discover_with(
-        &home,
-        &DiscoverOptions {
-            ensure: EnsurePolicy::Never,
-            ..DiscoverOptions::default()
-        },
-    )
-    .await
-    .map(Arc::new)
-    .map_err(|_| "Could not find the connected Hermes web interface.".to_owned())?;
-    let resolved = endpoint
+    // A remote has only the connection. What needs more says so on the page.
+    if !local.is_open() {
+        return Ok(Arc::new(crate::mcp::McpService::new(client, None, profile)));
+    }
+    let gateway = local
+        .discover()
+        .await
+        .map_err(|_| "Could not find the connected Hermes web interface.".to_owned())?;
+    let resolved = gateway
+        .endpoint()
         .resolve_profile(&profile)
         .map_err(|_| "Hermes no longer serves this profile.".to_owned())?;
-    let rest = RestClient::new(
-        endpoint.api_origin(),
-        Arc::new(NativeHttpMinter::new(home, endpoint.clone(), resolved)),
-        RestOptions::default(),
-    )
-    .map_err(|_| "Could not use the connected Hermes web interface.".to_owned())?;
+    let rest = gateway
+        .rest(resolved)
+        .map_err(|_| "Could not use the connected Hermes web interface.".to_owned())?;
     Ok(Arc::new(crate::mcp::McpService::new(client, rest, profile)))
 }
 
@@ -20821,11 +20847,11 @@ fn start_mcp_prepare(state: &mut AppState, executor: &Executor) {
         .as_ref()
         .and_then(SessionService::client)
         .cloned();
-    let home = state.hermes_home.clone();
+    let local = state.local_hermes();
     let profile = state.profile.clone();
     executor.send_later(async move {
         let result = match client {
-            Some(client) => prepare_mcp(client, home, profile).await,
+            Some(client) => prepare_mcp(client, local, profile).await,
             None => Err("Not connected to Hermes.".to_owned()),
         };
         AppMessage::McpBound { binding, result }
@@ -20923,32 +20949,20 @@ fn remote_gateway_view(
 
 async fn profiles_without_client(
     effect: ProfilesEffect,
-    home: PathBuf,
+    local: LocalHermes,
     profile: String,
 ) -> Option<ProfilesInput> {
-    use hermes_client::discovery::{DiscoverOptions, EnsurePolicy, discover_with};
-    use talaria_core::profiles::{CallFailure, DiscoveryFailure, RescanFailure};
+    use talaria_core::profiles::{CallFailure, RescanFailure};
     Some(match effect {
         ProfilesEffect::Discover { generation } => {
-            let options = DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            };
-            let result = discover_with(&home, &options)
-                .await
-                .map(|endpoint| crate::profiles::gateway_view(&endpoint, &home))
-                .map_err(|error| DiscoveryFailure {
-                    message: error.to_string(),
-                    next_step: error.next_step().to_owned(),
-                });
-            ProfilesInput::Discovered(generation, result)
+            ProfilesInput::Discovered(generation, crate::profiles::discover(&local).await)
         }
         ProfilesEffect::List { generation } => {
             ProfilesInput::Listed(generation, Err("not connected".to_string()))
         }
         ProfilesEffect::Topology { generation } => ProfilesInput::Topology(
             generation,
-            crate::profiles::load_topology(&home, &profile).await,
+            crate::profiles::topology(&local, &profile).await,
         ),
         ProfilesEffect::Describe { generation, name } => {
             ProfilesInput::Described(generation, name, Err(CallFailure::NotSent))
@@ -20956,11 +20970,11 @@ async fn profiles_without_client(
         ProfilesEffect::Create(_) => ProfilesInput::CreateAnswered(Err(CallFailure::NotSent)),
         // Rename and delete ride a ticket of their own, not the session socket.
         ProfilesEffect::Delete { name } => {
-            let result = crate::profiles::delete_profile(&home, &name).await;
+            let result = crate::profiles::delete(&local, &name).await;
             ProfilesInput::DeleteAnswered(name, result)
         }
         ProfilesEffect::Rename { name, new_name } => {
-            let result = crate::profiles::rename_profile(&home, &name, &new_name).await;
+            let result = crate::profiles::rename(&local, &name, &new_name).await;
             ProfilesInput::RenameAnswered(name, result)
         }
         ProfilesEffect::Configure { name, section, .. } => {
@@ -21564,7 +21578,7 @@ fn apply<S: Screen>(
             AppEffect::Configure {
                 generation,
                 profile,
-                home,
+                local,
                 client,
                 consent,
                 service,
@@ -21576,7 +21590,7 @@ fn apply<S: Screen>(
                         let service = match (service, client) {
                             (Some(service), _) => Some(service),
                             (None, Some(client)) => {
-                                crate::configure::discover_service(home, client, profile, consent)
+                                crate::configure::discover_service(&local, client, profile, consent)
                                     .await
                             }
                             _ => None,
@@ -21606,7 +21620,7 @@ fn apply<S: Screen>(
             AppEffect::Connectors {
                 generation,
                 profile,
-                home,
+                local,
                 client,
                 service,
                 consent,
@@ -21626,7 +21640,7 @@ fn apply<S: Screen>(
                     let service = match (service, client) {
                         (Some(service), _) => Some(service),
                         (None, Some(client)) => {
-                            crate::connectors::discover_service(home, &profile, client, consent)
+                            crate::connectors::discover_service(&local, &profile, client, consent)
                                 .await
                         }
                         (None, None) => None,
@@ -21711,7 +21725,7 @@ fn apply<S: Screen>(
             }
             AppEffect::Capabilities {
                 generation,
-                home,
+                local,
                 service,
                 socket,
                 effect,
@@ -21729,7 +21743,7 @@ fn apply<S: Screen>(
                     }
                     let service = match (service, socket) {
                         (Some(service), _) => Some(service),
-                        (None, Some(socket)) => capabilities_service(home, socket).await,
+                        (None, Some(socket)) => capabilities_service(local, socket).await,
                         (None, None) => None,
                     };
                     let inputs = if let Some(service) = &service {
@@ -21749,7 +21763,7 @@ fn apply<S: Screen>(
             AppEffect::Memory {
                 generation,
                 profile,
-                home,
+                local,
                 service,
                 effects,
             } => {
@@ -21757,7 +21771,7 @@ fn apply<S: Screen>(
                 tokio::spawn(async move {
                     let service = match service {
                         Some(service) => Some(service),
-                        None => crate::memory::discover_service(home, &profile).await,
+                        None => crate::memory::discover_service(&local, &profile).await,
                     };
                     let Some(service) = service else {
                         let _ = sender.send(AppMessage::Memory {
@@ -21810,12 +21824,12 @@ fn apply<S: Screen>(
                 epoch,
                 generation,
                 profile,
-                home,
+                local,
                 client,
             } => {
                 executor.send_later(async move {
                     let service =
-                        make_cron_service(client, home, profile.clone(), generation).await;
+                        make_cron_service(client, local, profile.clone(), generation).await;
                     AppMessage::CronPrepared {
                         epoch,
                         profile,
@@ -21860,7 +21874,7 @@ fn apply<S: Screen>(
             AppEffect::Settings {
                 generation,
                 profile,
-                home,
+                local,
                 service,
                 effect,
             } => {
@@ -21878,7 +21892,7 @@ fn apply<S: Screen>(
                         return;
                     }
                     let service = if matches!(effect, SettingsEffect::Load { .. }) {
-                        crate::settings::discover_service(home).await
+                        crate::settings::discover_service(&local).await
                     } else {
                         service
                     };
@@ -21951,11 +21965,12 @@ fn apply<S: Screen>(
                     AppMessage::SignInsRead { profile, reports }
                 });
             }
-            AppEffect::ConfigCheck { profile, home } => {
+            AppEffect::ConfigCheck { profile, local } => {
+                let host = state.profiles_host_epoch;
                 executor.send_later(async move {
                     use talaria_core::config_check::ConfigFacts;
                     // A configuration that cannot be read adds no notice.
-                    let findings = match crate::settings::discover_service(home).await {
+                    let findings = match crate::settings::discover_service(&local).await {
                         Some(service) => {
                             match crate::settings::config_facts(&service, &profile).await {
                                 ConfigFacts::Read(findings) => findings,
@@ -21964,34 +21979,41 @@ fn apply<S: Screen>(
                         }
                         None => Vec::new(),
                     };
-                    AppMessage::ConfigFindings { profile, findings }
+                    of_host(host, AppMessage::ConfigFindings { profile, findings })
                 });
             }
             AppEffect::DoctorGather => {
-                let service = crate::doctor::DoctorService::new(state.hermes_home.clone());
+                let host = state.profiles_host_epoch;
+                let service = crate::doctor::DoctorService::through(state.local_hermes());
                 let profile = state.profile.clone();
                 executor.send_later(async move {
-                    AppMessage::DoctorFacts(service.gather(&profile).await)
+                    let facts = service.gather(&profile).await;
+                    of_host(host, AppMessage::DoctorFacts(facts))
                 });
             }
             AppEffect::DoctorActiveWork => {
-                let service = crate::doctor::DoctorService::new(state.hermes_home.clone());
+                let host = state.profiles_host_epoch;
+                let service = crate::doctor::DoctorService::through(state.local_hermes());
                 executor.send_later(async move {
-                    AppMessage::DoctorRestart(RestartInput::ActiveWork(service.active_work().await))
+                    let input = RestartInput::ActiveWork(service.active_work().await);
+                    of_host(host, AppMessage::DoctorRestart(input))
                 });
             }
             AppEffect::DoctorPost { old_instance } => {
-                let service = crate::doctor::DoctorService::new(state.hermes_home.clone());
+                let host = state.profiles_host_epoch;
+                let service = crate::doctor::DoctorService::through(state.local_hermes());
                 let profile = state.profile.clone();
                 let posted_at = Arc::clone(&executor.doctor_posted_at);
                 executor.send_later(async move {
                     let result = service.post_restart(&old_instance, &profile).await;
                     *posted_at.lock().await = Some(Instant::now());
-                    AppMessage::DoctorRestart(RestartInput::Posted(result))
+                    let input = RestartInput::Posted(result);
+                    of_host(host, AppMessage::DoctorRestart(input))
                 });
             }
             AppEffect::DoctorProbeAfter(delay) => {
-                let service = crate::doctor::DoctorService::new(state.hermes_home.clone());
+                let host = state.profiles_host_epoch;
+                let service = crate::doctor::DoctorService::through(state.local_hermes());
                 let posted_at = Arc::clone(&executor.doctor_posted_at);
                 let sender = executor.sender.clone();
                 executor.spawn(async move {
@@ -22000,10 +22022,12 @@ fn apply<S: Screen>(
                     };
                     tokio::time::sleep(delay).await;
                     let result = service.probe().await;
-                    let _ = sender.send(AppMessage::DoctorRestart(RestartInput::Tick(
-                        posted_at.elapsed(),
-                    )));
-                    let _ = sender.send(AppMessage::DoctorRestart(RestartInput::Probe(result)));
+                    for input in [
+                        RestartInput::Tick(posted_at.elapsed()),
+                        RestartInput::Probe(result),
+                    ] {
+                        let _ = sender.send(of_host(host, AppMessage::DoctorRestart(input)));
+                    }
                 });
             }
             AppEffect::Providers(ProvidersEffect::ForgetSecret) => screen.forget_provider_secret(),
@@ -22040,16 +22064,17 @@ fn apply<S: Screen>(
             AppEffect::ModelRoles {
                 generation,
                 profile,
-                home,
+                home: _,
                 service,
                 effects,
             } => {
+                let local = state.local_hermes();
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     use talaria_core::model_roles::RolesInput;
                     let service = match service {
                         Some(service) => Some(service),
-                        None => crate::model_roles::open_service(home, profile.clone()).await,
+                        None => crate::model_roles::service_through(&local, profile.clone()).await,
                     };
                     for effect in effects {
                         let sender = sender.clone();
@@ -22156,37 +22181,12 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::PrepareKanban { board } => {
-                let home = state.hermes_home.clone();
+                let host = state.profiles_host_epoch;
+                let local = state.local_hermes();
                 let profile = state.profile.clone();
-                let sender = executor.sender.clone();
-                tokio::spawn(async move {
-                    let result = async {
-                        let endpoint = Arc::new(
-                            hermes_client::discover_with(
-                                &home,
-                                &hermes_client::DiscoverOptions {
-                                    ensure: hermes_client::EnsurePolicy::Never,
-                                    ..Default::default()
-                                },
-                            )
-                            .await
-                            .map_err(|e| e.to_string())?,
-                        );
-                        let id = endpoint
-                            .resolve_profile(&profile)
-                            .map_err(|e| e.to_string())?;
-                        let minter = Arc::new(hermes_client::NativeHttpMinter::new(
-                            home,
-                            endpoint.clone(),
-                            id,
-                        ));
-                        Ok(crate::kanban::KanbanService::new(
-                            endpoint.api_origin().into(),
-                            minter,
-                        ))
-                    }
-                    .await;
-                    let _ = sender.send(AppMessage::KanbanPrepared { board, result });
+                executor.send_later(async move {
+                    let result = prepare_kanban(local, &profile).await;
+                    of_host(host, AppMessage::KanbanPrepared { board, result })
                 });
             }
             AppEffect::Kanban { board, effect } => {
@@ -22288,11 +22288,19 @@ fn apply<S: Screen>(
                 keys,
                 at_ms,
             } => {
-                let client = state.service.as_ref().and_then(|s| s.client()).cloned();
+                // A run is worked on by the Hermes here. On a remote the view keeps to the files
+                // of the run: the connection leads to another computer.
+                let local = state.local_hermes();
+                let client = state
+                    .service
+                    .as_ref()
+                    .filter(|_| local.is_open())
+                    .and_then(|s| s.client())
+                    .cloned();
                 crate::workflow_progress::spawn_effects(
                     run,
                     crate::workflow_progress::WorkflowConnection {
-                        home: state.hermes_home.clone(),
+                        local,
                         fallback: client,
                         cache: executor.workflow_connections.clone(),
                     },
@@ -22530,21 +22538,21 @@ fn apply<S: Screen>(
                         .and_then(SessionService::client)
                         .cloned()
                     else {
-                        let home = state.hermes_home.clone();
+                        let local = state.local_hermes();
                         let profile = state.profile.clone();
                         let sender = executor.sender.clone();
                         tokio::spawn(async move {
                             if let Some(input) =
-                                profiles_without_client(effect, home, profile).await
+                                profiles_without_client(effect, local, profile).await
                             {
                                 let _ = sender.send(profile_reply(input));
                             }
                         });
                         continue;
                     };
-                    let service = crate::profiles::ProfilesService::new(
+                    let service = crate::profiles::ProfilesService::through(
                         client,
-                        state.hermes_home.clone(),
+                        state.local_hermes(),
                         state.profile.clone(),
                     );
                     let sender = executor.sender.clone();
@@ -23354,11 +23362,11 @@ fn apply<S: Screen>(
             AppEffect::SwarmCharter(job) => {
                 let service = state.service.as_ref();
                 let client = service.and_then(SessionService::client).cloned();
-                let home = state.hermes_home.clone();
+                let local = state.local_hermes();
                 // As for a second opinion, the task needs only the function.
                 let launch: fn(crate::swarm_charter::Launch) -> _ = S::launch_swarm;
                 executor.send_later(async move {
-                    AppMessage::SwarmCharter(job.run(client, home, launch).await)
+                    AppMessage::SwarmCharter(job.run(client, local, launch).await)
                 });
             }
             AppEffect::StartPlan(launch) => {
@@ -23574,8 +23582,8 @@ fn apply<S: Screen>(
             AppEffect::ReadSettings {
                 request,
                 profile,
-                home,
-            } => settings_search::spawn(executor, request, profile, home),
+                local,
+            } => settings_search::spawn(executor, request, profile, local),
             AppEffect::RunCommand { session_id, typed } => {
                 let Some(commands) = &state.command_service else {
                     continue;
@@ -23587,7 +23595,7 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Handoff(work) => {
-                crate::handoff::spawn(state, state.remote_gateway, work, executor.sender.clone());
+                crate::handoff::spawn(state, work, executor.sender.clone());
             }
             AppEffect::CheckToolProgress { request_id } => {
                 if let Some(commands) = &state.command_service {
@@ -24263,33 +24271,43 @@ fn sync_attachment_view<S: Screen>(state: &AppState, screen: &mut S, now: Instan
     });
 }
 
+async fn prepare_kanban(
+    local: LocalHermes,
+    profile: &str,
+) -> Result<crate::kanban::KanbanService, String> {
+    let gateway = local.discover().await.map_err(|e| e.to_string())?;
+    // The service makes its tickets for this profile alone.
+    gateway
+        .endpoint()
+        .resolve_profile(profile)
+        .map_err(|e| e.to_string())?;
+    let minter = gateway.minters()(profile);
+    Ok(crate::kanban::KanbanService::new(gateway.origin(), minter))
+}
+
 async fn make_provider_service(
-    home: PathBuf,
+    local: LocalHermes,
     profile_name: String,
     client: hermes_client::Client,
 ) -> Result<Arc<crate::providers::ProviderService>, talaria_core::providers::Failure> {
-    use hermes_client::rest::{NativeHttpMinter, RestClient, RestOptions};
     use talaria_core::providers::Failure;
-    let options = hermes_client::DiscoverOptions {
-        ensure: hermes_client::EnsurePolicy::Never,
-        ..Default::default()
-    };
-    let endpoint = hermes_client::discover_with(&home, &options)
-        .await
-        .map_err(|_| {
-            Failure::NotSent("could not discover the profile configuration service".into())
-        })?;
-    let profile = endpoint
+    if !local.is_open() {
+        // The connection to the remote carries what works there.
+        return Ok(Arc::new(crate::providers::ProviderService::over_socket(
+            client,
+            profile_name,
+        )));
+    }
+    let gateway = local.discover().await.map_err(|_| {
+        Failure::NotSent("could not discover the profile configuration service".into())
+    })?;
+    let profile = gateway
+        .endpoint()
         .resolve_profile(&profile_name)
         .map_err(|_| Failure::NotSent("the connected profile is not served".into()))?;
-    let endpoint = Arc::new(endpoint);
-    let minter = NativeHttpMinter::new(home, Arc::clone(&endpoint), profile);
-    let rest = RestClient::new(
-        endpoint.api_origin(),
-        Arc::new(minter),
-        RestOptions::default(),
-    )
-    .map_err(|_| Failure::NotSent("could not prepare the profile configuration service".into()))?;
+    let rest = gateway.rest(profile).map_err(|_| {
+        Failure::NotSent("could not prepare the profile configuration service".into())
+    })?;
     Ok(Arc::new(crate::providers::ProviderService::new(
         client,
         rest,
@@ -24436,9 +24454,9 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
         return;
     };
     let generation = state.display_name_generation;
-    let profiles = crate::profiles::ProfilesService::new(
+    let profiles = crate::profiles::ProfilesService::through(
         client.clone(),
-        state.hermes_home.clone(),
+        state.local_hermes(),
         state.profile.clone(),
     );
     executor.send_later(async move {
@@ -24461,7 +24479,7 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
     state.command_service = Some(commands);
     let mut permissions = PermissionsService::new(Arc::new(client.clone()));
     if !state.remote_gateway {
-        permissions = permissions.with_home(state.hermes_home.clone());
+        permissions = permissions.with_local(state.local_hermes());
     }
     state.permissions_service = Some(Arc::new(permissions));
     state.workspace_service = Some(Arc::new(WorkspaceService::new(MutationClient::new(
@@ -24571,7 +24589,7 @@ async fn flush_theme_file_commands(
 fn start_provider_service(state: &mut AppState, executor: &Executor) {
     state.provider_initializing = true;
     let provider_generation = state.provider_generation;
-    let provider_home = state.hermes_home.clone();
+    let provider_local = state.local_hermes();
     let provider_profile = state.profile.clone();
     let provider_client = state
         .service
@@ -24580,7 +24598,7 @@ fn start_provider_service(state: &mut AppState, executor: &Executor) {
         .cloned();
     executor.send_later(async move {
         let result = match provider_client {
-            Some(client) => make_provider_service(provider_home, provider_profile, client).await,
+            Some(client) => make_provider_service(provider_local, provider_profile, client).await,
             None => Err(talaria_core::providers::Failure::NotSent(
                 "no gateway connection is open".into(),
             )),
@@ -24866,6 +24884,9 @@ fn fleet_snapshot_input(
 
 /// `/fleet`: open the overlay on the latest snapshot, before any call.
 pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
+    if let Some(refusal) = not_here(state, OnlyHere::Fleet) {
+        return refusal;
+    }
     if !state.fleet_enabled {
         return vec![notice_lines(FLEET_DISABLED)];
     }
@@ -26357,14 +26378,16 @@ fn bind_host_services<S: Screen>(state: &mut AppState, screen: &S, executor: &Ex
             store: store.as_ref().clone(),
         }),
         HostTarget::UnboundRemote => None,
-        HostTarget::Local => Some(crate::subagents::EffortSource::Local(
-            state.hermes_home.clone(),
-        )),
+        HostTarget::Local => Some(crate::subagents::EffortSource::Local(state.local_hermes())),
     };
     state.subagents = Some(
         crate::subagents::SubagentHub::new(screen.subagents_config(), executor.sender.clone())
             .with_effort_source(effort_source),
     );
+    if !state.local_hermes().is_open() {
+        let connections = Arc::clone(&executor.workflow_connections);
+        executor.spawn(async move { connections.close().await });
+    }
     if let Some(manager) = state.acp_manager.take() {
         executor.spawn(manager.close());
     }
@@ -29926,6 +29949,8 @@ mod settings_reload_key_tests {
     }
 }
 
+#[cfg(test)]
+mod remote_pages_tests;
 #[cfg(test)]
 mod scheduled_run_tests;
 
