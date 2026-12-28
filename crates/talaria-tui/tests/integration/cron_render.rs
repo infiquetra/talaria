@@ -86,6 +86,7 @@ fn pointer_new_uses_the_rendered_footer_even_when_other_hints_are_hidden() {
 #[test]
 fn focused_delivery_target_is_visible_in_a_short_form() {
     let mut form = FormView {
+        head: vec![],
         fields: vec![
             FieldView {
                 field: FormField::Name,
@@ -278,6 +279,7 @@ fn card_and_form_snapshots() {
         title: "Scheduled jobs · profile fixture".into(),
         banner: None,
         body: CronBody::Form(FormView {
+            head: vec![],
             fields: vec![
                 FieldView {
                     field: FormField::Name,
@@ -478,5 +480,140 @@ fn fifty_jobs_within_budget() {
         assert!(median <= Duration::from_millis(2));
         assert!(samples.fastest() <= Duration::from_millis(2));
         assert!(samples.most_work() <= Duration::from_millis(50));
+    }
+}
+
+fn edit_form(prompt: &str, cursor: (usize, usize), status: Vec<String>) -> CronView {
+    let field = |field, label: &str, value: &str, hint: &str| FieldView {
+        field,
+        label: label.into(),
+        value: value.into(),
+        hint: (!hint.is_empty()).then(|| hint.into()),
+        error: None,
+    };
+    CronView {
+        title: "Scheduled jobs · profile fixture".into(),
+        banner: None,
+        body: CronBody::Form(FormView {
+            head: vec![
+                "Editing daily digest (a1b2c3d4e5f6).".into(),
+                "Also set, and left as it is: skills, model, folder, delivery of failures.".into(),
+            ],
+            fields: vec![
+                field(FormField::Name, "Name", "daily digest", ""),
+                field(
+                    FormField::Schedule,
+                    "Schedule",
+                    "0 9 * * *",
+                    "Examples: 30m · every 2h · in 30m (once) · every monday 9am · weekdays at 9am",
+                ),
+                field(
+                    FormField::Prompt,
+                    "Prompt",
+                    prompt,
+                    "Runs in a fresh session.",
+                ),
+            ],
+            focus: FormField::Prompt,
+            targets: vec![],
+            deliver_index: 0,
+            status,
+            locked: false,
+            cursor: Some(cursor),
+        }),
+        notice: None,
+        question: None,
+        hints: "Tab next field · Ctrl+S save · Esc cancel".into(),
+    }
+}
+
+#[test]
+fn a_form_is_wrapped_and_not_cut() {
+    let prompt = "Read the notes of the day and write down what changed, who has to act, and by when.\nKeep every name – žlutý kůň – as it is written.";
+    let shown = edit_form(prompt, (1, 5), vec![]);
+    for (cols, rows) in [(60, 24), (120, 40)] {
+        let screen = paint(&shown, cols, rows);
+        assert!(!screen.contains('…'), "{screen}");
+        for words in [
+            "delivery of failures.",
+            "weekdays at 9am",
+            "who has to act, and by when.",
+            "žlutý kůň – as it is written.",
+        ] {
+            let found = screen.contains(words)
+                || words
+                    .split_whitespace()
+                    .all(|word| screen.split_whitespace().any(|w| w.contains(word)));
+            assert!(found, "{words} is missing in {screen}");
+        }
+    }
+}
+
+fn cell_under_cursor(shown: &CronView, cols: u16, rows: u16) -> String {
+    let area = Rect::new(0, 0, cols, rows);
+    let mut marked = Buffer::empty(area);
+    draw_cron(shown, area, &mut marked);
+    let mut without = shown.clone();
+    if let CronBody::Form(form) = &mut without.body {
+        form.cursor = None;
+    }
+    let mut plain = Buffer::empty(area);
+    draw_cron(&without, area, &mut plain);
+    (0..rows)
+        .flat_map(|y| (0..cols).map(move |x| (x, y)))
+        .find(|at| marked[*at].modifier != plain[*at].modifier || marked[*at].bg != plain[*at].bg)
+        .map(|at| {
+            (at.0..cols)
+                .take(4)
+                .map(|x| marked[(x, at.1)].symbol())
+                .collect()
+        })
+        .expect("a cursor is drawn")
+}
+
+#[test]
+fn the_cursor_is_on_its_letter_in_a_wrapped_prompt() {
+    let line = "Read the notes of the day and write down what changed, who has to act, and by when it is due.";
+    for word in ["Read", "what", "chan", "when", "due."] {
+        let column = line[..line.find(word).unwrap()].chars().count();
+        let shown = edit_form(line, (0, column), vec![]);
+        assert_eq!(cell_under_cursor(&shown, 60, 24), word);
+    }
+    let end = edit_form(line, (0, line.chars().count()), vec![]);
+    assert!(cell_under_cursor(&end, 60, 24).starts_with(' '));
+}
+
+#[test]
+fn a_refusal_stays_in_sight_under_a_long_prompt() {
+    let prompt = (0..60)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let status = vec![
+        "Hermes did not save the change:".into(),
+        "Invalid schedule 'blue moon'. Use: an interval, a day and a time, or a timestamp.".into(),
+    ];
+    let shown = edit_form(&prompt, (30, 3), status);
+    for (cols, rows) in [(60, 12), (60, 24), (120, 40)] {
+        let screen = paint(&shown, cols, rows);
+        assert!(screen.contains("line 30"), "{screen}");
+        assert!(
+            screen.contains("Hermes did not save the change:"),
+            "{screen}"
+        );
+        assert!(screen.contains("timestamp."), "{screen}");
+        assert!(screen.contains("Ctrl+S save"), "{screen}");
+    }
+}
+
+#[test]
+fn a_long_notice_is_wrapped() {
+    let mut shown = list_view(None, vec![row("daily digest", "next in 2h")], None);
+    shown.notice = Some("Editing a job needs Hermes's dashboard routes, which are not available here: Hermes did not give a dashboard address (api_origin).".into());
+    for (cols, rows) in [(60, 12), (120, 30)] {
+        let screen = paint(&shown, cols, rows);
+        assert!(screen.contains("(api_origin)."), "{screen}");
+        assert!(screen.contains("daily digest"), "{screen}");
+        assert!(screen.contains("Esc close"), "{screen}");
     }
 }

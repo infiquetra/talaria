@@ -342,6 +342,7 @@ fn cron(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         (
             "cron-form",
             CronBody::Form(FormView {
+                head: vec![],
                 fields: vec![FieldView {
                     field: FormField::Name,
                     label: "Name".into(),

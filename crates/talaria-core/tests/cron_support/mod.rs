@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::Instant;
-use talaria_core::cron::{CronEffect, FireError, JobRow};
+use talaria_core::cron::{AddForm, CronEffect, FireError, JobRecord, JobRow};
 
 /// `2026-10-23T09:00:00Z`.
 pub const WALL: i64 = 1_792_746_000;
@@ -138,4 +139,46 @@ fn job_from_value(value: &Value) -> JobRow {
         no_agent: truthy(value.get("no_agent")),
         continuity: truthy(value.get("continuity")),
     }
+}
+
+/// A stored job with a prompt of several lines, as the form gets it.
+pub fn record(id: &str, name: &str) -> JobRecord {
+    let form = AddForm {
+        name: name.into(),
+        schedule: "0 9 * * *".into(),
+        prompt: "Read the notes.\nKeep the names – žlutý kůň.\n\nAnswer in five lines.".into(),
+        repeat: String::new(),
+        deliver: "local".into(),
+    };
+    let mut row = job(id, name, "scheduled");
+    row.prompt_preview = "Read the notes.".into();
+    row.next_run_at = Some("2026-10-24T09:00:00+00:00".into());
+    JobRecord {
+        prints: prints(&form),
+        row,
+        form,
+        hidden: Vec::new(),
+        runs_done: 0,
+        also_set: Vec::new(),
+    }
+}
+
+/// One number for each part of the job. The number changes when the part does.
+pub fn prints(form: &AddForm) -> BTreeMap<String, u64> {
+    let sum = |text: &str| {
+        text.bytes()
+            .fold(7, |n: u64, b| n * 31 % 9973 + u64::from(b))
+    };
+    [
+        ("name", sum(&form.name)),
+        ("schedule", sum(&form.schedule)),
+        ("prompt", sum(&form.prompt)),
+        ("repeat", sum(&form.repeat)),
+        ("deliver", sum(&form.deliver)),
+        ("model", 0),
+        ("paused", 0),
+    ]
+    .into_iter()
+    .map(|(key, print)| (key.to_owned(), print))
+    .collect()
 }

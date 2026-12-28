@@ -40,6 +40,11 @@ fn run_from_value(value: &Value) -> RunRow {
             .get("scheduler_owned")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        outcome: value
+            .get("execution_outcome")
+            .and_then(|outcome| outcome.get("status"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
 }
 

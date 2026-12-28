@@ -25,6 +25,7 @@ pub fn last_run_label(job: &JobRow, wall_unix: i64) -> String {
         Some("ok") => "ok".into(),
         Some("error") => "failed".into(),
         Some("delivery_failed") => "delivery failed".into(),
+        Some("cancelled") => "stopped".into(),
         Some(other) => clean(&other.replace('_', " ")),
         None => "ran".into(),
     };

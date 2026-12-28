@@ -547,6 +547,7 @@ fn pending_row_and_fast_poll() {
         model: None,
         is_active: true,
         scheduler_owned: true,
+        outcome: None,
     };
     update(
         &mut state,
