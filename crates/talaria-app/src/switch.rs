@@ -680,6 +680,16 @@ mod tests {
     use super::*;
     use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
 
+    #[test]
+    fn a_long_title_in_a_notice_says_that_it_was_cut() {
+        let fits = "a".repeat(super::super::app::TITLE_CHARS);
+        assert_eq!(session_title(Some(&fits), None, &[]), fits);
+        let long = format!("{fits}b");
+        let shown = session_title(Some(&long), None, &[]);
+        assert_eq!(shown.chars().count(), super::super::app::TITLE_CHARS);
+        assert!(shown.ends_with("a\u{2026}"), "{shown}");
+    }
+
     #[tokio::test]
     async fn remote_session_profile_switch_dials_active_remote_gateway_not_local_hermes() {
         let home = tempfile::tempdir().unwrap();

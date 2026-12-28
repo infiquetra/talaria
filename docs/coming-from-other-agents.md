@@ -47,9 +47,9 @@ The [keybinding reference](keybindings.md) has every key, and lists the
 Hermes can read the conversations that Claude Code and Codex keep on the computer where Hermes runs.
 With a remote gateway that is the remote computer, not yours.
 
-1. Type `/resume` to open the session picker, and press S. The first press shows the conversations
+1. Type `/resume` to open the session picker, and press `s`. The first press shows the conversations
    of Claude Code, the second those of Codex, the third your Hermes sessions again. Nothing of
-   another program is read before you press S.
+   another program is read before you press `s`.
 2. The list says on which computer the conversations were found. It shows the title, the folder, the
    number of turns and the age. Hermes reads each log completely, so a page can take a while. Move
    down past the last row to load more. When logs could not be read, one line says how many.
@@ -94,7 +94,7 @@ recorded.
 | Task | Claude Code | Codex CLI | Talaria |
 | --- | --- | --- | --- |
 | Start a new conversation | `/clear` | `/new` or `/clear` | `/clear`. The previous session keeps running. |
-| Reopen a conversation | `/resume` | `/resume` | `/resume`. Press S there for [your old conversations](#go-on-with-an-old-conversation). |
+| Reopen a conversation | `/resume` | `/resume` | `/resume`. Press `s` there for [your old conversations](#go-on-with-an-old-conversation). |
 | Try another direction in a copy | `/branch` | `/fork` | `/branch` |
 | Go back to an earlier point | `/rewind` or `/undo` | Esc twice | `/rewind`. `/undo` removes your last prompt and its reply. |
 | Shorten the conversation | `/compact` | `/compact` | `/compact` |
