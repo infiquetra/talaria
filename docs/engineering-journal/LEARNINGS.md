@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A height that shares out rows once and a drawing that does it again disagree
+
+**Evidence.** The live block with what the advisor models said, three advisors of which one had failed, at 84x30. The two long texts were
+cut to one row each and blank rows stood below the block. `council_live_block_fills_every_row_that_it_asks_for` in
+[`council.rs`](../../crates/talaria-tui/tests/integration/council.rs) draws more than 250 mixes of texts at several sizes, and fails without
+the fix at the first mix of a short and a long text.
+
+**Mechanism.** The height was counted with up to two rows for each advisor: the heading, two texts with two rows and the failed one
+with one, six in all. The drawing got these six rows and divided the five below the heading by three advisors, which left one row
+for each. The rule was the same, but it was used on its own result. Now a text takes a second row while there are rows left, so the
+height and the drawing give the same lines.
+
+**Generalizable rule.** What a block draws into its own height has to be the whole block. Test that for many contents: draw into exactly
+the height that it asked for, and look for blank rows.
+
 ## 2026-12-28 — Two memories about one subject read more alike than two versions of one
 
 **Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
