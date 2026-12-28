@@ -54,6 +54,8 @@ In all other cases Talaria asks as before, and one line says why:
   that a run has ended. A follow-up run therefore always asks;
 - a prompt that Hermes joined with others that waited, or that got another message while the agent worked on it;
 - a plan that another window asked for, also with the same words;
+- a plan that got ready while you were in another session, if the agent worked on anything else after it: that turn can have
+  changed the file;
 - an estimate over your limit;
 - a swarm that runs already or that was started before;
 - a plan that has a run already, for example because the agent typed the start command itself in the turn in which it wrote the
