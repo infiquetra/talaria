@@ -18,9 +18,10 @@ person saw, and offers an edited text only for the entry that it was written for
    new text, and last a successor.
 4. A successor must have taken the place of the old entry. Hermes replaces a memory where it stands and adds a new one at the end of the
    file. So an entry that nobody saw before, alone between the same two neighbours, is the old one with other words, if it also shares at
-   least half of the words with it. At the end of the file the place proves nothing, so there it needs three
-   quarters of the words both ways, or all the words of one of the two. Two that fit count as none. When other entries of the old list
-   are gone too, the new one must have more words in common with the edited entry than with each of them.
+   least a third of the text with it. That is counted in letters, because small words stand in every text. At the end of the file the
+   place proves nothing, so there it needs three quarters of the words both ways, or all the words of one of the two. Two that fit count
+   as none. When other entries of the old list are gone too, the new one must have more words in common with the edited entry than with
+   each of them.
 5. When no entry fits, the text is kept and can be copied. There is no list to choose from: it would only have neighbours in it.
 6. A write goes out once. After a lost answer the list says whether the text arrived. A third text there proves neither, and
    Talaria then says that it does not know.

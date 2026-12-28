@@ -818,12 +818,15 @@ fn a_list_that_moves_while_the_editor_is_open_does_not_move_the_edit() {
 #[test]
 fn an_entry_that_a_review_removed_leaves_the_text_and_never_offers_a_neighbour() {
     // One case for each place in the file, and one where the review also added an entry.
-    let reviews: [(&str, Review); 5] = [
+    let reviews: [(&str, Review); 6] = [
         (TABS, |hermes| drop(hermes.memory.remove(0))),
         (ALDER, |hermes| drop(hermes.memory.remove(1))),
         (BACKUP, |hermes| drop(hermes.memory.remove(2))),
         (BACKUP, |hermes| {
             hermes.memory[2] = "The owner works from home on Mondays.".into();
+        }),
+        (ALDER, |hermes| {
+            hermes.memory[1] = "Lunch is at noon in the garden.".into();
         }),
         (ALDER, |hermes| {
             hermes.memory.remove(1);
@@ -904,6 +907,11 @@ fn an_entry_that_a_review_rewrote_is_offered_with_both_versions() {
     for (old, new) in [
         (TABS, "The owner prefers tabs, but not in YAML."),
         (ALDER, "The build server is called alder and runs at four."),
+        // Most words are new, and the place between the same two neighbours says the rest.
+        (
+            ALDER,
+            "A cloud machine has taken over from alder, the old build server.",
+        ),
         (
             BACKUP,
             "Backups go to the second disk every Sunday and Friday.",
