@@ -63,17 +63,20 @@ Voice and read-aloud are off until you turn them on.
 **When it listens.** Talaria starts a recording only when you press the record
 key (`Alt+R`) or choose "Record or stop" in the menu, with voice on. It never
 starts one by itself, also not after a reconnect. A wake word is a separate
-Hermes setting; Talaria does not turn it on. While it records, the status line
-in the chat shows `REC`, with gateway voice also the time. The fleet view does
-not show it.
+Hermes setting; Talaria does not turn it on. While it records, every view shows
+`REC` and the time.
 
-**When it stops.** Press the key again. With client voice, `Esc` in the chat,
-`/voice stop`, `/voice off`, a session switch, a lost connection and quitting
-also end the recording and throw it away. It stops after 120 seconds at the
-latest. Gateway voice also stops on silence and at the limit set in Hermes,
-normally 120 seconds. When you quit or switch, Talaria asks Hermes to stop and
-warns you if Hermes does not confirm. If the connection drops or Talaria is
-killed, a gateway recording can go on until silence or the limit.
+**When it stops.** Press the key again, or press `Esc` in any view. While
+Talaria records, `Esc` does only that. With client voice, `Esc`, `/voice stop`,
+`/voice off`, `Ctrl+Z`, a session switch, a lost connection and quitting end the
+recording and throw it away. It stops after 120 seconds at the latest. Gateway
+voice also stops on silence and at the limit set in Hermes, normally 120
+seconds. Hermes cannot throw a recording away: after `Esc` it still writes your
+words down, and Talaria puts them into your draft and does not send them. When
+you quit or switch, Talaria asks Hermes to stop and warns you if Hermes does not
+confirm. If the connection drops, a gateway recording can go on until silence,
+the limit or the next connection: then Talaria asks Hermes once to stop. If
+Talaria is killed, it can go on until silence or the limit.
 
 **Where the sound goes.** Gateway voice records on the gateway's machine, so
 Talaria allows it only with a local gateway. Client voice records on your
@@ -82,7 +85,8 @@ memory, writes no file and does not put the sound into flight recordings. It
 sends the recording to your Hermes gateway. Hermes keeps a temporary file while
 it works and passes the sound to the speech service of your profile, which can
 be a cloud service. Read-aloud sends the text of replies to a speech service in
-the same way. Talaria stores no keys for speech services.
+the same way. With client voice it sends nothing when no player is set or the
+player is not there. Talaria stores no keys for speech services.
 
 **Remote gateways.** Talaria sends no recording to a remote gateway unless you
 set `remote_audio = true`. If something fails, it does not send the sound

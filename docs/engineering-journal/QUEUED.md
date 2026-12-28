@@ -62,10 +62,9 @@ Save the time of the last look at the end, and compare it with the last activity
 Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
 where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
-#### I-071. The approval mode changed somewhere else, stopping what is read aloud, models of delegated tasks
+#### I-071. The approval mode changed somewhere else, models of delegated tasks
 
 - Hermes publishes a changed approval mode. Talaria can go on showing `manual` while it is `off`. S.
-- `voice.tts` with `{"stop": true}` ends speech on the gateway. Talaria never sends it. S. Together with I-046.
 - With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
   routes, and Talaria shows none of them. M.
 
@@ -173,22 +172,6 @@ Watch only while a theme file is selected, keep the last good theme when the fil
 
 It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
 
-### Voice
-
-#### I-043. A recipe for the helper programs, and plain notices
-
-`ffmpeg` ignores the `stop` line that Talaria sends. Without a player, replies still go to the speech service, which can cost
-money, and nobody hears them. S. A built-in preset was [decided against](ARCHIVE.md#answers-of-the-owner-of-2026-12-28).
-
-#### I-044. The menu refuses voice on a remote gateway although it works
-
-`workspace/menu.rs` blocks both entries on every remote gateway. Alt+R works there. S.
-
-#### I-046. One stop after a reconnect, and `/voice stop` for speech on the gateway
-
-Shortens the time a microphone stays open. S. A recording on the gateway after a lost connection
-[waits for Hermes](#i-046-a-recording-on-the-gateway-after-a-lost-connection).
-
 ### Workflows and swarms
 
 #### I-159. Post the findings of a review on its pull request
@@ -283,7 +266,8 @@ Look for `created_at` or `queued_at` on `CanonicalPendingAdmission`.
 
 ### I-046. A recording on the gateway after a lost connection
 
-It goes on until there is silence, or 120 seconds by default. `tui_gateway/ws.py` stops nothing when a connection closes.
+It goes on until there is silence, or 120 seconds by default. `tui_gateway/ws.py` stops nothing when a connection closes. Talaria asks
+Hermes once to stop [when it is connected again](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect).
 
 ### I-071. Six more
 

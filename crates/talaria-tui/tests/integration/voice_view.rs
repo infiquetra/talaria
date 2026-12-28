@@ -147,3 +147,118 @@ fn speaking_indicator_appears_and_clears() {
         "the speaking indicator clears when speech stops: {after}"
     );
 }
+
+#[test]
+fn an_open_microphone_outlasts_everything_else_on_the_status_line() {
+    use talaria_tui::status::NoticeLine;
+
+    let crowded = StatusInputs {
+        notice: Some(NoticeLine {
+            text: "A notice that is far too long for the line it is shown on, whatever it says"
+                .into(),
+            tone: Tone::Error,
+        }),
+        warning_count: 12,
+        connection: Connection::Reconnecting,
+        model: Some("alpha-model-with-a-very-long-provider-name".into()),
+        needs_you: 12,
+        voice: recording_segment(Duration::from_secs(65), true),
+        ..StatusInputs::default()
+    };
+    for cols in [30_u16, 40, 60, 80, 120] {
+        let text = plan(&crowded, None, cols).text();
+        assert!(
+            text.contains("REC 1:05 +read"),
+            "{cols} columns lost the microphone: {text:?}"
+        );
+        assert!(row(&text, cols).contains("REC 1:05 +read"), "{cols}");
+    }
+    let mut ready = crowded.clone();
+    ready.voice = ready_segment(true);
+    assert!(
+        !plan(&ready, None, 40).text().contains("voice"),
+        "a closed microphone gives way as before"
+    );
+}
+
+#[test]
+fn the_standing_line_names_the_recording_and_its_keys() {
+    use talaria_core::voice::{VoicePhase, VoiceView};
+    use talaria_tui::voice_view::standing_line;
+
+    let shown = |phase, esc_discards| VoiceView {
+        phase,
+        label: None,
+        partial: None,
+        clock: Some(Duration::from_secs(65)),
+        read_aloud: true,
+        speaking: false,
+        esc_discards,
+    };
+    let line = |phase, discards, key, columns| {
+        standing_line(Some(&shown(phase, discards)), None, key, columns).map(|(text, _)| text)
+    };
+    let recording = VoicePhase::Recording;
+    let key = Some("Alt+R");
+    assert_eq!(
+        line(recording, true, key, 60).as_deref(),
+        Some(" REC 1:05 · Alt+R to finish · Esc to throw it away")
+    );
+    assert_eq!(
+        line(recording, false, key, 60).as_deref(),
+        Some(" REC 1:05 · Alt+R or Esc to stop")
+    );
+    assert_eq!(
+        line(recording, true, None, 60).as_deref(),
+        Some(" REC 1:05 · Esc to throw it away")
+    );
+    assert_eq!(
+        line(recording, false, None, 60).as_deref(),
+        Some(" REC 1:05 · Esc to stop")
+    );
+    assert_eq!(
+        line(recording, true, key, 30).as_deref(),
+        Some(" REC 1:05 · Alt+R to finish"),
+        "a hint that does not fit goes whole"
+    );
+    assert_eq!(line(recording, true, key, 12).as_deref(), Some(" REC 1:05"));
+    assert_eq!(
+        line(VoicePhase::Starting, true, key, 60),
+        line(recording, true, key, 60)
+    );
+    assert_eq!(
+        line(VoicePhase::Transcribing, true, key, 60).as_deref(),
+        Some(" transcribing…")
+    );
+    let waiting = VoiceView {
+        label: Some("REC? stops on reconnect".into()),
+        ..shown(VoicePhase::Stopping, false)
+    };
+    assert_eq!(
+        standing_line(Some(&waiting), None, key, 60)
+            .map(|(text, _)| text)
+            .as_deref(),
+        Some(" REC? stops on reconnect")
+    );
+    let told = |view: Option<&VoiceView>| {
+        standing_line(view, Some("Recording thrown away."), key, 60).map(|(text, _)| text)
+    };
+    assert_eq!(told(None).as_deref(), Some(" Recording thrown away."));
+    assert_eq!(
+        told(Some(&shown(VoicePhase::Ready, true))).as_deref(),
+        Some(" Recording thrown away.")
+    );
+    assert_eq!(
+        told(Some(&shown(recording, true))).as_deref(),
+        Some(" REC 1:05 · Recording thrown away."),
+        "a line never hides the recording"
+    );
+    assert_eq!(
+        told(Some(&shown(VoicePhase::Transcribing, true))).as_deref(),
+        Some(" transcribing… · Recording thrown away.")
+    );
+    assert_eq!(standing_line(None, None, key, 60), None);
+    for phase in [VoicePhase::Ready, VoicePhase::Off, VoicePhase::Unknown] {
+        assert_eq!(line(phase, true, key, 60), None, "{phase:?}");
+    }
+}

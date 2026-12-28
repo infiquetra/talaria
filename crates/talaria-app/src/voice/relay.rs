@@ -44,6 +44,18 @@ pub struct SpeechRequest {
     pub sentences: Vec<String>,
 }
 
+/// A player that runs this long has accepted its sound, so the next sentence is asked for.
+const PLAYER_PROOF: Duration = Duration::from_millis(100);
+
+/// Why a text was not read aloud.
+enum Unheard {
+    /// The player of `[voice] playback_command` is the reason: the next text would share it.
+    Player(&'static str),
+    /// An earlier player could not be ended.
+    Blocked,
+    Relay,
+}
+
 struct PendingSynthesis(JoinHandle<Result<Vec<u8>, String>>);
 
 impl Drop for PendingSynthesis {
@@ -285,6 +297,12 @@ impl ClientAudio {
         }
     }
 
+    /// Ready once no recorder holds the microphone any more.
+    pub fn capture_released(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let barrier = self.capture_barrier.clone();
+        async move { drop(barrier.lock_owned().await) }
+    }
+
     /// Cancel pending synthesis and wait at most 100 ms for playback helpers to exit.
     pub fn stop_playback(&self) -> impl std::future::Future<Output = bool> + Send + 'static {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
@@ -377,11 +395,16 @@ impl ClientAudio {
                     ok,
                 });
             };
+            let program = command.first().cloned().unwrap_or_default();
             let result = async {
+                // The text stays here when nothing could play it.
+                if !super::transport::executable_on_path(&program) {
+                    return Err(Unheard::Player("was not found"));
+                }
                 let relay = tokio::select! {
                     biased;
                     _ = &mut stopped => { player.stop().await; return Ok(()); },
-                    result = relay_for(home, remote, remote_gateway, &profile) => match result { Ok(relay) => relay, Err(()) => { health("relay", false); return Err(()); } },
+                    result = relay_for(home, remote, remote_gateway, &profile) => match result { Ok(relay) => relay, Err(()) => { health("relay", false); return Err(Unheard::Relay); } },
                 };
                 let Some(first) = player.next_sentence() else { return Ok(()); };
                 let mut pending = synthesize(relay.clone(), profile.clone(), first);
@@ -389,9 +412,8 @@ impl ClientAudio {
                 let audio = tokio::select! {
                     biased;
                     _ = &mut stopped => { player.stop().await; return Ok(()); },
-                    result = &mut pending.0 => match result { Ok(Ok(audio)) => audio, _ => { health("relay", false); return Err(()); } },
+                    result = &mut pending.0 => match result { Ok(Ok(audio)) => audio, _ => { health("relay", false); return Err(Unheard::Relay); } },
                 };
-                let mut next = player.next_sentence().map(|text| synthesize(relay.clone(), profile.clone(), text));
                 if stopped.try_recv().is_ok() { player.stop().await; return Ok(()); }
                 let _device = tokio::select! {
                     biased;
@@ -400,7 +422,7 @@ impl ClientAudio {
                 };
                 active.store(true, Ordering::Release);
                 if stopped.try_recv().is_ok() { player.stop().await; active.store(false, Ordering::Release); return Ok(()); }
-                if playback_blocked.load(Ordering::Acquire) { active.store(false, Ordering::Release); health("playback", false); return Err(()); }
+                if playback_blocked.load(Ordering::Acquire) { active.store(false, Ordering::Release); return Err(Unheard::Blocked); }
                 health("relay", true);
                 match player.start_audio(&command) {
                     Ok(()) => {
@@ -408,14 +430,26 @@ impl ClientAudio {
                     }
                     Err(_) => {
                         active.store(false, Ordering::Release);
-                        health("playback", false);
-                        return Err(());
+                        return Err(Unheard::Player("could not start"));
                     }
                 };
-                let (result, cancelled) = tokio::select! {
-                    biased;
-                    _ = &mut stopped => (Ok(()), true),
-                    result = player.play_audio(&audio) => (result.map_err(|_| ()), false),
+                let mut following = player.next_sentence();
+                let mut next = None;
+                let (result, cancelled) = {
+                    let play = player.play_audio(&audio);
+                    tokio::pin!(play);
+                    let mut proven = false;
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = &mut stopped => break (Ok(()), true),
+                            result = &mut play => break (result.map_err(|_| Unheard::Player("failed")), false),
+                            () = tokio::time::sleep(PLAYER_PROOF), if !proven => {
+                                proven = true;
+                                next = following.take().map(|text| synthesize(relay.clone(), profile.clone(), text));
+                            }
+                        }
+                    }
                 };
                 if cancelled { drop(next.take()); }
                 let quiet = if cancelled {
@@ -426,21 +460,37 @@ impl ClientAudio {
                 if !quiet {
                     playback_blocked.store(true, Ordering::Release);
                     health("playback", false);
-                    return Err(());
+                    return Err(Unheard::Relay);
                 }
                 if cancelled { player.confirm_quiet().await; }
                 active.store(false, Ordering::Release);
                 result?;
                 if cancelled { return Ok(()); }
-                match next { Some(next) => pending = next, None => return Ok(()) }
+                match next.or_else(|| following.take().map(|text| synthesize(relay.clone(), profile.clone(), text))) {
+                    Some(next) => pending = next,
+                    None => return Ok(()),
+                }
                 }
             }
             .await;
-            if result.is_err() {
+            if let Err(reason) = result {
+                let text = match reason {
+                    Unheard::Relay => "Client read-aloud failed.".into(),
+                    Unheard::Blocked => {
+                        health("playback", false);
+                        "Nothing is read aloud: the last player could not be ended. Restart Talaria to use it again.".into()
+                    }
+                    Unheard::Player(what) => {
+                        health("playback", false);
+                        format!(
+                            "Nothing is read aloud: \"{program}\" of [voice] playback_command {what}. Type /voice read on to try again."
+                        )
+                    }
+                };
                 let _ = sender.send(AppMessage::VoiceNotice {
                     session_id: session_id.clone(),
                     generation,
-                    text: "Client read-aloud failed.".into(),
+                    text,
                 });
             }
             if let Some(audio_epoch) = audio_epoch {

@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use hermes_client::voice_api::{
-    set_voice_mode, voice_mode, voice_record, voice_requirements, voice_speak, voice_submit_mode,
+    set_voice_mode, voice_mode, voice_record, voice_requirements, voice_speak, voice_speech_stop,
+    voice_submit_mode,
 };
 use hermes_client::{CallError, Client, InboundStream};
 use hermes_contract::schemas::VoiceRecordStatus;
@@ -123,6 +124,15 @@ async fn request_shapes_match_contract() {
     assert_eq!(frame["method"], "voice.tts");
     assert_eq!(frame["params"]["text"], "Talaria voice check.");
     assert_eq!(keys_of(&frame), BTreeSet::from(["text".to_owned()]));
+    assert!(keys_of(&frame).is_subset(&properties("VoiceTtsParams")));
+    forbid(&frame);
+
+    let frame = expect_frame(
+        sent(voice_speech_stop(&client), &mut peer).await,
+        "voice.tts stop",
+    );
+    assert_eq!(frame["method"], "voice.tts");
+    assert_eq!(frame["params"], json!({"stop": true}));
     assert!(keys_of(&frame).is_subset(&properties("VoiceTtsParams")));
     forbid(&frame);
 

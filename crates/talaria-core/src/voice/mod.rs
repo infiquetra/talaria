@@ -153,6 +153,14 @@ pub enum VoiceInput {
         message: String,
         dropped: bool,
     },
+    /// The connection stands, but the gateway gave no readable answer to a record request.
+    RecordUnanswered {
+        start: bool,
+    },
+    /// End the recording without having finished speaking: its words are never sent.
+    EndRecording,
+    /// The gateway said what it did with a request to stop speaking.
+    SpeechStopped(Result<(), SpeechStopError>),
     Event(VoiceEventKind),
     TurnCompleted {
         assistant_markdown: Vec<String>,
@@ -167,6 +175,11 @@ pub enum VoiceInput {
     /// A session previously detached on this connection is attached again.
     SessionReopened,
     DetachBegins,
+    /// The session could not be left, so it is still the one in front.
+    LeaveFailed {
+        /// The gateway can be reached now. Without it the next connection does the rest.
+        connected: bool,
+    },
     Tick(Duration),
     SpeakFailed {
         code: Option<i64>,
@@ -178,17 +191,37 @@ pub enum VoiceInput {
 /// What the service should do after [`VoiceState::update`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceEffect {
-    SetMode { on: bool },
+    SetMode {
+        on: bool,
+    },
     ReadMode,
     ReadSubmitMode,
     ReadRequirements,
-    Record { start: bool },
+    Record {
+        start: bool,
+    },
     Speak(String),
+    /// Silence the reply the gateway reads. `asked` when the person wanted exactly that, so an
+    /// answer is owed even when nothing is being read.
+    StopSpeech {
+        asked: bool,
+    },
     Submit(String),
     AppendToDraft(String),
-    NoticeIn { session_id: String, text: String },
+    NoticeIn {
+        session_id: String,
+        text: String,
+    },
     Notice(String),
     StopBeforeDetach,
+}
+
+/// Why a gateway did not stop speaking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechStopError {
+    pub code: Option<i64>,
+    pub message: String,
+    pub dropped: bool,
 }
 
 /// What the status line and the line under the composer need.
@@ -201,6 +234,17 @@ pub struct VoiceView {
     pub read_aloud: bool,
     /// Client playback is in progress. The gateway phase enum is unchanged.
     pub speaking: bool,
+    /// Ending the recording with `Esc` throws it away. A gateway always writes down what it
+    /// heard, so there it only stops the microphone.
+    pub esc_discards: bool,
+}
+
+impl VoiceView {
+    /// The microphone is open, or the request that opens it is on its way.
+    #[must_use]
+    pub fn recording(&self) -> bool {
+        matches!(self.phase, VoicePhase::Starting | VoicePhase::Recording)
+    }
 }
 
 /// One session's voice machine.
@@ -219,7 +263,18 @@ pub struct VoiceState {
     clock: Option<Duration>,
     transcribing_for: Duration,
     detaching: bool,
+    /// A capture was on when the session was about to be left.
+    left_capture: bool,
     unavailable: bool,
+    /// This Talaria asked for the capture that is on, or whose words are still out.
+    asked: bool,
+    /// The capture was ended before its start was answered: the answer decides about the stop.
+    ending: bool,
+    /// A stop was sent after a reconnect, and nothing has shown yet that Hermes still records.
+    recovering: bool,
+    /// The words that are still out belong to a capture that was not finished the usual way, so
+    /// they are never sent by themselves.
+    to_draft: bool,
 }
 
 impl VoiceState {
@@ -239,7 +294,12 @@ impl VoiceState {
             clock: None,
             transcribing_for: Duration::ZERO,
             detaching: false,
+            left_capture: false,
             unavailable: false,
+            asked: false,
+            ending: false,
+            recovering: false,
+            to_draft: false,
         }
     }
 
@@ -251,10 +311,17 @@ impl VoiceState {
         match input {
             Input::ModeRead(mode) => {
                 if matches!(mode.as_deref(), Some("voice_only" | "all")) && !self.unavailable {
+                    if self.phase == VoicePhase::Off {
+                        // Off drops a capture on the gateway, so no old words are out any more.
+                        self.to_draft = false;
+                    }
                     if matches!(self.phase, VoicePhase::Unknown | VoicePhase::Off) {
                         self.set_phase(VoicePhase::Ready);
                     }
                 } else {
+                    if self.recovering {
+                        effects.push(Effect::Notice(NO_WORDS.into()));
+                    }
                     self.off();
                 }
             }
@@ -272,13 +339,10 @@ impl VoiceState {
                     self.capture_auto_submitted = false;
                     self.pending = Some(true);
                     self.set_phase(VoicePhase::Starting);
+                    self.asked = true;
                     effects.push(Effect::Record { start: true });
                 }
-                VoicePhase::Recording => {
-                    self.pending = Some(false);
-                    self.set_phase(VoicePhase::Stopping);
-                    effects.push(Effect::Record { start: false });
-                }
+                VoicePhase::Recording => self.stop_capture(&mut effects),
                 VoicePhase::Starting | VoicePhase::Stopping | VoicePhase::Transcribing => {}
             },
             Input::RecordReply {
@@ -288,6 +352,16 @@ impl VoiceState {
             } => {
                 if self.pending == Some(start) {
                     self.pending = None;
+                    if std::mem::take(&mut self.ending) {
+                        // The person has ended it already: only an open microphone needs a stop.
+                        if status == RecordStatus::Recording {
+                            self.asked = true;
+                            self.stop_capture(&mut effects);
+                        } else if self.phase == VoicePhase::Stopping {
+                            self.set_phase(VoicePhase::Ready);
+                        }
+                        return effects;
+                    }
                     let sent_phase = if start {
                         VoicePhase::Starting
                     } else {
@@ -301,6 +375,7 @@ impl VoiceState {
                             (false, RecordStatus::Stopped) => {
                                 self.set_phase(VoicePhase::Transcribing)
                             }
+                            (false, _) if self.recovering => self.lose_track(DROPPED, &mut effects),
                             (_, RecordStatus::Busy) => {
                                 self.set_phase(VoicePhase::Ready);
                                 let notice = if reason.as_deref() == Some("wake_owned") {
@@ -325,16 +400,20 @@ impl VoiceState {
                     self.disable_unavailable(&mut effects);
                 } else if self.pending == Some(start) {
                     self.pending = None;
-                    let sent_phase = if start {
+                    let ended = std::mem::take(&mut self.ending);
+                    let sent_phase = if start && !ended {
                         VoicePhase::Starting
                     } else {
                         VoicePhase::Stopping
                     };
                     if self.phase == sent_phase {
                         if dropped {
-                            self.set_phase(VoicePhase::Unknown);
-                            effects.push(Effect::Notice(DROPPED.into()));
-                            effects.push(Effect::ReadMode);
+                            // Nobody can be asked now. The next connection sends the stop.
+                            self.set_phase(VoicePhase::Stopping);
+                            self.to_draft = true;
+                            self.label = Some("REC? stops on reconnect".into());
+                        } else if self.recovering {
+                            self.lose_track(DROPPED, &mut effects);
                         } else {
                             if start && code == Some(4015) {
                                 self.off();
@@ -346,6 +425,18 @@ impl VoiceState {
                     }
                 }
             }
+            Input::RecordUnanswered { start } if self.pending == Some(start) => {
+                self.pending = None;
+                let ended = std::mem::take(&mut self.ending);
+                if start && (ended || self.phase == VoicePhase::Starting) {
+                    self.to_draft = true;
+                    self.stop_capture(&mut effects);
+                } else if !start && self.phase == VoicePhase::Stopping {
+                    self.lose_track(UNANSWERED, &mut effects);
+                }
+            }
+            Input::RecordUnanswered { .. } => {}
+            Input::EndRecording => self.end_recording(&mut effects),
             Input::Event(event) => self.event(event, composer_empty, &mut effects),
             Input::TurnCompleted {
                 assistant_markdown,
@@ -371,13 +462,21 @@ impl VoiceState {
             Input::Unavailable => self.disable_unavailable(&mut effects),
             Input::Command(command) => match command {
                 VoiceCommand::On => effects.push(Effect::SetMode { on: true }),
-                VoiceCommand::Off => effects.push(Effect::SetMode { on: false }),
+                VoiceCommand::Off => {
+                    effects.push(Effect::SetMode { on: false });
+                    effects.push(Effect::StopSpeech { asked: false });
+                    if std::mem::take(&mut self.read_aloud) {
+                        effects.push(Effect::Notice("Read-aloud off.".into()));
+                    }
+                }
                 VoiceCommand::Status => {
                     effects.extend([Effect::ReadMode, Effect::ReadRequirements])
                 }
-                VoiceCommand::Stop => effects.push(Effect::Notice(
-                    "Gateway speech cannot be stopped once it has started.".into(),
-                )),
+                VoiceCommand::Stop => {
+                    let recording = self.view().recording();
+                    self.end_recording(&mut effects);
+                    effects.push(Effect::StopSpeech { asked: !recording });
+                }
                 VoiceCommand::Mode(_) => effects.push(Effect::Notice(
                     "Speech modes are available on the client voice backend.".into(),
                 )),
@@ -387,11 +486,14 @@ impl VoiceState {
                         effects.push(Effect::Notice(UNAVAILABLE.into()));
                     } else {
                         self.read_aloud = enabled;
+                        if !enabled {
+                            effects.push(Effect::StopSpeech { asked: false });
+                        }
                         effects.push(Effect::Notice(
                             if enabled {
                                 "Read-aloud on."
                             } else {
-                                "Read-aloud off. A reply already speaking will finish."
+                                "Read-aloud off."
                             }
                             .into(),
                         ));
@@ -399,26 +501,32 @@ impl VoiceState {
                 }
             },
             Input::ConnectionOpened => {
-                if matches!(
-                    self.phase,
-                    VoicePhase::Starting
-                        | VoicePhase::Recording
-                        | VoicePhase::Stopping
-                        | VoicePhase::Transcribing
-                ) {
-                    effects.push(Effect::Notice(DROPPED.into()));
-                }
+                let left = std::mem::take(&mut self.detaching);
                 self.pending = None;
-                self.detaching = false;
+                self.ending = false;
                 self.unavailable = false;
                 self.partial = None;
                 self.label = None;
-                self.set_phase(VoicePhase::Unknown);
+                if self.asked && !left {
+                    // The microphone may still be open, or its words on their way: a stop closes
+                    // the one and brings the other to this connection. A start is never repeated.
+                    self.to_draft = true;
+                    self.recovering = true;
+                    self.stop_capture(&mut effects);
+                } else {
+                    self.set_phase(VoicePhase::Unknown);
+                }
+                effects.push(Effect::ReadMode);
+            }
+            // Opening the session again belongs to the same reconnect.
+            Input::SessionReopened if self.recovering && !self.detaching => {
                 effects.push(Effect::ReadMode);
             }
             Input::SessionReopened => {
                 self.pending = None;
+                self.ending = false;
                 self.detaching = false;
+                self.left_capture = false;
                 self.partial = None;
                 self.label = None;
                 if self.unavailable {
@@ -430,9 +538,22 @@ impl VoiceState {
             }
             Input::DetachBegins => {
                 self.detaching = true;
+                self.left_capture = self.asked;
                 self.partial = None;
-                if matches!(self.phase, VoicePhase::Starting | VoicePhase::Recording) {
+                if self.ending || self.view().recording() {
                     effects.push(Effect::StopBeforeDetach);
+                }
+            }
+            Input::LeaveFailed { connected } => {
+                self.detaching = false;
+                if std::mem::take(&mut self.left_capture) {
+                    self.to_draft = true;
+                    self.asked = true;
+                    if connected {
+                        self.ending = false;
+                        self.recovering = true;
+                        self.stop_capture(&mut effects);
+                    }
                 }
             }
             Input::Tick(delta) => {
@@ -440,11 +561,30 @@ impl VoiceState {
                     self.clock = Some(self.clock.unwrap_or_default().saturating_add(delta));
                 } else if self.phase == VoicePhase::Transcribing {
                     self.transcribing_for = self.transcribing_for.saturating_add(delta);
-                    if self.transcribing_for >= Duration::from_secs(120) {
+                    let limit = if self.recovering { 30 } else { 120 };
+                    if self.transcribing_for >= Duration::from_secs(limit) {
+                        if self.recovering {
+                            effects.push(Effect::Notice(NO_WORDS.into()));
+                        }
                         self.set_phase(VoicePhase::Ready);
                     }
                 }
             }
+            Input::SpeechStopped(outcome) => effects.push(Effect::Notice(match outcome {
+                Ok(()) => "Read-aloud stopped.".into(),
+                // An older Hermes takes the stop for a request to speak an empty text.
+                Err(SpeechStopError {
+                    code: Some(4020 | -32601),
+                    ..
+                }) => "Gateway speech cannot be stopped once it has started.".into(),
+                Err(error) if error.dropped => {
+                    "The gateway did not say whether read-aloud stopped.".into()
+                }
+                Err(error) => format!(
+                    "Read-aloud could not be stopped: {}.",
+                    clean_message(&error.message)
+                ),
+            })),
             Input::SpeakFailed {
                 code,
                 message,
@@ -490,6 +630,7 @@ impl VoiceState {
             },
             read_aloud: self.read_aloud,
             speaking: false,
+            esc_discards: false,
         }
     }
 
@@ -524,7 +665,45 @@ impl VoiceState {
         self.pending
     }
 
+    fn stop_capture(&mut self, effects: &mut Vec<VoiceEffect>) {
+        self.asked = true;
+        self.pending = Some(false);
+        self.set_phase(VoicePhase::Stopping);
+        self.label = None;
+        effects.push(VoiceEffect::Record { start: false });
+    }
+
+    /// Hermes can't throw a capture away, so its words come back all the same: to the draft.
+    fn end_recording(&mut self, effects: &mut Vec<VoiceEffect>) {
+        if self.detaching || !self.view().recording() {
+            return;
+        }
+        self.to_draft = true;
+        if self.phase == VoicePhase::Starting && self.pending == Some(true) {
+            self.ending = true;
+            self.set_phase(VoicePhase::Stopping);
+            self.label = Some("stopping…".into());
+        } else {
+            self.stop_capture(effects);
+        }
+    }
+
+    /// The stop was refused or not answered, so nobody can say whether Hermes still records.
+    fn lose_track(&mut self, notice: &str, effects: &mut Vec<VoiceEffect>) {
+        self.label = None;
+        self.set_phase(VoicePhase::Unknown);
+        effects.push(VoiceEffect::Notice(notice.into()));
+        effects.push(VoiceEffect::ReadMode);
+    }
+
     fn set_phase(&mut self, phase: VoicePhase) {
+        if matches!(
+            phase,
+            VoicePhase::Unknown | VoicePhase::Off | VoicePhase::Ready
+        ) {
+            self.asked = false;
+            self.recovering = false;
+        }
         if phase != VoicePhase::Recording {
             self.clock = None;
         } else if self.phase != VoicePhase::Recording {
@@ -569,6 +748,10 @@ impl VoiceState {
                 }
                 "transcribing" => {
                     self.label = None;
+                    if self.phase == VoicePhase::Transcribing && self.recovering {
+                        self.transcribing_for = Duration::ZERO;
+                    }
+                    self.recovering = false;
                     if matches!(self.phase, VoicePhase::Recording | VoicePhase::Stopping) {
                         self.set_phase(VoicePhase::Transcribing);
                     }
@@ -576,6 +759,7 @@ impl VoiceState {
                 "idle" => {
                     self.label = None;
                     self.partial = None;
+                    self.to_draft = false;
                     if matches!(
                         self.phase,
                         VoicePhase::Starting
@@ -636,6 +820,9 @@ impl VoiceState {
                             session_id,
                             text: format!("Voice transcript (not sent): {text}"),
                         });
+                    } else if self.to_draft {
+                        effects.push(Effect::AppendToDraft(text));
+                        effects.push(Effect::Notice(IN_DRAFT.into()));
                     } else if self.submit_mode == SubmitMode::Direct
                         && composer_empty
                         && !self.capture_auto_submitted
@@ -645,9 +832,7 @@ impl VoiceState {
                     } else {
                         effects.push(Effect::AppendToDraft(text));
                         if self.submit_mode == SubmitMode::Direct {
-                            effects.push(Effect::Notice(
-                                "Transcript added to your draft. Press Enter to send.".into(),
-                            ));
+                            effects.push(Effect::Notice(IN_DRAFT.into()));
                         }
                     }
                 }
@@ -659,8 +844,30 @@ impl VoiceState {
     }
 }
 
+/// Why another program can't come to the front while the microphone is open.
+#[must_use]
+pub fn stop_recording_first(esc_discards: bool, record_key: Option<&str>) -> String {
+    match (record_key, esc_discards) {
+        (Some(key), true) => {
+            format!("Stop the recording first: {key} keeps the words, Esc throws them away.")
+        }
+        (None, true) => "Stop the recording first: Esc throws it away.".into(),
+        (Some(key), false) => format!("Stop the recording first: press {key} or Esc."),
+        (None, false) => "Stop the recording first: press Esc.".into(),
+    }
+}
+
+/// Why a remote gateway neither records nor speaks for this computer, and what can.
+pub const REMOTE_VOICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine. Client voice can work here: set [voice] backend to \"client-bridge\".";
+/// Client voice reaches a remote gateway only with the owner's consent.
+pub const REMOTE_AUDIO_OFF: &str =
+    "Remote audio is off. Enable [voice] remote_audio to use this gateway's relay.";
 const UNAVAILABLE: &str = "Voice is not available on this gateway.";
 const DROPPED: &str = "Recording state unknown: the connection dropped.";
+const UNANSWERED: &str = "Recording state unknown: the gateway did not answer the stop.";
+const NO_WORDS: &str = "No words came back from the recording.";
+/// Said when words went into the draft although they would have been sent.
+pub const IN_DRAFT: &str = "Transcript added to your draft. Press Enter to send.";
 
 /// Clean untrusted transcript text before insertion or display.
 #[must_use]
@@ -734,7 +941,7 @@ mod tests {
     const NO_SPEECH: &str = "Voice turned off after three recordings with no speech.";
     const DRAFT_NOTICE: &str = "Transcript added to your draft. Press Enter to send.";
     const READ_ON: &str = "Read-aloud on.";
-    const READ_OFF: &str = "Read-aloud off. A reply already speaking will finish.";
+    const READ_OFF: &str = "Read-aloud off.";
     const CODE_4020: &str = "Talaria sent an empty text to speak (4020). Please report this.";
 
     fn session() -> VoiceState {
@@ -996,15 +1203,8 @@ mod tests {
         ready(&mut state);
         press(&mut state);
         let effects = failed(&mut state, true, None, "", true);
-        require(&effects, DROPPED);
-        assert_eq!(state.phase(), VoicePhase::Unknown);
-        assert!(
-            effects
-                .iter()
-                .any(|effect| matches!(effect, VoiceEffect::ReadMode)),
-            "a drop re-reads the mode"
-        );
-        assert!(starts(&effects).is_empty(), "a drop never resends start");
+        assert!(effects.is_empty(), "the stop waits for the reconnect");
+        assert_eq!(state.phase(), VoicePhase::Stopping);
     }
 
     #[test]
@@ -1358,21 +1558,24 @@ mod tests {
     }
 
     #[test]
-    fn reconnect_resets_and_never_resends_start() {
+    fn reconnect_stops_the_capture_and_never_resends_start() {
         let mut state = session();
         ready(&mut state);
         press(&mut state);
         status(&mut state, "listening");
         assert_eq!(state.phase(), VoicePhase::Recording);
         let effects = state.update(VoiceInput::ConnectionOpened, true);
-        assert_eq!(state.phase(), VoicePhase::Unknown);
-        require(&effects, DROPPED);
+        assert_eq!(state.phase(), VoicePhase::Stopping);
+        assert_eq!(starts(&effects), [false], "one stop, never a start");
+        assert!(notices(&effects).is_empty(), "nothing went wrong yet");
         assert!(
             effects
                 .iter()
                 .any(|effect| matches!(effect, VoiceEffect::ReadMode))
         );
-        assert!(starts(&effects).is_empty(), "reconnect never resends start");
+        let effects = failed(&mut state, false, Some(4016), "busy", false);
+        require(&effects, DROPPED);
+        assert_eq!(state.phase(), VoicePhase::Unknown);
         let effects = press(&mut state);
         assert!(
             starts(&effects).is_empty(),

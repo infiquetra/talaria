@@ -608,9 +608,16 @@ pub(crate) async fn stop_voice(app: &mut AppState, service: &SessionService, ses
     }
     if let Some(client) = service.client() {
         let mut warning = Vec::new();
-        app.voice
+        let outcome = app
+            .voice
             .stop_before_detach(client, session_id, &mut warning)
             .await;
+        if outcome == crate::voice::DetachStop::Confirmed {
+            app.voice_line(
+                session_id,
+                "Recording stopped: you asked for another session. Its words are not kept.",
+            );
+        }
         if !warning.is_empty() {
             app.voice_warning(session_id, String::from_utf8_lossy(&warning).into_owned());
         }

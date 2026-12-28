@@ -75,6 +75,14 @@ pub async fn voice_speak(c: &Client, text: &str) -> Result<VoiceTtsResult, CallE
     call(c, "voice.tts", json!({"text": text})).await
 }
 
+/// `voice.tts` with `stop` instead of a text: Hermes ends all speech on this gateway.
+///
+/// Hermes answers only after the speech has ended, which can take some seconds. A Hermes without
+/// this request answers 4020, because it misses the text.
+pub async fn voice_speech_stop(c: &Client) -> Result<VoiceTtsResult, CallError> {
+    call(c, "voice.tts", json!({"stop": true})).await
+}
+
 /// `config.voice.submit_mode` from `config.get` of `full`.
 pub async fn voice_submit_mode(c: &Client) -> Result<Option<String>, CallError> {
     let result: CanonicalConfigGetResult = call(c, "config.get", json!({"key": "full"})).await?;

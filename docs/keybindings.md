@@ -207,6 +207,8 @@ The key acts only in a workflow agent's session opened from the run view, with a
 
 Interrupt takes two presses within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Cancel (Ctrl+C) interrupts on one press.
 
+While Talaria records, the voice key works in every view, and `Esc` ends the recording and does nothing else with that press.
+
 The keys that move the caret and delete text come last in the table, as they do in the key sheet.
 
 When the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and bracketed paste at startup, fast typing and immediate `Enter` bypass the legacy paste-burst fallback by default (`[terminal] paste_burst = "auto"`). See [configuration](configuration.md#terminal) to force the heuristic on (`"always"`) or off (`"off"`).

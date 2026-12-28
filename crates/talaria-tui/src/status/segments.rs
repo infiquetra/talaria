@@ -399,10 +399,11 @@ fn plan_status(
         (format!("{} {suffix}", inputs.warning_count), Tone::Muted)
     });
     let warnings_width = warnings.as_ref().map_or(0, |(text, _)| text.width() + 3);
+    // An open microphone keeps its room, whatever else the line has to say.
+    let microphone = microphone_width(inputs);
+    let floor = model_floor(inputs).max(microphone);
     let startup = startup
-        .filter(|label| {
-            label.width() + warnings_width + 4 + model_floor(inputs) <= usize::from(cols)
-        })
+        .filter(|label| label.width() + warnings_width + 4 + floor <= usize::from(cols))
         .map(|label| (label.to_owned(), Tone::Warning));
     let notice = inputs.notice.as_ref().and_then(|notice| {
         if cols == 0 {
@@ -410,12 +411,10 @@ fn plan_status(
         }
         let text = sanitize(&notice.text);
         let mut cap = usize::from(cols / 2);
-        if keep_model || startup.is_some() {
+        if keep_model || startup.is_some() || microphone > 0 {
             let startup_width = startup.as_ref().map_or(0, |(text, _)| text.width() + 3);
-            cap = cap.min(
-                usize::from(cols)
-                    .saturating_sub(4 + warnings_width + startup_width + model_floor(inputs)),
-            );
+            cap = cap
+                .min(usize::from(cols).saturating_sub(4 + warnings_width + startup_width + floor));
         }
         let text = if UnicodeWidthStr::width(text.as_ref()) > cap {
             cut_to_width(text.as_ref(), cap)
@@ -516,8 +515,9 @@ fn plan_status(
             .iter()
             .enumerate()
             .max_by_key(|(_, (segment, _, _))| match segment {
-                Segment::Model if keep_model => 0,
-                _ => keep_priority(*segment, inputs),
+                Segment::Voice if microphone > 0 => 0,
+                Segment::Model if keep_model => 1,
+                _ => 1 + keep_priority(*segment, inputs),
             })
             .map(|(index, _)| index)
             .expect("at least two pieces");
@@ -539,6 +539,15 @@ fn plan_status(
         startup,
         pieces,
     }
+}
+
+/// The columns an open microphone needs, or 0. Only an open one is drawn as a warning.
+fn microphone_width(inputs: &StatusInputs) -> usize {
+    inputs
+        .voice
+        .as_ref()
+        .filter(|voice| voice.tone == Tone::Warning)
+        .map_or(0, |voice| sanitize(&voice.text).width())
 }
 
 /// A running workflow keeps its segment about as long as the failed count.

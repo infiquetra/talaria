@@ -931,10 +931,28 @@ push-to-talk. `/voice off` disables session capture, and `/voice status` reports
 session mode, key binding, and gateway requirements. Configure the key with
 `[keys] voice_record`; an empty binding disables the shortcut.
 
+While the microphone is open, every view shows `REC` with the time. In a full-screen view it
+stands in a line of its own at the bottom, with the keys that end it. `Esc` ends the recording
+and does nothing else: the view, a question that waits for your answer and your draft stay as
+they are, and the next `Esc` is theirs again. The record key ends it too, and keeps your words.
+`Ctrl+Z` ends the recording before Talaria goes to the background. An external editor does not
+open during a recording; Talaria names the key that ends it.
+
 A transcript is sent immediately when the gateway's `voice.submit_mode` is `direct`
-and the composer is empty. Otherwise it is appended to the draft. `/voice read on`
-and `/voice read off` control spoken replies for the current session. With gateway voice, a
-reply already being spoken cannot be stopped by changing this preference.
+and the composer is empty. Otherwise it is appended to the draft. Hermes writes down every
+gateway recording, also one you ended with `Esc`; those words go into the draft and are never
+sent by themselves.
+
+`/voice read on` and `/voice read off` control spoken replies for the current session.
+`/voice stop` ends the reply that is being read and leaves read-aloud on. `/voice read off` and
+`/voice off` end it as well, and both turn read-aloud off. With gateway voice, Hermes then ends
+all speech on that gateway, also speech another program asked for, so Talaria asks for it only
+after it asked the gateway to speak itself. Hermes can take many seconds to confirm. A Hermes
+that cannot do it gets you the sentence "Gateway speech cannot be stopped once it has started."
+
+If the connection drops during a gateway recording, Talaria tells Hermes to stop once it is
+connected again, unless you left the session. Words that still come go into the draft. When you
+leave a session while Hermes records for it, the recording is stopped and its words are not kept.
 
 ```text
 [voice]
@@ -944,7 +962,8 @@ speak_max_chars = 1500
 
 `read_aloud` is the default for newly attached sessions. `speak_max_chars` accepts
 whole numbers from 100 to 10000; longer replies are shortened before being sent for
-speech. Invalid values produce a configuration notice and use the defaults.
+speech. Invalid values produce a configuration notice and use the defaults. With client voice,
+`read_aloud = true` waits for `/voice on`; `/voice read on` reads replies without it.
 
 ### Client voice
 
@@ -952,23 +971,54 @@ The client backend owns workstation helpers and uses the selected Hermes profile
 speech services. The architecture is recorded in the
 [voice architecture decision](engineering-journal/DECISIONS.md#voice-architecture-workstation-devices-and-hermes-speech-services).
 
+Client voice needs a program that records and one that plays. These commands use FFmpeg with
+`ffplay`, which you install yourself, and `bash`. Paste the lines for your system.
+
+macOS:
+
 ```text
 [voice]
 backend = "client-bridge"
-capture_command = ["my-capture-helper"]
-playback_command = ["my-playback-helper"]
-remote_audio = false
-client_submit_mode = "draft"
+capture_command = ["bash", "-c", "exec ffmpeg -loglevel quiet -f avfoundation -i :default -ac 1 -ar 16000 -f wav - < <(read -r _; echo q)"]
+playback_command = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-"]
 ```
 
-Command settings are argument arrays, executed directly without a shell. The capture
+- The recorder was tried with a tone on Linux, not on a Mac and not with a real microphone. macOS
+  asks once whether your terminal may use the microphone.
+- The player was tried on Linux with a sound file and no loudspeaker, not on a Mac.
+
+Linux, with PulseAudio or PipeWire:
+
+```text
+[voice]
+backend = "client-bridge"
+capture_command = ["bash", "-c", "exec ffmpeg -loglevel quiet -f pulse -i default -ac 1 -ar 16000 -f wav - < <(read -r _; echo q)"]
+playback_command = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", "-"]
+```
+
+- The recorder was tried with FFmpeg 6.1.1 and a tone, not with a real microphone.
+- The player was tried with a sound file and no loudspeaker.
+
+The recorder needs `bash`, not `sh`, and the word `exec`: FFmpeg is then the program that Talaria
+started, so nothing is left running when Talaria ends it. For another microphone, replace the
+word after `-i`.
+
+You can use other programs. Command settings are argument arrays, executed directly without a shell. The capture
 helper writes WAV audio to standard output, accepts `stop` followed by a newline on
-standard input, then finalizes the recording and exits. Capture ends automatically
+standard input, then finalizes the recording and exits with code 0. It has 5 seconds for that
+when it has already sent sound, as FFmpeg has, because a sound card can be slow to close. A helper
+that has sent nothing yet has 1.5 seconds. The status line shows `transcribing…` meanwhile. After
+that Talaria ends the helper and uses the sound that arrived. Capture ends automatically
 after 120 seconds, and audio is capped at 16 MiB; both limits are fixed. The playback helper
 reads the audio returned by Hermes on standard input and exits at end of file. The device, sample
 rate, channels and audio format have no settings of their own: put them into these commands,
-as arguments of your helper. Install and configure both helpers separately; no platform preset is
-supplied. Empty commands or failed helpers produce a notice, and text remains usable.
+as arguments of your helper. Talaria installs no helper and has none built in.
+
+Without `capture_command` the record key starts nothing and names the setting. Without
+`playback_command`, or when that program is not there, no text goes to a speech service, because
+nobody could hear it; Talaria says so once in a session. After a player has failed, nothing more
+is sent until you change the setting or type `/voice read on`. `/voice status` tells a helper that
+is `not set` from one that has `failed`.
 
 | `[voice]` key | Default | What it does |
 |---|---|---|
@@ -985,9 +1035,14 @@ supplied. Empty commands or failed helpers produce a notice, and text remains us
 `voice.submit_mode` of Hermes. `/voice status` reports the selected backend, observed helper
 and relay status, and remote opt-in.
 
+`Esc`, `/voice stop`, `/voice off`, `Ctrl+Z`, a session switch and a lost connection throw a
+client recording away. The record key sends it to be written down. When a view covers the chat,
+the words go into your draft and a line at the bottom of the view shows them until the next key.
+
 With a remote gateway, the microphone and speaker are still those of your own computer. Connecting
 to it does not allow audio by itself: set `remote_audio = true`, then use `/voice on` and
-`Alt+R`. Without that setting Talaria does not record there and reads nothing aloud. When
+`Alt+R`. Without that setting Talaria does not record there and reads nothing aloud, and the menu
+names the setting. When
 something fails, Talaria does not change the backend or send the sound anywhere else.
 
 Talaria sends a recording to `POST /api/audio/transcribe` of Hermes and the text to read to
@@ -1003,7 +1058,7 @@ keep `read_aloud = false`, or type `/voice mode alerts` for the current session.
 A mode applies to the current session and changes neither this file nor Hermes. No mode
 switches on spoken alerts or read-aloud.
 
-`/voice stop`, `/voice read off`, `Esc` in the chat and the record key stop what client voice is
+`/voice stop`, `/voice read off`, `/voice off`, `Esc` in the chat and the record key stop what client voice is
 reading. Talaria ends the player, drops the text that is still waiting, and starts no recording
 until the player is gone. The sound card can play a little longer. If the player does not end,
 Talaria says so and does not record.

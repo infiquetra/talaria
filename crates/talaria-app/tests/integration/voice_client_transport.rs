@@ -663,3 +663,117 @@ async fn closing_stalled_synthesis_does_not_block_future_playback() {
     worker.close().await;
     assert_probe_refused(peer.await.unwrap()).await;
 }
+
+/// The notice and the playback health that end a read-aloud.
+async fn read_aloud_ends(
+    messages: &mut tokio::sync::mpsc::UnboundedReceiver<talaria_app::app::AppMessage>,
+) -> (String, Option<bool>) {
+    use talaria_app::app::AppMessage;
+    let mut playback = None;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match messages.recv().await.expect("the worker reports") {
+                AppMessage::ClientVoiceHealth {
+                    source: "playback",
+                    ok,
+                    ..
+                } => playback = Some(ok),
+                AppMessage::VoiceNotice { text, .. } => return text,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map(|text| (text, playback))
+    .expect("the read-aloud ends with a notice")
+}
+
+fn two_sentences(command: Vec<String>) -> talaria_app::voice::relay::SpeechRequest {
+    talaria_app::voice::relay::SpeechRequest {
+        command,
+        profile: "work".into(),
+        session_id: "one".into(),
+        generation: 1,
+        audio_epoch: Some(1),
+        sentences: vec!["The first.".into(), "The second.".into()],
+    }
+}
+
+#[tokio::test]
+async fn a_missing_player_is_found_before_the_text_goes_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
+    let worker = ClientAudio::new(dir.path().into(), Some(relay(address)), true, true, tx);
+    let program = dir.path().join("no-such-player");
+    for program in [
+        program.to_string_lossy().into_owned(),
+        "talaria-test-no-such-player".to_owned(),
+    ] {
+        worker.speak_sentences(two_sentences(vec![program.clone()]));
+        let (text, playback) = read_aloud_ends(&mut messages).await;
+        assert_eq!(playback, Some(false));
+        assert!(
+            text.contains("[voice] playback_command was not found"),
+            "{text}"
+        );
+        assert!(text.contains(&program), "{text}");
+    }
+    let contact = relay_contact_within(&listener, Duration::from_millis(100))
+        .await
+        .unwrap();
+    assert_eq!(contact, None, "nobody would have heard the text");
+}
+
+#[tokio::test]
+async fn a_player_that_fails_costs_one_request() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first starts and fails, the second is a program that can't be started at all.
+    let broken = dir.path().join("broken");
+    std::fs::write(&broken, "#!/no/such/interpreter\n").unwrap();
+    std::fs::set_permissions(
+        &broken,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )
+    .unwrap();
+    for (command, what) in [
+        (
+            ["/bin/sh", "-c", "exit 1"].map(str::to_owned).to_vec(),
+            "failed",
+        ),
+        (
+            vec![broken.to_string_lossy().into_owned()],
+            "could not start",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, mut messages) = tokio::sync::mpsc::unbounded_channel();
+        let worker = ClientAudio::new(dir.path().into(), Some(relay(address)), true, true, tx);
+        worker.speak_sentences(two_sentences(command));
+        let request = tokio::time::timeout(Duration::from_secs(5), relay_connection(&listener));
+        let (mut stream, _) = request.await.expect("the first sentence goes out");
+        let body = r#"{"ok":true,"data_url":"data:audio/wav;base64,YXVkaW8="}"#;
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let (text, playback) = read_aloud_ends(&mut messages).await;
+        assert_eq!(playback, Some(false), "{what}");
+        assert!(
+            text.contains(&format!("[voice] playback_command {what}")),
+            "{text}"
+        );
+        let contact = relay_contact_within(&listener, Duration::from_millis(100))
+            .await
+            .unwrap();
+        assert_eq!(contact, None, "{what}: the second sentence went out");
+    }
+}
