@@ -4,6 +4,43 @@
 
 ## 2026-12-28
 
+### A flight recording holds whole screens, and a player interprets them
+
+**Decision.** The recorder composes the finished rows above the input area and the live rows into one screen
+([`recording.rs`](../../crates/talaria-tui/src/terminal/recording.rs)) and writes what changed, with a whole screen after at
+most 64 changes. `talaria flight replay` rebuilds the screens with a small interpreter of its own
+([`recorded.rs`](../../crates/talaria-tui/src/terminal/recorded.rs)) and draws them as cells in the alternate screen. No byte of a
+recording goes to the terminal.
+
+**Rationale.** A recording was never what the person saw: each redraw cleared the finished rows above the input area. A player that passes the
+recording on to the terminal would let a tool's output, or a file somebody sent, change the title, the clipboard or the modes
+of the terminal. It could not cut a screen that is wider than the window either.
+
+**Consequence.** Older recordings are recognised by the records that hold finished rows alone, and the player puts those
+rows back above the live ones. Where the live rows began is not in them. The player takes the first row that was drawn,
+and one row more above the message box and the logo. Playback has no colours, because the recorder never kept them. When
+a window grows or gets narrower, terminals differ in which finished rows they pull back or wrap anew, and Talaria does
+not know. The recording follows the assumption of the program, so finished rows can stand higher or lower there than
+they did.
+
+**Rejected.** Recording the bytes that go to the terminal: a draft and a secret would be in them, in pieces that nobody can
+find. A complete terminal emulator in the program: it would be there for the few sequences that Talaria writes.
+
+**Revisit when.** Recordings keep colours, or people want to play recordings of other programs that use more sequences.
+
+### A clip shows all it contains before it is written
+
+**Decision.** `talaria flight clip` writes an asciicast v2 that begins with the whole screen of its first moment. The preview is
+made by playing the bytes that will be written, and lists every distinct line and every note, never shortened
+([`clip.rs`](../../crates/talaria-tui/src/replay/clip.rs)). It asks for `yes`. It uploads nothing and offers no link.
+
+**Rationale.** Only credentials are removed from a recording. What else must not leave the computer, only the person can say,
+and only of lines that were shown. A preview from another source than the file could miss some.
+
+**Consequence.** The preview of a long clip is long. Version 2 instead of 3, because more players read it.
+
+**Revisit when.** Players in common use read version 3.
+
 ### The Inbox: a run is read when it is open, no timer, and a question before the first reply
 
 **Decision.** Four things about [finished runs in `/cron`](../terminal-ui.md#finished-runs-in-the-inbox) (#888), the third

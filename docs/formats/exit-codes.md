@@ -78,6 +78,15 @@ function that selects its status.
 | `flight` | 0 | The recording operation succeeded or its reader closed the pipe. | [offline_setup_and_flight_exit_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `flight` | 1 | Recording, file or export failure. | [offline_setup_and_flight_exit_codes](../../crates/talaria-cli/tests/docs.rs) |
 | `flight` | 2 | Invalid options or conflicting selectors. | [fork_refuses_missing_source_and_conflicting_selectors](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 0 | Played until you ended it. | [replay_steps_pauses_jumps_and_says_when_there_is_nothing_more](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 1 | The flight holds no screens, or it has no such moment. | [replay_reports_missing_cast_for_metadata_flight_with_exit_1](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 2 | Invalid arguments or no terminal. | [replay_reports_missing_cast_for_metadata_flight_with_exit_1](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 129 | The terminal hung up. | [every_way_out_of_replay_leaves_the_terminal_as_it_was](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 130 | An interrupt signal. The Ctrl+C key ends with 0. | [every_way_out_of_replay_leaves_the_terminal_as_it_was](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight replay` | 143 | Termination signal. | [every_way_out_of_replay_leaves_the_terminal_as_it_was](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight clip` | 0 | Wrote the clip. | [clip_preview_prints_lines_and_writes_nothing_without_yes](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight clip` | 1 | Confirmation declined, no such part, no screens or file operation failed. | [clip_refuses_inside_store_and_existing_output](../../crates/talaria-cli/tests/flight_cli.rs) |
+| `flight clip` | 2 | Invalid arguments or no terminal without `--yes`. | [clip_refuses_non_tty_without_yes_with_exit_2](../../crates/talaria-cli/tests/flight_cli.rs) |
 | `flight report` | 0 | Wrote the report, even if a diagnostic check failed. | [report_preview_lists_sections_and_writes_nothing_without_yes](../../crates/talaria-cli/tests/flight_cli.rs) |
 | `flight report` | 1 | Confirmation declined, recording unavailable or file operation failed. | [report_rechecks_the_output_folder_after_confirmation](../../crates/talaria-cli/tests/flight_cli.rs) |
 | `flight report` | 2 | Invalid arguments or no terminal without `--yes`. | [report_refuses_without_terminal_or_yes](../../crates/talaria-cli/tests/flight_cli.rs) |

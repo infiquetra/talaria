@@ -202,6 +202,34 @@ The list shows the newest 20 flights and reports how many were omitted. Use
 
 Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording.
 
+To see what the screen showed at that moment, play the recording. It starts at the beginning, or where you say.
+
+```bash
+talaria flight replay --last --error
+talaria flight replay --last --at 12:30
+talaria flight replay --last --mark "wrong file"
+```
+
+Space pauses. Left and Right step from screen to screen, `+` and `-` change the speed, and `e`, `a` and `m` jump to the
+next error, approval and mark. Press `q` to end. The last line shows the time, the speed and these keys
+([all of them](keybindings.md#playing-a-recording)). A pause of more than two seconds is shortened, and the line says so.
+In a window that is smaller than the recorded one you see its top left part.
+
+While you were typing, and while something private was on the screen, the recording holds no text, and the player says that
+it was hidden. Recordings show plain text without colours.
+
+To show somebody that moment, cut it out into a file of its own.
+
+```bash
+talaria flight clip --last --error --out moment.cast
+talaria flight clip --last --from 12:00 --to 13:30 --out moment.cast
+```
+
+With a moment, such as `--error`, `--mark` or `--at`, the clip holds the ten seconds before and after it. Change that with
+`--before` and `--after`. Talaria first shows how long the clip is, every line that appears in it and the notes of its marks.
+Read them: only credentials are removed. Type `yes` to write the file, or pass `--yes` in a script. Nothing is uploaded.
+Play the file with `talaria flight replay moment.cast`, or with another player for asciicast files.
+
 To prepare a file for a public bug report, run the following command. Replace
 `--last` with a flight identifier if the problem happened in an earlier session.
 

@@ -61,6 +61,18 @@ are `o` for output, `r` for resize, `m` for marker and `x` for exit. Both stream
 are uncompressed and append-only. After a process interruption, readers can consume
 complete lines before a partial final line. [Asciicast v3](https://docs.asciinema.org/manual/asciicast/v3/)
 
+Each `o` record of an interactive session holds one screen as plain text, or what changed since the record before it:
+finished rows that scroll up, and the rows that are different now. A whole screen, which starts with `ESC [2J`, follows after
+at most 64 changes, after a resize and after a record that was lost. While a draft or a private view is on the screen, the
+record is a screen with nothing but `[redacted]` in its first row. A finished row that must not be recorded is `[redacted]`
+as well.
+
+Recordings of Talaria 0.9.8 and earlier are different. Every record that starts with `ESC [2J` holds only the input area
+and the rows near it, and the finished rows are records of their own: a move to the last row, then CR LF and the text of
+each row, and no further escape sequence. The next record clears them, although they stayed on the terminal. To show
+such a screen, keep the finished rows and put the last ones above the first row that the record draws. One blank row
+lies between when that row is the top of the message box, in a terminal with 16 rows or more, or the top of the logo.
+
 ## Capture modes and redaction
 
 The writer accepts events and blobs prepared by the flight redactor. Producers supply
@@ -113,6 +125,8 @@ fixture directory can be new or empty.
 | `causal` | The selected event first, followed by connected causes, effects, span peers and request peers in order of distance |
 | `slice` | Events in write order within inclusive sequence, Unix millisecond or turn bounds |
 | `tail` | Newline-delimited events starting at the beginning, followed by new appends while a writer owns the lock |
+| `replay` | Play the recorded screens in this terminal. See [playback](#playback) |
+| `clip` | Preview a part of the recorded screens and confirm before saving it as a file of its own. See [clips](#clips) |
 | `status` | Counts and bytes by pin state, active writers and configured ring thresholds (`max_bytes`, `max_age_days`, `max_pinned_bytes`) |
 | `report` | Preview a scrubbed recording with current diagnostics and confirm before saving a new local file |
 | `purge` | Inactive flights selected by `--all` or age such as `--older-than 7d`. Preview with `--dry-run`. Pinned flights require `--include-pinned`. |
@@ -141,6 +155,44 @@ rounded up. Reports reserve space for event names before expanding payloads,
 screen rows and blob previews. The `omitted` count is the number of excluded
 events. For a very small budget, the result contracts to the anchor sequence.
 A budget too small to represent that number produces an error.
+
+## Playback
+
+`talaria flight replay [FLIGHT | FILE]` plays `terminal.cast`, or a clip or another asciicast of version 2 or 3 by its path. One of
+these selects where it starts:
+
+| Selector | Start |
+| --- | --- |
+| `--at TIME` | A time since the start: `90` and `90s` (seconds), `1:30`, `1:02:03`, `1m30s` or `1500ms`. A Unix time in milliseconds works too. |
+| `--error`, `--around-error` | The first error |
+| `--mark [MARK]`, `--at-mark [MARK]` | The latest bookmark, or a sequence number, a one-based index or a label |
+| `--at-seq SEQ`, `--at-turn TURN` | An event, or the start of a turn |
+
+The player reads the recording from its start and rebuilds the screen of the chosen moment, so it is complete there too. An error, an
+approval or a bookmark is shown with the first screen that follows it within a second. The text of a recording is never passed to the
+terminal. The player interprets the movements, the clearing and the scrolling, ignores colours and every other control sequence,
+and draws characters. It draws at most 1,000 columns and 500 rows. In recordings of Talaria 0.9.8 and earlier it puts the finished
+rows back above the input area.
+
+A recording that ends within a line or has a line that cannot be read plays up to there, and the player says so. Without screens,
+the command exits with 1 and says why: metadata only, turned off, or recorded by an older version. Without a terminal it exits
+with 2. It writes nothing and records no flight of its own.
+
+## Clips
+
+`talaria flight clip [FLIGHT | FILE] --out FILE` writes a part of the recorded screens as an
+[asciicast v2](https://docs.asciinema.org/manual/asciicast/v2/). The selectors of `replay` choose a moment, with `--before` and
+`--after` around it (10 seconds each by default). `--from TIME` and `--to TIME`, or `--from-seq`, `--to-seq`, `--from-ms`, `--to-ms` and
+`--turn`, choose a beginning and an end. Without any of them the clip is the whole recording.
+
+The header has the `width` and `height` that the window had at the beginning of the clip, and the first record is the whole screen of
+that moment. Records are `[seconds, "o" | "r" | "m", data]`, with the seconds counted from the start of the clip. The last screen
+is repeated at the end, so other players keep the length. The object `talaria` in the header has the times of the errors
+and approvals in the clip as `errors_ms` and `approvals_ms`. Other players ignore it. The clip has no gateway frames and no events.
+
+The preview has the length, the number of frames, every distinct line and every note, never shortened. It is made from the bytes
+that are then written. Without a terminal, `--yes` is required. The file must be new and outside the flight store, and only you can
+read it (Unix mode `0600`).
 
 ## Exports and regression fixtures
 

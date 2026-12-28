@@ -130,9 +130,8 @@ use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
 };
 use talaria_tui::terminal::{
-    InlineTerminal, InputThread, ScrollbackZone, TerminalError, TerminalFeatures, TerminalGuard,
-    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup_full, spawn_input,
-    terminal_size,
+    InlineTerminal, InputThread, ScreenCast, ScrollbackZone, TerminalError, TerminalFeatures,
+    TerminalGuard, ZonedLines, probe_startup_full, spawn_input, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -283,7 +282,11 @@ struct ScreenFlight {
     drawn_overlay: &'static str,
     input_seq: Option<u64>,
     frame_revision: u64,
-    last_cast: Option<String>,
+    /// What the recording shows now.
+    shown: ScreenCast,
+    /// The frame on the terminal holds a draft or a private view. It stays there until the
+    /// next one is drawn, also when the draft is gone.
+    withheld_frame: bool,
     milestones: Vec<&'static str>,
 }
 
@@ -301,7 +304,8 @@ impl ScreenFlight {
             drawn_overlay: "composer",
             input_seq: None,
             frame_revision: 0,
-            last_cast: None,
+            shown: ScreenCast::default(),
+            withheld_frame: false,
             milestones: vec!["startup"],
         }
     }
@@ -320,6 +324,23 @@ impl ScreenFlight {
             event = event.with_cast(cast);
         }
         self.writer.enqueue(event)
+    }
+
+    /// Whether the frame on the terminal must not be recorded: it holds something private, or
+    /// it was drawn since the last look at what it holds.
+    fn withholds<W: io::Write>(&self, terminal: &InlineTerminal<W>) -> bool {
+        self.withheld_frame || terminal.frame_revision() != self.frame_revision
+    }
+
+    /// Record what the screen shows now. The next record is a whole screen when this one is
+    /// lost.
+    fn record_screen(&mut self, cast: CastEvent) {
+        if self
+            .record(FlightEvent::new("screen.output"), Some(cast))
+            .is_none()
+        {
+            self.shown.lost();
+        }
     }
 
     fn keyframe<W: io::Write>(
@@ -2537,22 +2558,44 @@ impl<W: io::Write> TuiScreen<W> {
         if chunks.is_empty() {
             return;
         }
-        let cast = self.flight.as_ref().and_then(|flight| {
-            let flat: Vec<Line<'static>> = chunks
+        let withheld = self.flight.as_ref().is_some_and(|flight| {
+            flight.private_submission || hermes_client::record::flight_content_hidden()
+        });
+        if withheld {
+            let _ = self.terminal.commit_withheld(chunks);
+            self.record_shown_screen();
+            return;
+        }
+        let rows: Vec<Line<'static>> = if self.flight.as_ref().is_some_and(|flight| flight.cast) {
+            chunks
                 .iter()
                 .flat_map(|chunk| chunk.lines.iter().cloned())
-                .collect();
-            (flight.cast
-                && !flat.is_empty()
-                && !flight.private_submission
-                && !hermes_client::record::flight_content_hidden())
-            .then(|| flight_cast_scrollback(&flat, self.rows))
-        });
+                .collect()
+        } else {
+            Vec::new()
+        };
         if self.terminal.commit_zoned(chunks).is_ok()
-            && let (Some(flight), Some(cast)) = (&mut self.flight, cast)
+            && !rows.is_empty()
+            && let Some(flight) = &mut self.flight
         {
-            flight.record(FlightEvent::new("screen.output"), Some(cast));
-            flight.last_cast = None;
+            // The rows and the screen that follows them are one record: a player shows no
+            // screen in between that nobody saw.
+            let withhold = flight.withholds(&self.terminal);
+            let cast = flight
+                .shown
+                .commit(&rows, self.terminal.cast_screen(withhold));
+            flight.record_screen(cast);
+        }
+    }
+
+    /// Record the screen as it is now, unless the recording shows it already.
+    fn record_shown_screen(&mut self) {
+        let Some(flight) = self.flight.as_mut().filter(|flight| flight.cast) else {
+            return;
+        };
+        let withhold = flight.withholds(&self.terminal);
+        if let Some(cast) = flight.shown.frame(self.terminal.cast_screen(withhold)) {
+            flight.record_screen(cast);
         }
     }
 
@@ -6487,19 +6530,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             flight.frame_revision = revision;
             // Successive unfinished drafts expose text before there is a complete field to
             // redact. Cast playback keeps their timing without storing incremental text.
-            let screen = self
-                .terminal
-                .flight_snapshot("frame", flight.private_frame || !self.composer.is_empty());
-            let CastEvent::Output(output) = flight_cast_output(&screen) else {
-                return;
-            };
-            if flight.last_cast.as_ref() != Some(&output) {
-                flight.last_cast = Some(output.clone());
-                flight.record(
-                    FlightEvent::new("screen.output"),
-                    Some(CastEvent::Output(output)),
-                );
-            }
+            flight.withheld_frame = flight.private_frame || !self.composer.is_empty();
+            self.record_shown_screen();
         }
     }
 
@@ -8716,8 +8748,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ));
         let width = self.terminal.viewport().width;
         let rows = talaria_tui::history::committed_text_rows(lines, width);
-        // Write directly to the terminal without emitting flight cast scrollback frames.
-        let _ = self.terminal.commit_lines(rows);
+        // A recording shows only that rows were withheld here.
+        let _ = self.terminal.commit_withheld(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines: rows,
+        }]);
+        self.record_shown_screen();
     }
 
     fn commit_context(&mut self, block: &ContextBlock) {
@@ -9804,6 +9840,13 @@ fn session(
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
     terminal.set_inline_theme(inline_canvas, false);
+    if config.flight.cast
+        && writer
+            .as_ref()
+            .is_some_and(|writer| writer.mode() == FlightMode::Full)
+    {
+        terminal.remember_history();
+    }
     let (sender, receiver) = mpsc::unbounded_channel();
     let color = theme.color;
     let checklist_style = checklist_style(&theme);

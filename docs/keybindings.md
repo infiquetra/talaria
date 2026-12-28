@@ -500,6 +500,17 @@ When a command approval card has focus (with an empty composer draft and after i
 
 While your answer is on its way to Hermes, the card shows `sending once…` and takes no more answers. What you type then goes to the message box: letters and pasted text at once, and digits and spaces as soon as you have begun a text. `Enter` and `Esc` do nothing until Hermes has the answer, so you cannot answer the next card or send an unfinished message by accident. If a card that asks for a password follows, `Enter` does not send the text you have begun, as it may be that password: clear it, then type the password at the card. That card can take a moment to come. Until then the first `Enter` sends nothing and tells you so; press it again to send the text as a message.
 
+## Playing a recording
+
+`talaria flight replay` has keys of its own. They cannot be changed in the settings.
+
+- `Space` pauses and plays. At the end it starts again.
+- `Left` and `Right` step to the screen before and after, and pause.
+- `+` and `-` change the speed, from a quarter to 32 times.
+- `e`, `a` and `m` jump to the next error, approval and mark, and pause. Without a further one, a sentence says so.
+- `Home` and `End` go to the beginning and the end.
+- `q`, `Esc` and `Ctrl+C` end it.
+
 ## Per-screen bindings
 
 The key sheet also lists the keys of capabilities, scheduled jobs, connectors, settings,
