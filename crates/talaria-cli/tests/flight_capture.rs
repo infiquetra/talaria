@@ -790,3 +790,94 @@ async fn child_process_streams_cap_at_256kib_with_truncation_metadata() {
             .all(|text| !text.contains("synthetic-child-secret"))
     );
 }
+
+/// What a terminal shows after every record up to `at_ms`, by an emulator of its own.
+fn recorded_screen(dir: &Path, at_ms: u64) -> Vec<String> {
+    let rows = lines(&dir.join("terminal.cast"));
+    let side = |name: &str| u16::try_from(rows[0]["term"][name].as_u64().unwrap()).unwrap();
+    let mut emulator = vt100::Parser::new(side("rows"), side("cols"), 0);
+    let mut at = 0.0;
+    for row in &rows[1..] {
+        at += row[0].as_f64().unwrap() * 1000.0;
+        if at.round() > at_ms as f64 {
+            break;
+        }
+        let data = row[2].as_str().unwrap();
+        match row[1].as_str().unwrap() {
+            "o" => emulator.process(data.as_bytes()),
+            "r" => {
+                let (cols, rows) = data.split_once('x').unwrap();
+                emulator
+                    .screen_mut()
+                    .set_size(rows.parse().unwrap(), cols.parse().unwrap());
+            }
+            _ => {}
+        }
+    }
+    screen_rows(emulator.screen())
+}
+
+fn screen_rows(screen: &vt100::Screen) -> Vec<String> {
+    let (_, cols) = screen.size();
+    screen
+        .rows(0, cols)
+        .map(|row| row.trim_end().to_owned())
+        .collect()
+}
+
+/// The screen as it stands, with the time since the flight began.
+fn live_screen(terminal: &support::Terminal, started: u64) -> (u64, Vec<String>) {
+    terminal.settle();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    (
+        u64::try_from(now.as_millis()).unwrap() - started,
+        screen_rows(&terminal.screen()),
+    )
+}
+
+#[test]
+fn recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size() {
+    let (home, _gateway, mut terminal) = interactive(&[]);
+    let dir = flight(home.path());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let started = manifest["started_at_ms"].as_u64().unwrap();
+    let mut live = vec![live_screen(&terminal, started)];
+    for (line, answer) in [
+        ("/no-such-command", "/no-such-command"),
+        ("/mark first", "first"),
+        ("/theme no-such-theme", "no-such-theme"),
+        ("/another-unknown one two", "/another-unknown"),
+    ] {
+        type_line(&mut terminal, line);
+        assert!(terminal.wait_for_text(answer, WAIT));
+        live.push(live_screen(&terminal, started));
+    }
+    // Enough finished rows to push the first ones off the screen.
+    for turn in 0..12 {
+        type_line(&mut terminal, &format!("/unknown-{turn}"));
+        live.push(live_screen(&terminal, started));
+    }
+    terminal.resize(24, 100);
+    std::thread::sleep(Duration::from_millis(400));
+    type_line(&mut terminal, "/unknown-after-the-new-size");
+    live.push(live_screen(&terminal, started));
+    end(terminal);
+
+    assert!(
+        live.iter()
+            .all(|(_, rows)| rows.iter().any(|row| !row.is_empty()))
+    );
+    for (at, rows) in live {
+        let recorded = recorded_screen(&dir, at);
+        assert_eq!(
+            recorded,
+            rows,
+            "at {at} ms the recording shows\n{}\nand the terminal showed\n{}",
+            recorded.join("\n"),
+            rows.join("\n"),
+        );
+    }
+}

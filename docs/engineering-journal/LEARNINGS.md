@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A recording is right only when it is compared with the screen
+
+**Evidence.** `recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size` in
+`crates/talaria-cli/tests/flight_capture.rs` plays the recording of a session through a terminal emulator and compares it with
+the terminal of the session at the same times. With the old recorder it fails at the first screen: ten rows of the
+conversation are blank in the recording. The tests that were there looked for words in the recording, and found them.
+
+**Mechanism.** Talaria draws only the rows around the input area. The finished rows above belong to the terminal and scroll by
+themselves. The recorder wrote each redraw as a cleared screen with the live rows on it, which removed the finished rows that
+the record before had just added.
+
+**Generalizable rule.** Test a recording by playing it and comparing whole screens with what the person saw at that time.
+
 ## 2026-12-27 — Whoever loses a race has to look at what won it
 
 **Evidence.** `a_stop_is_the_same_wherever_the_run_is_killed` in
