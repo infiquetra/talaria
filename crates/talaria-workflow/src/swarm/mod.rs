@@ -4,6 +4,7 @@
 //! feeds it and starts what it asks for. The journal feeds it the same deliveries to write the
 //! [`board`]. So `journal.jsonl` alone decides what happened and in which order.
 
+pub mod added;
 pub mod board;
 mod brief;
 pub mod charter;

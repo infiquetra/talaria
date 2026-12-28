@@ -14,6 +14,7 @@ use running_out::{FinalAnswer, NOT_FINISHED};
 
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
+    added::Addition,
     board::Post,
     brief::{self, Order, Reply},
     charter::{Charter, Place, Role, Route, Step, Who},
@@ -38,6 +39,7 @@ use crate::{
     worktree::{own_saved_branch_in, saved_branch_in},
 };
 
+mod adding;
 mod judging;
 mod moving;
 mod noting;
@@ -469,6 +471,8 @@ pub struct Swarm {
     raises: Vec<String>,
     /// The moves that it knows, by their ids.
     moves: Vec<String>,
+    /// The models that the person wanted to add, and whether the charter has them.
+    additions: Vec<(Addition, bool)>,
     /// The ids of the notes that it could not take.
     refused: Vec<String>,
     /// The notes that the coordinator's current turn got.
@@ -555,6 +559,7 @@ impl Swarm {
             stops: Vec::new(),
             raises: Vec::new(),
             moves: Vec::new(),
+            additions: Vec::new(),
             refused: Vec::new(),
             reading_notes: Vec::new(),
             answer: String::new(),
@@ -2293,6 +2298,10 @@ impl Swarm {
         let not_read = self.not_read();
         if !not_read.is_empty() {
             result["notes_not_read"] = json!(not_read);
+        }
+        let added = self.added_models();
+        if !added.is_empty() {
+            result["added_models"] = json!(added);
         }
         result
     }

@@ -1,6 +1,9 @@
 use crate::staffing::{Limits, PriceBook, ProviderLimits, RosterError, RunBudget, StaffingTable};
 use serde::Serialize;
 use std::{collections::BTreeMap, time::Duration};
+/// How long nothing starts at a provider whose limit was reached, when nobody says until when.
+pub(crate) const COOLDOWN: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchedulerConfig {
     pub run_profile: String,
@@ -43,7 +46,7 @@ impl SchedulerConfig {
             providers: t.providers.clone(),
             budget,
             prices,
-            cooldown: Duration::from_secs(60),
+            cooldown: COOLDOWN,
             roster_min_interval: Duration::from_secs(30),
             starts: Starts::default(),
         }

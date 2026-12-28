@@ -62,7 +62,7 @@ Type `/resume` in Talaria to open the session picker. When Hermes supports folde
 
 Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing. On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
 
-Press S in the picker to see the conversations of Claude Code, and S again for those of Codex. You can read the end of one and [go on with a copy of it in Hermes](coming-from-other-agents.md#go-on-with-an-old-conversation).
+Press `s` in the picker to see the conversations of Claude Code, and `s` again for those of Codex. You can read the end of one and [go on with a copy of it in Hermes](coming-from-other-agents.md#go-on-with-an-old-conversation).
 
 ## Working in a session
 
@@ -71,6 +71,10 @@ Use the [keybinding reference](keybindings.md) for composer editing, approvals a
 Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it. A search such as `/bell` also finds [settings of Hermes](terminal-ui.md#settings-in-the-slash-list), below the commands.
 
 To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
+
+### What Hermes has learned
+
+Hermes keeps memories and skills from your conversations. `/memory-settings`, then Tab, opens [Learned](terminal-ui.md#what-hermes-has-learned), which lists them. Enter shows the whole text, `e` corrects it in your editor, and `d` removes it after a question. A memory is gone for good. A skill goes to Hermes's archive, and `hermes curator restore <name>` brings it back.
 
 ### Rewind
 

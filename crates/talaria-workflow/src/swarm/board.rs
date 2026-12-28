@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Asked, Decision, SwarmOutcome, SwarmTurn,
+    added::Addition,
     charter::{Charter, Route},
     land::Landed,
     limits::{Limits, Raise},
@@ -200,6 +201,14 @@ pub enum Post {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
+    /// The person let a role use one more model, by `you`.
+    Addition {
+        #[serde(flatten)]
+        addition: Addition,
+        /// Why that changes nothing.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
     /// A member has these notes in the turn that starts now.
     Read {
         notes: Vec<String>,
@@ -329,6 +338,7 @@ impl Ledger {
             Wish::Stop(stop) => swarm.stopped(stop),
             Wish::Raise(raise) => swarm.raised(raise),
             Wish::Shift(shift) => swarm.shifted(shift),
+            Wish::Addition(addition) => swarm.added(addition),
         };
         let number = *number;
         self.write(number, actions)

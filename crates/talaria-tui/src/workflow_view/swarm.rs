@@ -954,6 +954,25 @@ fn trouble(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<(String, boo
     if let Some(ended) = stuck {
         return Some((format!("✗ {}", ended.reason), true));
     }
+    if let Some(short) = state.short_of_models()
+        && let Some(charter) = &facts.board.charter
+    {
+        let short = short.words(charter);
+        let lines = match keys.of(&[Action::ProgressModel]) {
+            Some(key) => [
+                format!("{short} · {key} adds another"),
+                format!("{short} · {key}"),
+                format!("No open model · {key} adds one"),
+            ],
+            None => [
+                format!("{short} · talaria workflow add-model adds another"),
+                format!("{short} · talaria workflow add-model"),
+                "No open model · talaria workflow add-model".to_owned(),
+            ],
+        };
+        let line = lines.into_iter().find(|line| line.width() <= width.into());
+        return line.map(|line| (line, true));
+    }
     if let Some(low) = state.runs_low()
         && let Some(key) = keys.of(&[Action::ProgressRaise])
     {
@@ -974,8 +993,8 @@ type Hint = (String, &'static str, u8);
 fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<Hint>; 2] {
     use Action::{
         CloseView, CycleFilter, OpenAgent, PauseRun, ProgressDetails, ProgressDown, ProgressLeft,
-        ProgressNote, ProgressRaise, ProgressRight, ProgressStep, ProgressUp, ProgressViewResult,
-        Steer, StopAgent, StopRun,
+        ProgressModel, ProgressNote, ProgressRaise, ProgressRight, ProgressStep, ProgressUp,
+        ProgressViewResult, Steer, StopAgent, StopRun,
     };
     let state = facts.state;
     let view = &state.swarm;
@@ -1041,6 +1060,8 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
         if facts.can_note() {
             second.push(bound(&[ProgressNote], "Note", rank));
             second.push(bound(&[ProgressRaise], "Limits", rank + 1));
+            // Where it matters most, the line above names this key.
+            second.push(bound(&[ProgressModel], "Model", 9));
         }
     } else {
         second.push(bound(&[ProgressViewResult], "Result", rank));

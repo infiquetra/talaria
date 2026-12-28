@@ -25,6 +25,8 @@ mod swarm_comb;
 mod swarm_lists;
 #[path = "integration/swarm_long_texts.rs"]
 mod swarm_long_texts;
+#[path = "integration/swarm_model.rs"]
+mod swarm_model;
 #[path = "integration/swarm_note.rs"]
 mod swarm_note;
 #[path = "integration/swarm_raise.rs"]
@@ -166,6 +168,8 @@ mod markdown_vt100;
 mod mcp_props;
 #[path = "integration/mcp_render.rs"]
 mod mcp_render;
+#[path = "integration/memory_learned_render.rs"]
+mod memory_learned_render;
 #[path = "integration/memory_render.rs"]
 mod memory_render;
 #[path = "integration/mention_popup.rs"]

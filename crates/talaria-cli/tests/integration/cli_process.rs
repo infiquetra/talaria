@@ -13,19 +13,6 @@ use support::{Launch, Terminal, cooked_mode, local_flags, signal};
 const FIRST_FRAME_BOUND: Duration = Duration::from_millis(500);
 const COMPOSER_ROW: &str = "Type a message";
 
-/// Type a line and press Enter once the text is on the screen. Text that arrives in one burst is
-/// a paste to the composer, and an Enter inside the burst is part of it and adds a line, so a
-/// person's separate Enter is sent separately here too.
-fn type_line(terminal: &mut Terminal, text: &str) {
-    terminal.type_keys(text);
-    assert!(
-        terminal.wait_for_text(text, Duration::from_secs(10)),
-        "{text:?} was not drawn:\n{}",
-        terminal.screen_text()
-    );
-    press_enter(terminal);
-}
-
 fn press_enter(terminal: &mut Terminal) {
     std::thread::sleep(Duration::from_millis(250));
     terminal.type_keys("\r");
@@ -247,7 +234,7 @@ fn first_frame_before_the_gateway_answers_and_typing_is_kept() {
         "the mock answered early"
     );
 
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(5));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
 }
@@ -293,7 +280,7 @@ fn continue_asks_git_for_the_top_level_after_the_first_frame() {
     assert_eq!(resume.params["workspace"], "/work/proj");
     assert_eq!(resume.params["latest"], "tui");
 
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(8));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
     gateway.assert_no_violations();
@@ -309,7 +296,7 @@ fn quit_restores_terminal_and_prints_resume_hint() {
         .args(&["--no-ensure", "--profile", "fixture"])
         .spawn();
     first_frame(&mut terminal);
-    type_line(&mut terminal, "What files are in this directory?");
+    terminal.type_line("What files are in this directory?");
     let submit = gateway
         .wait_request("prompt.submit", 0, Duration::from_secs(5))
         .unwrap_or_else(|| panic!("no prompt was sent:\n{}", terminal.screen_text()));
@@ -320,7 +307,7 @@ fn quit_restores_terminal_and_prints_resume_hint() {
         terminal.screen_text()
     );
 
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(5));
     assert_eq!(
         screen.exit_code,
@@ -615,7 +602,7 @@ fn startup_shortcuts_survive_a_catalog_warning_until_the_first_message() {
     );
     check_opening(&terminal.screen_text());
 
-    type_line(&mut terminal, "hello");
+    terminal.type_line("hello");
     gateway
         .wait_request("prompt.submit", 0, limit)
         .expect("submitted message");
@@ -663,7 +650,7 @@ fn ctrl_o_close_redraws_inline_composer_immediately() {
         terminal.screen_text()
     );
 
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(5));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
 }
@@ -706,7 +693,7 @@ fn ctrl_o_close_redraws_workspace_composer_immediately() {
         terminal.screen_text()
     );
 
-    type_line(&mut terminal, "/quit");
+    terminal.type_line("/quit");
     let screen = terminal.finish(Duration::from_secs(5));
     assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
 }
@@ -756,7 +743,7 @@ fn kanban_footer_clicks_open_edit_and_close_the_filter() {
         .spawn();
     let limit = Duration::from_secs(5);
     assert!(terminal.wait_for_text(COMPOSER_ROW, limit));
-    type_line(&mut terminal, "/kanban");
+    terminal.type_line("/kanban");
     let click = |terminal: &mut Terminal, label: &str| {
         assert!(
             terminal.wait_for_text(label, limit),

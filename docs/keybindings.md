@@ -45,6 +45,7 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow note | N | Write a note to the swarm. It is read in the next turn of the selected member. | `workflow_note` |
 | Workflow raise | B | Raise the tokens, the money or the turns that the swarm may use. It asks first. | `workflow_raise` |
 | Workflow step | M | Move the selected piece to a stronger or weaker model, from its next turn. It asks first. | `workflow_step` |
+| Workflow model | U | Let the workers, the coordinator or the verifier use one more model. It asks first. | `workflow_model` |
 | Workflow stop agent | X | Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (`talaria workflow resolve`). | `workflow_stop_agent` |
 | Workflow restart | R | Restart the selected item. | `workflow_restart` |
 | Workflow pause | P | Pause or resume the run. | `workflow_pause` |
@@ -530,6 +531,18 @@ The key sheet also lists the keys of capabilities, scheduled jobs, connectors, s
 model roles, the route picker, memory, configure and the model picker, each with what it
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
+
+### What Hermes has learned
+
+These keys work on the tab [Learned](terminal-ui.md#what-hermes-has-learned) of `/memory-settings`.
+The keys that move, open, reload, copy, save and close are the `memory_*` keys of the tab beside it.
+The two tabs are never shown together, so a key can do one thing on each.
+
+- `e` (`learned_edit`) corrects the skill or memory in your editor.
+- `d` (`learned_delete`) removes the memory or archives the skill, after asking.
+
+In a long text, `PageUp`, `PageDown`, `Space`, `Home` and `End` scroll. Tab switches between the two
+tabs. A question takes `Left`, `Right`, `Tab`, `Enter` and `Esc`. These are fixed.
 
 ### Capabilities
 

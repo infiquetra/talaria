@@ -287,7 +287,7 @@ impl Place {
         }
         resumed.wait_with_output().unwrap()
     }
-    fn prompts(&self, part: &str) -> usize {
+    pub(crate) fn prompts(&self, part: &str) -> usize {
         let sent = self.gateway.requests("prompt.submit");
         sent.iter()
             .filter(|r| r.params["text"].as_str().unwrap().contains(part))
@@ -415,7 +415,7 @@ fn detached_hybrid_dag_and_swarm_run_survives_sigkill_and_resumes_identically() 
     );
 }
 
-const SWARM: &str =
+pub(crate) const SWARM: &str =
     "export const meta = {name: 'footer', description: 'Find out why the footer is drawn twice.'};
 return await swarm({
   charter: {goal: 'Find out why the footer is drawn twice.', criteria: ['The cause is named.']},
@@ -427,10 +427,10 @@ return await swarm({
 ";
 
 /// A run of [`SWARM`] whose worker is at work, and the worker's folder.
-fn with_a_worker(place: &Place) -> (Runner, PathBuf) {
+pub(crate) fn with_a_worker(place: &Place) -> (Runner, PathBuf) {
     with_a_worker_of(place, SWARM)
 }
-fn with_a_worker_of(place: &Place, text: &str) -> (Runner, PathBuf) {
+pub(crate) fn with_a_worker_of(place: &Place, text: &str) -> (Runner, PathBuf) {
     let script = place.path("swarm.js");
     fs::write(&script, text).unwrap();
     let runner = Runner(place.start_script(&script));
@@ -864,6 +864,7 @@ fn the_limits_are_raised_from_the_command_line() {
     // It is a revision of these numbers and no others.
     let (code, said) = raise(&["--turns", "91", "--charter-revision", revision]);
     assert!(code == 1 && said.contains("Nothing was raised"), "{said}");
+    assert!(said.contains("\nRevision: "), "on its own line: {said}");
     let (code, said) = raise(&["--turns", "90", "--charter-revision", revision, "--json"]);
     assert_eq!(code, 0, "{said}");
     let line = said.lines().find(|line| line.starts_with('{')).unwrap();
@@ -923,6 +924,7 @@ fn a_piece_is_moved_from_the_command_line() {
         &revision.replace(&revision[..1], "x"),
     ]);
     assert!(code == 1 && said.contains("Nothing was moved"), "{said}");
+    assert!(said.contains("\nRevision: "), "on its own line: {said}");
     let (code, said) = step(&["2", "--charter-revision", revision, "--json"]);
     assert_eq!(code, 0, "{said}");
     let line = said.lines().find(|line| line.starts_with('{')).unwrap();

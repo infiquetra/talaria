@@ -1,4 +1,6 @@
 //! Provider identity, setup methods and presentation facts for the shared picker.
+use crate::this_computer::OnlyHere;
+
 use super::{AccountStatus, EnvRow, ProvidersState, ProvidersTab, keys, text};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,11 +70,20 @@ pub(super) fn key(state: &ProvidersState, slug: &str) -> Option<EnvRow> {
         .cloned()
         .or_else(|| {
             let p = keys::option(state, slug)?;
-            if p.auth_type.as_deref() != Some("api_key") {
-                return None;
-            }
+            let env_var = match p.auth_type.as_deref() {
+                Some("api_key") => p.key_env.as_ref().filter(|v| !v.is_empty())?.clone(),
+                // Hermes does not say how a ready provider was set up, and its list of keys can't
+                // be read on a remote. It refuses a key for a provider that takes an account.
+                None if state.remote.is_some()
+                    && p.authenticated == Some(true)
+                    && p.is_user_defined != Some(true) =>
+                {
+                    String::new()
+                }
+                _ => return None,
+            };
             Some(EnvRow {
-                env_var: p.key_env.as_ref().filter(|v| !v.is_empty())?.clone(),
+                env_var,
                 slug: slug.into(),
                 label: name(state, slug),
                 primary: true,
@@ -197,14 +208,23 @@ fn provider(state: &ProvidersState, slug: &str, tab: ProvidersTab) -> BrowseRow 
             }
         ));
     }
+    if let Some(remote) = &state.remote
+        && super::signs_in(state, slug)
+    {
+        details.push(OnlyHere::AccountSignIn.sentence(remote));
+    }
     if let Some(row) = key_row {
-        details.push(format!("Key setting: {}", row.env_var));
-        details.push(format!(
-            "{} · {} · {}",
-            row.label,
-            row.env_var,
-            keys::status(state, &row)
-        ));
+        if row.env_var.is_empty() {
+            details.push(format!("{} · {}", row.label, keys::status(state, &row)));
+        } else {
+            details.push(format!("Key setting: {}", row.env_var));
+            details.push(format!(
+                "{} · {} · {}",
+                row.label,
+                row.env_var,
+                keys::status(state, &row)
+            ));
+        }
     }
     if let Some(p) = keys::option(state, slug) {
         if let Some(warning) = &p.warning {
@@ -240,6 +260,8 @@ fn header(label: &str) -> BrowseRow {
 pub fn view(state: &ProvidersState) -> BrowseView {
     let mut rows = Vec::new();
     let mut slugs = Vec::new();
+    // A tab that needs the dashboard routes has no rows on a remote; its banner says why.
+    let closed = state.closed_tab().is_some();
     match state.tab {
         ProvidersTab::All => {
             if let Some(options) = &state.options {
@@ -312,7 +334,7 @@ pub fn view(state: &ProvidersState) -> BrowseView {
     } else {
         rows.extend(providers);
     }
-    if matches!(state.tab, ProvidersTab::All | ProvidersTab::Endpoints) {
+    if !closed && matches!(state.tab, ProvidersTab::All | ProvidersTab::Endpoints) {
         let mut endpoints = Vec::new();
         if text::matches(&state.filter, "+ Add an endpoint") {
             endpoints.push(BrowseRow {
@@ -320,7 +342,10 @@ pub fn view(state: &ProvidersState) -> BrowseView {
                 label: "+ Add an endpoint".into(),
                 status: None,
                 methods: vec![SetupMethod::Endpoint],
-                details: vec!["Add a user-defined endpoint; Enter opens its form".into()],
+                details: vec![match &state.remote {
+                    Some(remote) => OnlyHere::Endpoints.sentence(remote),
+                    None => "Add a user-defined endpoint; Enter opens its form".into(),
+                }],
             });
         }
         for endpoint in &state.endpoints.endpoints {

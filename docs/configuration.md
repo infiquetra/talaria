@@ -325,6 +325,8 @@ memory_reload = ["ctrl+r"]
 memory_copy = ["c"]
 memory_save = ['ctrl+s']
 memory_close = ["esc"]
+learned_edit = ["e"]
+learned_delete = ["d"]
 cron_new = ["ctrl+n"]
 cron_edit = ["ctrl+g"]
 cron_run_now = ["ctrl+t"]
@@ -587,7 +589,7 @@ an unavailable saved model is dropped. Hermes's profile default never changes.
 
 `/mcp` manages servers and sign-in; see the [terminal guide](terminal-ui.md#mcp-servers).
 
-`/memory-settings` opens memory providers and curator controls; see the [terminal guide](terminal-ui.md#memory-and-curator).
+`/memory-settings` opens memory providers and curator controls, and what Hermes has learned; see the [terminal guide](terminal-ui.md#memory-and-curator).
 `/connectors` and `/messaging` manage accounts and chat platforms; see the [terminal guide](terminal-ui.md#connectors-and-messaging).
 
 `/configure` reviews proposed changes. `talaria configure --dry-run` previews
@@ -609,7 +611,8 @@ yank, and put. The optional `toggle_vim` binding above has no default chord.
 
 `talaria capabilities` lists skills, toolsets or plugins. Scripts can use the
 [list format](formats/capabilities-v1.md) and [exit codes](formats/exit-codes.md).
-In a session, `/capabilities` also offers the skill hub.
+In a session, `/capabilities` also offers the skill hub. On a [remote gateway](remote-gateways.md#which-pages-work-remotely)
+its Plugins and Skill hub tabs work; Skills and Toolsets show the Hermes on this computer only.
 The `capabilities_*` bindings above apply in that overlay. Tab switches tabs, Space
 toggles the selected item, and Enter opens its detail. The hub and plugins also offer
 installation; review the displayed information and confirm with Y. X removes and U updates
@@ -625,7 +628,8 @@ categories, Enter edits, Space toggles a boolean, D selects the default, and U u
 selected field. Changes remain pending until A opens the review and Enter applies them.
 Talaria checks for outside changes first and reads every save back before reporting success.
 An outside change asks whether to keep yours or take theirs. A restart label explains when
-a saved value takes effect; most settings may need a gateway restart.
+a saved value takes effect; most settings may need a gateway restart. The page works with the Hermes on this
+computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 `/models` opens the profile's model roles (main model, fallbacks, helpers, subagents and
 Mixture of Agents presets); see [Model roles](model-roles.md).
@@ -850,6 +854,8 @@ to check the gateway. The selected profile defaults to `default` on the command 
 requires confirmation; `--yes` provides it for scripts. The [JSON format](formats/doctor-v1.md)
 describes the machine-readable report. [Exit codes](formats/exit-codes.md) are 0 for success, 1 for a failed check or
 restart, 2 for invalid arguments, 3 when restart confirmation requires a terminal or `--yes`, and 4 when confirmation is declined.
+`/doctor` works with the Hermes on this computer only. On a [remote gateway](remote-gateways.md#which-pages-work-remotely)
+it names the command that checks the remote, `talaria doctor --remote NAME`.
 
 For a local gateway, **Model** checks the selected profile's model route and credentials.
 An explicit failure exits 1. Check `hermes auth` or run `hermes setup` to repair the route.
@@ -1136,18 +1142,18 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 399 action names. The default block holds 365 of them: 364 set to their default
-keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 145 names that
+`[keys]` accepts 402 action names. The default block holds 367 of them: 366 set to their default
+keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 147 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
-The block leaves out the other 34:
+The block leaves out the other 35:
 
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
-- 25 names that only [keybindings](keybindings.md) lists.
+- 26 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 245 names, with what each one does. It leaves out the model
-picker names and the single-screen names, except for tables of the capabilities and scheduled jobs
-screens, so the two pages together cover all 399.
+[Keybindings](keybindings.md) lists 246 names, with what each one does. It leaves out the model
+picker names and the single-screen names, except for those of the capabilities screen, the scheduled
+jobs screen and the Learned tab, so the two pages together cover all 402.
 
 ### `editor`
 

@@ -1854,7 +1854,7 @@ impl PromptSection<'_> {
         let Some(card) = stack.cards.first() else {
             if let Some((_, failure)) = &stack.failure {
                 rows.capped(t::DIALOG_TITLE, &failure.title);
-                rows.capped(t::DIALOG_TEXT, &failure.detail);
+                rows.capped_lines(t::DIALOG_TEXT, &failure.detail);
                 if let Some(url) = &failure.billing_url {
                     rows.capped(t::DIALOG_TEXT, url);
                 }
@@ -2570,6 +2570,12 @@ impl CardLines<'_> {
         self.append(token, |rows| add_capped(rows, text, width));
     }
 
+    /// Text with line breaks of its own.
+    fn capped_lines(&mut self, token: Token, text: &str) {
+        let width = self.width;
+        self.append(token, |rows| add_capped_lines(rows, text, width));
+    }
+
     /// One job of a schedule card: its tick, and what it does. `whole` gives it more than a row.
     fn job(&mut self, card: &Card, cell: &PromptCell, at: usize, whole: bool) {
         let job = &cell.jobs[at];
@@ -2880,6 +2886,25 @@ fn add_capped(rows: &mut Vec<Line<'static>>, text: &str, width: u16) {
         hidden = hidden.max(1);
     }
     rows.extend(wrapped);
+    if hidden > 0 {
+        add(rows, &format!("… ({hidden} more lines)"), width);
+    }
+}
+
+fn add_capped_lines(rows: &mut Vec<Line<'static>>, text: &str, width: u16) {
+    let (text, cut) = bounded_source(text.trim_end(), width);
+    let mut shown = Vec::new();
+    let mut hidden = 0;
+    for line in text.lines() {
+        let room = DRAWN_LINE_CAP.saturating_sub(shown.len());
+        let (wrapped, extra) = capped_wrap(line, width, room);
+        shown.extend(wrapped);
+        hidden += extra;
+    }
+    if cut {
+        hidden = hidden.max(1);
+    }
+    rows.extend(shown);
     if hidden > 0 {
         add(rows, &format!("… ({hidden} more lines)"), width);
     }

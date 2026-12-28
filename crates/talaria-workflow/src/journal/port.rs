@@ -2,6 +2,7 @@
 use crate::{
     engine::{AgentOutcome, AgentRequest, BudgetSnapshot, Effort, Isolation},
     hermes::WorktreeProvider,
+    swarm::added::Addition,
 };
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -285,6 +286,8 @@ pub trait LaunchResolver: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
     fn resolve(&self, request: &AgentRequest) -> Result<ResolvedLaunch, String>;
+    /// This model can be used, whatever was known of it when the run began.
+    fn add_model(&self, _addition: &Addition) {}
     /// What gives agents a worktree of their own, if anything does.
     fn worktrees(&self) -> Option<Arc<dyn WorktreeProvider>> {
         None
@@ -305,6 +308,8 @@ pub trait AdmissionGate: Send + Sync + 'static {
     }
     /// The person gave the run more. A limit without a number stays.
     fn raise(&self, _tokens: Option<u64>, _usd: Option<f64>) {}
+    /// This model gets work from now on, at its price and within the limit of its provider.
+    fn add_model(&self, _addition: &Addition) {}
     /// Why the budget ends calls that have not completed; `None` while work may continue.
     fn budget_stop(&self) -> Option<String> {
         crate::engine::exhausted(&self.budget())

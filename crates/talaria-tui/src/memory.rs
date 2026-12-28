@@ -10,11 +10,48 @@ use ratatui::{
 pub use talaria_core::memory::MemoryKey;
 use talaria_core::memory::{EditOp, MemoryView, RowView, Section};
 
+mod learned;
+pub use learned::{draw_learned, route_learned};
+pub use talaria_core::memory::LearnedKey;
+
 use crate::{
+    chrome,
     history::sanitize,
     keys::{Key, KeyCode, KeyKind, KeyMap},
     theme::surfaces::{ViewStyles, tokens as t},
 };
+
+const MIN_WIDTH: u16 = 60;
+const MIN_HEIGHT: u16 = 16;
+
+fn too_small(area: Rect, buf: &mut Buffer) {
+    Paragraph::new("Memory needs at least 60 columns and 16 rows. Keyboard only. Esc closes.")
+        .wrap(Wrap { trim: true })
+        .render(area, buf);
+}
+
+/// The first row of both tabs. The Tab key, which is fixed, switches between them.
+fn tabs(views: &ViewStyles, learned: bool, title: &str, width: u16) -> Line<'static> {
+    const BEFORE_TITLE: usize = 27;
+    let (settings, other) = if learned {
+        (" Settings ", "[Learned]")
+    } else {
+        ("[Settings]", " Learned ")
+    };
+    Line::from(vec![
+        Span::styled("Tab: ", views.style(t::LIST_MUTED, Style::default())),
+        chrome::tab(views, settings, !learned, Style::default()),
+        Span::raw(" "),
+        chrome::tab(views, other, learned, Style::default()),
+        Span::styled(
+            format!(
+                "  {}",
+                column(title, usize::from(width).saturating_sub(BEFORE_TITLE))
+            ),
+            views.style(t::LIST_HEADER, Style::default()),
+        ),
+    ])
+}
 
 fn clean(text: &str) -> String {
     sanitize(text).into_owned()
@@ -109,11 +146,15 @@ pub fn draw_memory(view: &MemoryView, area: Rect, buf: &mut Buffer) {
 pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
     Clear.render(area, buf);
     views.finish(area, buf, t::LIST_BACKGROUND, true);
-    if area.width < 60 || area.height < 16 {
-        Paragraph::new("Memory needs at least 60 columns and 16 rows. Keyboard only. Esc closes.")
-            .wrap(Wrap { trim: true })
-            .render(area, buf);
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        too_small(area, buf);
         return;
+    }
+    // The tabs stand above the overview alone: a card and a question are left first.
+    let top = u16::from(view.confirm.is_none() && view.card.is_none());
+    if top > 0 {
+        Paragraph::new(tabs(views, false, &view.title, area.width))
+            .render(Rect { height: 1, ..area }, buf);
     }
     let mut lines = Vec::new();
     let mut editor = None;
@@ -174,7 +215,6 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
             lines.push(clean(banner));
         }
     } else {
-        lines.push(format!("Keyboard only · {}", clean(&view.title)));
         if let Some(banner) = &view.banner {
             lines.push(clean(banner));
         }
@@ -235,7 +275,7 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
                     .line_count(area.width)
             })
             .sum();
-        wrapped_rows.saturating_sub(usize::from(area.height).saturating_sub(3))
+        wrapped_rows.saturating_sub(usize::from(area.height - top).saturating_sub(3))
     });
     let editor_row = editor.as_ref().map(|(row, _, _, _)| {
         lines[..*row]
@@ -253,7 +293,7 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
         .map(|(index, line)| {
             let token = if selected == Some(index) {
                 t::LIST_SELECTED
-            } else if index == 0 {
+            } else if index == 0 && top == 0 {
                 t::LIST_HEADER
             } else {
                 t::LIST_ROW
@@ -261,7 +301,12 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
             Line::styled(line, views.style(token, Style::default()))
         })
         .collect();
-    let body = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
+    let body = Rect::new(
+        area.x,
+        area.y + top,
+        area.width,
+        area.height.saturating_sub(1 + top),
+    );
     Paragraph::new(text)
         .wrap(Wrap { trim: true })
         .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))

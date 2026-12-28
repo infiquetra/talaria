@@ -233,6 +233,8 @@ mod mcp_tools;
 mod memory_command;
 #[path = "integration/memory_fields.rs"]
 mod memory_fields;
+#[path = "integration/memory_learned.rs"]
+mod memory_learned;
 #[path = "integration/memory_state.rs"]
 mod memory_state;
 #[path = "integration/memory_view.rs"]
@@ -321,6 +323,8 @@ mod queue_rules;
 mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
+#[path = "integration/remote_pages.rs"]
+mod remote_pages;
 #[path = "integration/review_parse.rs"]
 mod review_parse;
 #[path = "integration/review_pr.rs"]

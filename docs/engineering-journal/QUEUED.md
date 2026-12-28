@@ -136,11 +136,6 @@ hooks. M.
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### Another model for a swarm that works
-
-The [design](../explorations/blackboard-swarms.md) has "or add a route" among the things a person can do while a swarm works; it was
-never built. It needs the checks that a start makes for each model, and then the same question as a raise. M.
-
 #### The view of a swarm
 
 In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not
@@ -186,6 +181,15 @@ next one. S.
 Five of them. With the next change beside each. S.
 
 ## Waits for the owner
+
+### Dashboard pages for a remote Hermes
+
+`/config`, `/models`, the Skills tab and the others that [stay closed on a remote](DECISIONS.md#one-file-decides-whether-a-page-may-reach-the-hermes-on-this-computer)
+could work with the remote itself: with the saved sign-in as `Authorization: Bearer`, stock Hermes answers every route they use. The owner decides whether Talaria may. L.
+
+### Shell commands that answer for this computer while `default_remote` is set
+
+`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
 
 ### Require the benchmark check on `main`
 
@@ -248,6 +252,13 @@ Talaria can [update plugins and hub skills](../terminal-ui.md#update-skills-and-
 
 Hermes offers it only as a command; Talaria shows and copies it. Look for a choice in `mcp.servers.oauth.start`, or for `user_code` and
 `verification_url` in its answer.
+
+### #854. A skill that changes between the last look and the write
+
+`PUT` and `DELETE /api/learning/node` find a skill by its name alone. Talaria reads it right before, and a review that writes in the
+moment between loses its version. Look for an expected text, a hash or a revision that the route compares. Hermes also has no date for
+a single memory, no use count for one and no undo for a deletion; look for them in the nodes of `/api/learning/graph`.
+A skill whose `name:` was changed leaves that list until Hermes has used it, because Hermes counts by name; the page says so.
 
 ## Deliberately not built
 

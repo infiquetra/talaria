@@ -3,6 +3,7 @@ mod accounting;
 mod scheduler;
 mod types;
 pub use scheduler::*;
+pub(crate) use types::COOLDOWN;
 pub use types::*;
 
 #[cfg(test)]

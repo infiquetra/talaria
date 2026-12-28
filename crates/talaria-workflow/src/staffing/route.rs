@@ -1,7 +1,14 @@
 use super::{Availability, Roster, StaffingTable, talaria_home};
-use crate::engine::{AgentRequest, Effort};
+use crate::{
+    engine::{AgentRequest, Effort},
+    swarm::added::Addition,
+};
 use serde::Serialize;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteSource {
@@ -25,6 +32,9 @@ pub struct StaffingResolver {
     table: Arc<StaffingTable>,
     roster: Arc<Roster>,
     path: PathBuf,
+    /// The models that a person let a swarm use since, with their providers. Hermes was asked about
+    /// them then, and the roster here is older.
+    added: Arc<Mutex<BTreeSet<(String, String)>>>,
 }
 impl StaffingResolver {
     pub fn new(table: Arc<StaffingTable>, roster: Arc<Roster>) -> Self {
@@ -32,7 +42,18 @@ impl StaffingResolver {
             table,
             roster,
             path: StaffingTable::default_path(&talaria_home().unwrap_or_default()),
+            added: Arc::default(),
         }
+    }
+    pub(crate) fn add_model(&self, addition: &Addition) {
+        let model = (addition.model.clone(), addition.provider.clone());
+        let mut added = self.added.lock().unwrap_or_else(|e| e.into_inner());
+        added.insert(model);
+    }
+    fn was_added(&self, route: &Route) -> bool {
+        let model = (route.model.clone(), route.provider.clone());
+        let added = self.added.lock().unwrap_or_else(|e| e.into_inner());
+        added.contains(&model)
     }
     pub fn with_path(mut self, path: PathBuf) -> Self {
         self.path = path;
@@ -129,7 +150,7 @@ impl StaffingResolver {
             route.provider = p.into();
             route.source = RouteSource::ProfileDefault;
         }
-        if profile == self.roster.profile() {
+        if profile == self.roster.profile() && !self.was_added(&route) {
             let a = self
                 .roster
                 .availability(&route.provider, &route.model, self.roster.taken_at());

@@ -232,6 +232,8 @@ pub struct AgentNode {
     pub stopped: bool,
     pub controls_disabled: bool,
     pub(crate) failure_reason: Option<String>,
+    /// Why the try before this one failed, until this one gets its turn.
+    pub(crate) waits_after: Option<String>,
     pub(crate) timeout_seq: Option<u64>,
     pub(crate) ended: bool,
     pub(crate) live_active: bool,
@@ -291,6 +293,7 @@ impl AgentNode {
             stopped: false,
             controls_disabled: false,
             failure_reason: None,
+            waits_after: None,
             timeout_seq: None,
             ended: false,
             live_active: false,

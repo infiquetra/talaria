@@ -1,6 +1,8 @@
 use hermes_contract::schemas::{ModelOptionProvider, ModelOptionsResult};
 use std::time::{Duration, Instant};
 
+use crate::this_computer::{OnlyHere, Remote};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProvidersTab {
     All,
@@ -396,6 +398,8 @@ pub struct ProvidersState {
     pub(crate) target: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) attempt: u64,
+    /// The page belongs to this remote Hermes. Only its own list of providers can be read.
+    pub(crate) remote: Option<Remote>,
 }
 
 impl std::fmt::Debug for PollReply {
@@ -440,5 +444,32 @@ impl ProvidersState {
     }
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// The page belongs to a remote Hermes. What needs its dashboard routes says so and
+    /// sends nothing.
+    pub fn set_remote(&mut self, remote: Option<Remote>) {
+        self.remote = remote;
+    }
+
+    /// Why this tab has no rows, when the reason is the remote.
+    pub(crate) fn closed_tab(&self) -> Option<String> {
+        let remote = self.remote.as_ref()?;
+        let page = match self.tab {
+            ProvidersTab::All => return None,
+            ProvidersTab::Keys => OnlyHere::KeyList,
+            ProvidersTab::Accounts => OnlyHere::AccountList,
+            ProvidersTab::Endpoints => OnlyHere::Endpoints,
+        };
+        Some(page.sentence(remote))
+    }
+
+    /// Say why `page` is not here, and answer whether that was so.
+    pub(crate) fn only_here(&mut self, page: OnlyHere) -> bool {
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        self.notice = Some(page.sentence(remote));
+        true
     }
 }

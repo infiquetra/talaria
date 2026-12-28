@@ -158,10 +158,23 @@ report session state to the terminal and write a temporary file under
 `~/.talaria/seats/` with session details and sanitized approval summaries.
 Set `[herdr] report_state = false` to disable both.
 
+### What Hermes learned about you
+
+The tab [Learned](terminal-ui.md#what-hermes-has-learned) of `/memory-settings` shows the skills and
+memories that Hermes keeps. Hermes stores them; Talaria keeps no copy. No text of this tab is in the
+request log, a flight recording, a screen recording or a screen image: a request is recorded with its
+name and without its contents, and the screen is left out while the tab is open.
+
+When you correct a text in your editor, it stands in a file that only you can read, in a private folder
+under `~/.talaria/editing/`, not in the shared folder for temporary files. The folder is removed when
+the editor ends, also when it failed or when Talaria was closed. If Talaria was killed, the next visit
+to the tab removes it. Your editor can keep copies in places of its own, such as an undo file or a
+backup. When you copy a text, it goes to the clipboard of your terminal.
+
 ### Conversations of other programs
 
 The session picker can show conversations of Claude Code and Codex. Hermes reads their logs on the
-computer where it runs, and only after you press S in the picker. Talaria itself never opens these files.
+computer where it runs, and only after you press `s` in the picker. Talaria itself never opens these files.
 
 What the list, the preview, the question and the copy show or hold is in no request log, no flight recording and no
 screen recording: the calls are recorded with their names and without their contents, and the screen is

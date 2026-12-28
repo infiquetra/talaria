@@ -1,3 +1,5 @@
+use crate::this_computer::OnlyHere;
+
 use super::{allowed, load, load_all, model::*, open_card, text};
 use hermes_contract::schemas::ModelOptionProvider;
 
@@ -46,7 +48,19 @@ pub(crate) fn rebuild(state: &mut ProvidersState) {
         .and_then(|v| state.keys.iter().position(|r| r.env_var == v))
         .unwrap_or_else(|| state.selected.min(state.keys.len().saturating_sub(1)));
 }
+/// The only provider whose key Hermes neither saves nor removes over the connection.
+const OPENROUTER: &str = "openrouter";
+
 pub(crate) fn status(state: &ProvidersState, row: &EnvRow) -> String {
+    if state.remote.is_some() {
+        // Which keys are saved there can't be read, only which providers are ready.
+        return match option(state, &row.slug).map(|p| p.authenticated == Some(true)) {
+            Some(true) => "ready",
+            Some(false) => "not ready",
+            None => "unknown",
+        }
+        .into();
+    }
     let key = "key saved";
     let saved = key.to_owned();
     if state.loads[1].running || !state.loads[1].done {
@@ -79,6 +93,9 @@ pub(crate) fn status(state: &ProvidersState, row: &EnvRow) -> String {
     }
 }
 pub(crate) fn open(state: &mut ProvidersState, row: EnvRow, effects: &mut Vec<ProvidersEffect>) {
+    if row.slug == OPENROUTER && state.only_here(OnlyHere::OpenRouterKey) {
+        return;
+    }
     open_card(
         state,
         Card::Key(KeyCard {
@@ -100,7 +117,9 @@ pub(crate) fn submit(state: &mut ProvidersState, effects: &mut Vec<ProvidersEffe
     let Some(Card::Key(card)) = &state.card else {
         return;
     };
-    if card.unchecked {
+    // The check asks the Hermes on this computer, which a key for a remote must never reach.
+    // The remote's own answer to the save counts.
+    if card.unchecked || state.remote.is_some() {
         state.busy = Some(Busy::SaveKey(card.row.clone()));
         effects.push(ProvidersEffect::SaveKey {
             slug: card.row.slug.clone(),
@@ -203,7 +222,14 @@ pub(crate) fn saved(
             load(state, 0, effects)
         }
         Err(error) => {
-            let message = save_error(&error, &row);
+            let message = match (&state.remote, &error) {
+                (Some(remote), Failure::Refused { code: 4003, .. }) => format!(
+                    "{} takes an account, not a key. {}",
+                    text::sanitize(&row.label),
+                    OnlyHere::AccountSignIn.sentence(remote)
+                ),
+                _ => save_error(&error, &row),
+            };
             if matches!(error, Failure::Unknown | Failure::BadReply) {
                 state.card = None;
                 effects.push(ProvidersEffect::ForgetSecret);
@@ -235,6 +261,9 @@ fn save_error(error: &Failure, row: &EnvRow) -> String {
     }
 }
 pub(crate) fn remove(state: &mut ProvidersState, row: EnvRow, effects: &mut Vec<ProvidersEffect>) {
+    if row.slug == OPENROUTER && state.only_here(OnlyHere::OpenRouterKey) {
+        return;
+    }
     if !allowed(state) {
         return;
     }
@@ -260,8 +289,13 @@ pub(crate) fn remove(state: &mut ProvidersState, row: EnvRow, effects: &mut Vec<
         .iter()
         .filter(|r| r.is_set && (r.slug == row.slug || r.profile_slugs.contains(&row.slug)))
         .collect();
+    let there = state
+        .remote
+        .as_ref()
+        .map(|remote| format!(" on {}", remote.name()))
+        .unwrap_or_default();
     let mut title = format!(
-        "Remove every saved credential for {label} from profile {}? ",
+        "Remove every saved credential for {label} from profile {}{there}? ",
         text::sanitize(&state.profile)
     );
     if vars.is_empty() {

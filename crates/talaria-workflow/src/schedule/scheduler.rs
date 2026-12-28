@@ -5,7 +5,10 @@ use crate::{
         AdmissionGate, GateDecision, GatePermit, GateReason, JournalReader, Record, ResolvedLaunch,
         SettledTurn, journal_key,
     },
-    staffing::{Availability, Clock, LimitScope, RosterCache, RunBudget, format_timestamp},
+    staffing::{
+        Availability, Clock, LimitScope, PriceBook, RosterCache, RunBudget, format_timestamp,
+    },
+    swarm::added::Addition,
     tokens::Reading,
 };
 use futures_util::future::BoxFuture;
@@ -76,6 +79,10 @@ struct State {
     halved: bool,
     /// What the run may use. The person can raise it while the run works.
     budget: RunBudget,
+    /// How many agents of a provider may work at once, and what the models cost. The person can
+    /// let the run use another model while it works.
+    providers: BTreeMap<String, u32>,
+    prices: PriceBook,
     budgets: BTreeSet<BudgetKind>,
     unmetered: BTreeSet<String>,
     subscribers: Vec<mpsc::UnboundedSender<TimedEvent>>,
@@ -123,6 +130,9 @@ impl Scheduler {
         rosters.get_or_load(&cfg.run_profile).await?;
         let width = cfg.limits.max_in_flight;
         let budget = cfg.budget.clone();
+        let providers = cfg.providers.iter();
+        let providers = providers.map(|(name, limits)| (name.clone(), limits.max_in_flight));
+        let (providers, prices) = (providers.collect(), cfg.prices.clone());
         let profile = cfg.run_profile.clone();
         let now = clock.now();
         let inner = Arc::new(Inner {
@@ -152,6 +162,8 @@ impl Scheduler {
                 seen_failures: BTreeSet::new(),
                 halved: false,
                 budget,
+                providers,
+                prices,
                 budgets: BTreeSet::new(),
                 unmetered: BTreeSet::new(),
                 subscribers: vec![],
@@ -255,12 +267,11 @@ impl Inner {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn lane<'a>(&self, s: &'a mut State, id: &LaneId) -> &'a mut Lane {
-        s.lanes.entry(id.clone()).or_insert_with(|| Lane {
-            width: self
-                .cfg
-                .providers
-                .get(&id.1)
-                .map_or(self.cfg.limits.max_in_flight, |p| p.max_in_flight),
+        let State {
+            lanes, providers, ..
+        } = s;
+        lanes.entry(id.clone()).or_insert_with(|| Lane {
+            width: (providers.get(&id.1).copied()).unwrap_or(self.cfg.limits.max_in_flight),
             in_flight: 0,
             pause: None,
             forced: BTreeMap::new(),
@@ -463,8 +474,10 @@ impl Inner {
                     result_meta,
                     ..
                 } => {
-                    s.accounting
-                        .settle(&key, attempt, turn, usage.as_ref(), &self.cfg.prices);
+                    let State {
+                        accounting, prices, ..
+                    } = &mut *s;
+                    accounting.settle(&key, attempt, turn, usage.as_ref(), prices);
                     self.unmetered(s, &key, attempt, silent);
                     if let Some(l) = s.accounting.launches.get(&(key.clone(), attempt)).cloned() {
                         self.failure(
@@ -816,6 +829,23 @@ impl AdmissionGate for Scheduler {
         self.inner.drain(&mut s);
         drop(s);
         self.inner.wake.notify_one();
+    }
+    fn add_model(&self, addition: &Addition) {
+        let mut s = self.inner.lock();
+        s.prices = s.prices.with(addition);
+        let Some(most) = addition.provider_at_once else {
+            return;
+        };
+        // No limit goes up by the way, also if the table has a higher one by now.
+        let known = s.providers.entry(addition.provider.clone());
+        known
+            .and_modify(|known| *known = most.min(*known))
+            .or_insert(most);
+        for ((_, provider), lane) in &mut s.lanes {
+            if *provider == addition.provider {
+                lane.width = lane.width.min(most);
+            }
+        }
     }
     fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
         let lane = (launch.profile.clone(), launch.provider.clone()?);

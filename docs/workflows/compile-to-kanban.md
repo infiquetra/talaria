@@ -50,6 +50,8 @@ filter or closes detail before closing the overlay. Done moves require completio
 evidence; Done, Blocked and Archived ask for confirmation. Archiving an unfinished
 parent can release children without its result. The view always refetches a move's
 actual server status. If workflow columns cannot be read, all board writes are disabled.
+The board works with the Hermes on this computer only, and stays closed on a
+[remote gateway](../remote-gateways.md#which-pages-work-remotely).
 
 HTTP calls and socket upgrades each use a fresh native grant. The view connects the
 socket only after the snapshot mounts the gateway's plugin application. Events coalesce

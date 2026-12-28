@@ -619,6 +619,20 @@ impl Terminal {
         let _ = out.flush();
     }
 
+    /// Type a line into the composer, and send it with an Enter of its own. The draft has to show
+    /// all of it first: the list of suggestions names a whole command after its first letters. An
+    /// Enter within 120 ms of the last fast letter is part of a paste, and adds a line.
+    pub fn type_line(&mut self, text: &str) {
+        self.type_keys(text);
+        assert!(
+            self.wait_for_text(&format!("› {text}"), Duration::from_secs(10)),
+            "{text:?} was not drawn:\n{}",
+            self.screen_text()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        self.type_keys("\r");
+    }
+
     /// Wait for the child to exit; kill it if the limit passes first.
     pub fn wait_exit(&mut self, limit: Duration) -> Exit {
         let started = Instant::now();

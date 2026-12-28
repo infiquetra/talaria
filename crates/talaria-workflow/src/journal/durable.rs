@@ -6,6 +6,8 @@ use crate::{
     },
     swarm::{
         Asked, SwarmTurn,
+        added::Addition,
+        charter::Who,
         files::{Changed, fitting},
         land::{Landed, Landing},
         route::{NOT_USABLE, TurnEnd, Used, same_model},
@@ -15,7 +17,7 @@ use crate::{
 };
 use futures::future::BoxFuture;
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 use tokio::{sync::oneshot, time::Instant};
 
 /// The refusal a port gives when it is asked to end a session it holds no subscription on. It
@@ -302,8 +304,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> AgentBa
             journal.next_wish(swarm, is_stopping).await
         })
     }
-    fn waiting_raise(&self, swarm: u32) -> Option<Wish> {
-        self.inner.journal.waiting_raise(swarm)
+    fn waiting_wish(&self, swarm: u32) -> Option<Wish> {
+        self.inner.journal.waiting_wish(swarm)
+    }
+    fn add_model(&self, addition: &Addition) {
+        self.inner.resolver.add_model(addition);
+        self.inner.gate.add_model(addition);
     }
     fn spent(&self, tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
         self.inner.gate.spent(tokens)
@@ -409,15 +415,18 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         }
         Ok(self.resolver.resolve(request))
     }
-    /// Whether any route of the step that this turn is on can be used. If none can, a person has to
-    /// put that right first, and the turn runs on a resume.
-    fn has_usable_route(&self, turn: &SwarmTurn, request: &AgentRequest) -> bool {
+    /// A call for each route of the step that this turn is on, those included that the person has
+    /// added by now.
+    fn step_of(&self, turn: &SwarmTurn, request: &AgentRequest) -> Vec<AgentRequest> {
         let charter = self.journal.swarm_charter(turn.swarm);
-        let role = charter.as_ref().map(|charter| match turn.piece {
-            Some(_) => &charter.roles.worker,
-            None => &charter.roles.coordinator,
+        let role = charter.as_ref().and_then(|charter| {
+            charter.roles.role(match turn.piece {
+                Some(_) => Who::Worker,
+                None if turn.judges() => Who::Verifier,
+                None => Who::Coordinator,
+            })
         });
-        role.is_some_and(|role| {
+        role.map_or_else(Vec::new, |role| {
             let call = |place| role.request(place, String::new(), String::new());
             let route = |call: &AgentRequest| {
                 let model = (call.model.clone(), call.provider.clone(), call.effort);
@@ -429,8 +438,61 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 .find(|place| route(&call(*place)) == route(request));
             role.places()
                 .filter(|place| on.is_none_or(|on| on.step == place.step))
-                .any(|place| self.resolver.resolve(&call(place)).is_ok())
+                .map(call)
+                .collect()
         })
+    }
+    /// Whether any route of the step that this turn is on can be used. If none can, a person has to
+    /// put that right first, and the turn runs on a resume.
+    fn has_usable_route(&self, turn: &SwarmTurn, request: &AgentRequest) -> bool {
+        let mut calls = self.step_of(turn, request).into_iter();
+        calls.any(|call| self.resolver.resolve(&call).is_ok())
+    }
+    /// This call as its swarm has it by now. The person can have added a model to its role since it
+    /// was made, and then it need not wait for this one any more.
+    fn by_now<'r>(&self, request: &'r AgentRequest) -> Cow<'r, AgentRequest> {
+        let turn = request.swarm.as_deref().filter(|turn| !turn.others);
+        let has_others = turn.is_some_and(|turn| {
+            self.journal.has_additions(turn.swarm) && self.step_of(turn, request).len() > 1
+        });
+        if !has_others {
+            return Cow::Borrowed(request);
+        }
+        let mut request = request.clone();
+        if let Some(turn) = &mut request.swarm {
+            turn.others = true;
+        }
+        Cow::Owned(request)
+    }
+    /// Wait until the gate lets this call in. `None` when the person stops it first. One that waits
+    /// while its role gets another model asks again, because it can be given back by then.
+    async fn unless_stopped_or_added(
+        &self,
+        request: &AgentRequest,
+        (launch, reason): (&ResolvedLaunch, GateReason),
+        mut admission: BoxFuture<'static, GateDecision>,
+    ) -> Result<Option<GateDecision>, JournalError> {
+        let is_alone = |call: &AgentRequest| call.swarm.as_ref().is_some_and(|turn| !turn.others);
+        while is_alone(&self.by_now(request)) {
+            let added = async {
+                let mut changed = self.journal.subscribe();
+                while is_alone(&self.by_now(request)) {
+                    self.journal.check()?;
+                    let next = changed.changed().await;
+                    next.map_err(|_| JournalError::Closed)?;
+                }
+                Ok::<_, JournalError>(())
+            };
+            tokio::select! {
+                biased;
+                decision = self.unless_stopped(request, &mut admission) => return decision,
+                added = added => added?,
+            }
+            // It leaves the queue before it joins it again.
+            drop(admission);
+            admission = self.gate.acquire(&self.by_now(request), launch, reason);
+        }
+        self.unless_stopped(request, admission).await
     }
     /// Whether the call could not be made on any folder. Another route would not help one whose
     /// folder cannot be used, and the route would count as closed for nothing.
@@ -975,9 +1037,8 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     } else {
                         h.attempt()
                     };
-                if request
-                    .swarm
-                    .as_ref()
+                let now = self.by_now(&request);
+                if (now.swarm.as_ref())
                     .is_some_and(|turn| turn.others && self.has_usable_route(turn, &request))
                     && self.is_the_routes_fault(&request)
                 {
@@ -1045,7 +1106,9 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                     tokio::task::yield_now().await;
                 }
                 // Register in scheduler order before asynchronous journal writes can reorder calls.
-                let mut admission = self.gate.acquire(&request, &launch, GateReason::Fresh);
+                let mut admission =
+                    self.gate
+                        .acquire(&self.by_now(&request), &launch, GateReason::Fresh);
                 let ready = futures::poll!(&mut admission);
                 drop(place.take());
                 let report_baseline = self.report_baseline(&request, &launch).await;
@@ -1083,7 +1146,11 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 }
                 let decision = match ready {
                     std::task::Poll::Ready(decision) => Some(decision),
-                    std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
+                    std::task::Poll::Pending => {
+                        let what = (&launch, GateReason::Fresh);
+                        self.unless_stopped_or_added(&request, what, admission)
+                            .await?
+                    }
                 };
                 let Some(decision) = decision else {
                     return self.finish_stopped(&request, (&key, attempt), 0).await;
@@ -1367,12 +1434,18 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                 } else {
                     GateReason::Reattach
                 };
-                let mut admission = self.gate.acquire(&request, stored_launch, reason);
+                let mut admission =
+                    self.gate
+                        .acquire(&self.by_now(&request), stored_launch, reason);
                 let ready = futures::poll!(&mut admission);
                 drop(place.take());
                 let decision = match ready {
                     std::task::Poll::Ready(decision) => Some(decision),
-                    std::task::Poll::Pending => self.unless_stopped(&request, admission).await?,
+                    std::task::Poll::Pending => {
+                        let what = (stored_launch, reason);
+                        self.unless_stopped_or_added(&request, what, admission)
+                            .await?
+                    }
                 };
                 let Some(decision) = decision else {
                     return self.finish_stopped(&request, (&key, attempt), 0).await;
@@ -1789,9 +1862,12 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
                             {
                                 drop(permit.take());
                                 if let Some(last) = turns.last()
-                                    && self
-                                        .gate
-                                        .retry_after_failure(&request, &launch, last, attempt)
+                                    && self.gate.retry_after_failure(
+                                        &self.by_now(&request),
+                                        &launch,
+                                        last,
+                                        attempt,
+                                    )
                                 {
                                     self.journal
                                         .append(Record::CallRetryFinished {

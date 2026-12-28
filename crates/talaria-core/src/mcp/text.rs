@@ -114,7 +114,11 @@ fn list_view(state: &McpState, now: Instant) -> McpView {
             McpTab::Servers => keys::hints(&[
                 (Some("Enter"), "tools"),
                 (k.test.as_deref(), "test"),
-                (k.toggle.as_deref(), "on/off"),
+                // On a remote the server's switch is out of reach.
+                (
+                    k.toggle.as_deref().filter(|_| state.remote.is_none()),
+                    "on/off",
+                ),
                 (k.set_key.as_deref(), "key"),
                 (k.sign_in.as_deref(), "sign in"),
                 (k.remove.as_deref(), "remove"),

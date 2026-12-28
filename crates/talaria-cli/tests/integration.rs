@@ -92,6 +92,8 @@ mod live_stream;
 mod long_session;
 #[path = "integration/mcp_wiring.rs"]
 mod mcp_wiring;
+#[path = "integration/memory_learned_screen.rs"]
+mod memory_learned_screen;
 #[path = "integration/print_args.rs"]
 mod print_args;
 #[path = "integration/print_process.rs"]
@@ -120,6 +122,8 @@ mod usage_cmd;
 mod voice_recording;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
+#[path = "integration/workflow_add_model.rs"]
+mod workflow_add_model;
 #[path = "integration/workflow_authoring.rs"]
 mod workflow_authoring;
 #[path = "integration/workflow_builtins_live.rs"]
@@ -146,6 +150,8 @@ mod workflow_join_search;
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]
 mod workflow_live;
+#[path = "integration/workflow_questions.rs"]
+mod workflow_questions;
 #[path = "integration/workflow_skill_cli.rs"]
 mod workflow_skill_cli;
 #[path = "integration/workflow_swarm_resume.rs"]
