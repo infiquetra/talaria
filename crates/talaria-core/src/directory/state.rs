@@ -393,6 +393,14 @@ impl PickerState {
             .collect()
     }
 
+    /// Whether Hermes has more sessions for this filter than are loaded.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.next_cursors
+            .keys()
+            .any(|profile| self.filter_allows(profile))
+    }
+
     /// The row under the cursor, if any.
     pub fn selected(&self) -> Option<&DirectoryRow> {
         self.visible

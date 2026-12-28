@@ -69,6 +69,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
 - [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
 - Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
+- The session picker says when there are more sessions than you see, and which ones you see: `Rows 5–20 of 63 · More above · More below`. This works for the sessions of Hermes, Claude Code and Codex.
 
 ### Fixed
 

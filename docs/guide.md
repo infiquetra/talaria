@@ -58,7 +58,7 @@ talaria --resume <id>
 
 `talaria -c` opens the newest session in this folder. Inside a Git repository, the folder is the repository root. Use `talaria --resume <id>` to return to a particular session.
 
-Type `/resume` in Talaria to open the session picker. When Hermes supports folder filtering, the picker starts in this folder. Press Right to see all folders and Left to return. The list shows each session's folder, branch and last activity when available. Select a session to see its first prompt and last reply.
+Type `/resume` in Talaria to open the session picker. When Hermes supports folder filtering, the picker starts in this folder. Press Right to see all folders and Left to return. The list shows each session's folder, branch and last activity when available. Select a session to see its first prompt and last reply. When the list is longer than the window, a line below it says which rows you see, such as `Rows 5–20 of 63 · More above · More below`.
 
 Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing. On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
 
