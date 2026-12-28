@@ -365,6 +365,8 @@ mod session_replay;
 mod session_rules;
 #[path = "integration/session_snapshot.rs"]
 mod session_snapshot;
+#[path = "integration/session_usage_owner.rs"]
+mod session_usage_owner;
 #[path = "integration/session_yes.rs"]
 mod session_yes;
 #[path = "integration/settings_choices.rs"]

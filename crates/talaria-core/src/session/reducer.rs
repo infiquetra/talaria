@@ -106,6 +106,9 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 if let Some(source) = raw["payload"]["source"].as_str() {
                     state.source = Some(source.to_owned());
                 }
+                state
+                    .usage_owner
+                    .session_info(&mut state.usage, &raw["payload"]);
                 let effects = crate::queue::flow::session_info(
                     state,
                     &raw["payload"],
@@ -702,7 +705,10 @@ fn session(
                 state.notices.apply_clear(key);
             }
         }
-        "session.usage" => super::usage::merge_usage(&mut state.usage, payload, true),
+        "session.usage" => {
+            super::usage::merge_usage(&mut state.usage, payload, true);
+            state.usage_owner.reading(&mut state.usage, payload);
+        }
         "approval.request" | "clarify.request" | "approval.settled" | "clarify.settled" => {
             if name.ends_with(".request") {
                 // The turn stops to ask. What it wrote so far is final, so it reaches scrollback
@@ -943,6 +949,7 @@ fn add_assistant(
 
 fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
     super::usage::merge_usage(&mut state.usage, payload, false);
+    state.usage_owner.turn_ended(&mut state.usage);
     if matches!(state.turn, TurnState::Finished(_)) {
         return;
     }
