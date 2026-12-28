@@ -57,8 +57,14 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Setup recipes](docs/external-agents.md) for coding agents of other vendors in the fleet view: OpenCode, Claude, Codex, Antigravity, goose and Gemini CLI. The page says how to sign in, what each agent does without asking you, and what it cannot do in Talaria. Talaria started each of the six programs on Linux and got its name. It did not sign in or open a session with them: what the page says about that comes from the vendors' own pages.
 - Paste a [recorder and a player](docs/configuration.md#client-voice) for client voice from the guide, one of each for macOS and for Linux, with a sentence on what was tried. Without a recorder or a player, Talaria names the setting that is empty, and `/voice status` tells "not set" from "failed".
 - `/voice stop` ends the reply that Hermes is reading aloud, and read-aloud stays on. `/voice read off` and `/voice off` end it too. Before, a reply could not be stopped once it had started. A Hermes that cannot do it gets you one plain sentence.
+- [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
+- [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
+- Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
 
 ### Fixed
+
+- Two installed skills with the same name can each be read and switched in `/capabilities`, and their rows say which is which.
+- The skill hub says how many skills Hermes has loaded, and no longer calls that number all of them. When Hermes refuses a skill and explains it, you see its reason instead of only "HTTP 422".
 
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.
 - When the connection drops while Hermes records, Talaria tells Hermes to stop as soon as it is connected again. Words that still come go into your draft and are not sent by themselves.

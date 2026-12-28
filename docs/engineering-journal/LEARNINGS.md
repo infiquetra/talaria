@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A command that ends with code 0 may have changed nothing
+
+**Evidence.** In stock Hermes 1.1.1, `hermes skills update lab-other` on a skill with a line of the person in it printed "Skipping:
+lab-other — you have local edits" and ended with code 0. With the hub skill `lab-two` in one category and a self-written
+`lab-two` in another, `hermes skills uninstall lab-two` printed "Uninstalled" with code 0, and the list still had a `lab-two`.
+The same command with the name that the list shows, `mine/lab-two`, ended with code 1 and "is not a hub-installed skill".
+`a_skill_is_updated_only_when_hermes_no_longer_reports_it` and `only_the_list_decides_how_a_removal_ended` in
+`crates/talaria-core/tests/integration/capabilities_manage.rs` hold the cases.
+
+**Mechanism.** The exit code says that the command ran, not what became of the one thing that was asked for. The names of the hub
+record and of the list also differ as soon as two skills share a name.
+
+**Generalizable rule.** After a change through a command, read the state again and report that. Use the exit code and the output only for the reason.
+
 ## 2026-12-28 — A program that a test names by its path can be missing on a Mac
 
 **Evidence.** `a_player_that_fails_costs_one_request` in

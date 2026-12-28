@@ -113,25 +113,13 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 ### Scheduled jobs, tool servers, skills and settings
 
-#### I-099. Show webhooks, update plugins and skills
+#### I-099. Show webhooks
 
-- Update installed plugins and hub skills from `/capabilities`, with Hermes's question when an update wants more rights. M.
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
 #### I-086. Switch single tools of a tool server
 
 `PUT /api/mcp/servers/{name}/tools`, for the servers of plugins too. M.
-
-#### I-085. Uninstall a hub skill
-
-`POST /api/skills/hub/uninstall`, from `/capabilities` with the key that removes a plugin. S to M.
-
-#### I-082 and I-084. Narrow a hub search, and call the total what it is
-
-- Hermes returns at most 50 results for each search, and a search can name a source or a provider. Talaria always asks for all. S.
-- "T skills" in the browse list is the number that Hermes loaded, not the number that exists. Say "loaded". S.
-
-A next page and the reason of a short list [wait for Hermes](#i-082-and-i-084-a-next-page-of-a-hub-search-and-why-a-list-is-short).
 
 #### I-088. Choose the provider of a toolset and enter its key
 
@@ -143,8 +131,6 @@ When an administrator pinned it, Talaria says that the connection may not change
 
 #### Small gaps with Hermes 1.1 in skills and tool servers
 
-- *Two skills with one name*: neither can be opened. Keep the `path` that Hermes lists and send it. S.
-- *A refused hub skill*: show the reason that Hermes puts under `error.message`. S.
 - *The tool server of a plugin* can be switched since v1.1. Talaria still stops it. S.
 - *The Catalogue tab of `/mcp`* is always empty, because Hermes removed its catalogue. Hide it. S.
 
@@ -278,6 +264,19 @@ the bypass of a session changes; an event when a session starts to wait; cost wh
 
 Look for an `offset` or `cursor` on `/api/skills/hub/search`, or a higher limit, with a true total. Hermes cuts each source and skips slow
 ones: look for `truncated`, `timed_out` or counts for each source in the answer.
+
+### I-099. What Hermes does not say about an update
+
+Talaria can [update plugins and hub skills](../terminal-ui.md#update-skills-and-plugins). In v1.1.1 these are missing:
+
+- *Versions of hub skills*, "up to date", and why a skill could not be checked. A skill whose source is gone looks as if it had no update.
+  Look for more fields in `/api/skills/hub/updates`.
+- *A question for hub skills* when the scan is doubtful. A skill of the official source with the verdict DANGEROUS is installed
+  without a word. Look for an answer like `scan_blocked` in `skills.manage` or `/api/skills/hub/update`.
+- *A question about more rights* for plugins from an address and for plugins that the catalog calls official.
+- *A yes for what was shown*. The catalog can move on between the question and the yes. Look for the commit as a parameter of
+  `plugins.manage` with `update`.
+- *One skill by its folder*. The hub removes and updates a skill by its name only.
 
 ### I-087. Device-code sign-in for tool servers
 
