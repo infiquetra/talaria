@@ -12471,6 +12471,33 @@ fn forget_host_sessions(state: &mut AppState) {
     state.subagents = None;
 }
 
+// These two futures hold a whole working copy. Built inside `apply`, they would take their room on
+// its stack for every message.
+#[inline(never)]
+fn spawn_switch(executor: &Executor, state: &AppState, key: RowKey) {
+    let mut copy = state.working_copy();
+    executor.send_later(async move {
+        let outcome = crate::switch::switch_foreground(&mut copy, key).await;
+        let reason = copy.switch_reason.take();
+        let install = copy.into_install();
+        AppMessage::Switched {
+            outcome,
+            install,
+            reason,
+        }
+    });
+}
+
+#[inline(never)]
+fn spawn_branch_child(executor: &Executor, state: &AppState, receipt: Value, name: Option<String>) {
+    let mut copy = state.working_copy();
+    executor.send_later(async move {
+        let outcome = crate::switch::open_branch_child(&mut copy, &receipt, name.as_deref()).await;
+        let install = copy.into_install();
+        AppMessage::Branched { outcome, install }
+    });
+}
+
 // Construct the switch and teardown futures only on the paths that need them.
 #[inline(never)]
 fn spawn_profile_start(
@@ -23119,19 +23146,7 @@ fn apply<S: Screen>(
                     });
                 });
             }
-            AppEffect::Switch { key } => {
-                let mut copy = state.working_copy();
-                executor.send_later(async move {
-                    let outcome = crate::switch::switch_foreground(&mut copy, key).await;
-                    let reason = copy.switch_reason.take();
-                    let install = copy.into_install();
-                    AppMessage::Switched {
-                        outcome,
-                        install,
-                        reason,
-                    }
-                });
-            }
+            AppEffect::Switch { key } => spawn_switch(executor, state, key),
             AppEffect::StartInProfile {
                 profile,
                 cwd,
@@ -23240,14 +23255,7 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::OpenBranchChild { receipt, name } => {
-                let mut copy = state.working_copy();
-                executor.send_later(async move {
-                    let outcome =
-                        crate::switch::open_branch_child(&mut copy, &receipt, name.as_deref())
-                            .await;
-                    let install = copy.into_install();
-                    AppMessage::Branched { outcome, install }
-                });
+                spawn_branch_child(executor, state, receipt, name);
             }
             AppEffect::RenameRow {
                 key,
