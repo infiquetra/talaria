@@ -101,6 +101,18 @@ fn row_line(
     }
     if width < 80 {
         line.push_span(cut(&row.name, width.saturating_sub(line.width())));
+        for (text, token) in [
+            (&row.note, t::PICKER_BADGE_PROVIDER),
+            (&row.update, t::BADGE_ATTENTION),
+        ] {
+            if !text.is_empty() {
+                let room = width.saturating_sub(line.width() + 3);
+                if room > 3 {
+                    line.push_span(Span::styled(" · ", secondary));
+                    line.push_span(Span::styled(cut(text, room), style(token)));
+                }
+            }
+        }
         return line;
     }
     let name_width = if width >= 100 { 30 } else { 24 };
@@ -120,6 +132,15 @@ fn row_line(
                 field(&mut line, &row.label, 9, style(t::PICKER_BADGE_PROVIDER));
                 if width >= 100 {
                     field(&mut line, &format!("used {}", row.usage), 10, secondary);
+                }
+                for (text, token) in [
+                    (&row.note, t::PICKER_BADGE_PROVIDER),
+                    (&row.update, t::BADGE_ATTENTION),
+                ] {
+                    if !text.is_empty() {
+                        line.push_span(Span::styled(text.clone(), style(token)));
+                        line.push_span("  ");
+                    }
                 }
             }
             CapTab::Hub => {
@@ -183,7 +204,15 @@ fn row_line(
                     format!("{} servers", row.server_count)
                 };
                 field(&mut line, &servers, 12, secondary);
-                if row.update_available {
+                if !row.update.is_empty() {
+                    let room = width.saturating_sub(line.width());
+                    let token = if row.update_available {
+                        t::BADGE_ATTENTION
+                    } else {
+                        t::PICKER_ROW_DESCRIPTION
+                    };
+                    line.push_span(Span::styled(cut(&row.update, room), style(token)));
+                } else if row.update_available {
                     line.push_span(Span::styled("update available", style(t::BADGE_ATTENTION)));
                 }
                 return line;
@@ -342,6 +371,8 @@ fn skill_lines(
 
 struct Layout {
     messages: Vec<String>,
+    /// How far the message of a question scrolls.
+    message_scroll_limit: usize,
     bottom_rule: usize,
     list_height: usize,
     detail_top: usize,
@@ -358,10 +389,25 @@ fn layout(view: &CapView, area: Rect) -> Layout {
         .filter(|_| !list_notice)
         .flat_map(|s| word_wrapped(s, area.width.saturating_sub(1)))
         .collect();
-    let message_limit = 8.min(usize::from(area.height).saturating_sub(
+    // A question gets all the room there is: a person answers it only after reading it.
+    let room = usize::from(area.height).saturating_sub(
         5 + usize::from(!view.footer.is_empty()) + usize::from(view.input.is_some()),
-    ));
-    if messages.len() > message_limit {
+    );
+    let message_limit = if view.dialog { room } else { 8.min(room) };
+    let mut hidden = 0;
+    if view.dialog && messages.len() > message_limit && message_limit > 1 {
+        // The last row of the room says that there is more.
+        hidden = messages.len() - (message_limit - 1);
+        let from = view.message_scroll.min(hidden);
+        messages.drain(..from);
+        let below = messages.len().saturating_sub(message_limit - 1);
+        messages.truncate(message_limit - 1);
+        messages.push(match (from, below) {
+            (0, below) => format!("Down shows {below} more lines"),
+            (_, 0) => "Up shows the lines before".into(),
+            (_, below) => format!("Up and Down scroll, {below} more lines"),
+        });
+    } else if messages.len() > message_limit {
         messages.truncate(message_limit);
         if message_limit > 0 {
             let last = messages.pop().unwrap_or_default();
@@ -384,10 +430,18 @@ fn layout(view: &CapView, area: Rect) -> Layout {
 
     Layout {
         messages,
+        message_scroll_limit: hidden,
         bottom_rule,
         list_height,
         detail_top,
     }
+}
+
+pub(super) fn message_scroll_limit(view: &CapView, area: Rect) -> usize {
+    if area.width < 40 || area.height < 10 {
+        return 0;
+    }
+    layout(view, area).message_scroll_limit
 }
 
 pub(super) fn detail_scroll_limit(view: &CapView, area: Rect, views: &ViewStyles) -> usize {
@@ -399,6 +453,16 @@ pub(super) fn detail_scroll_limit(view: &CapView, area: Rect, views: &ViewStyles
     detail_lines(view, area.width - 1, views)
         .len()
         .saturating_sub(height)
+}
+
+/// Leave out whole keys that do not fit, the least important first. The last one always stays: it is
+/// the way out.
+fn fitting_hints(hints: &str, width: usize) -> String {
+    let mut keys: Vec<_> = hints.split("  ").collect();
+    while keys.len() > 2 && keys.join("  ").chars().count() > width {
+        keys.remove(keys.len() - 2);
+    }
+    keys.join("  ")
 }
 
 /// Draw the overlay without writing terminal escape sequences.
@@ -434,13 +498,12 @@ pub fn draw_capabilities_with_theme(
     }
     let header = style(t::LIST_HEADER);
     buf.set_style(Rect::new(area.x, area.y, area.width, 1), header);
-    line(
-        buf,
-        area,
-        0,
-        &format!("Keyboard only · {}", view.title),
-        header,
-    );
+    let mut title = format!("Keyboard only · {}", view.title);
+    if title.width() > usize::from(area.width) {
+        // The profile and the source of a search say more than this.
+        title = view.title.clone();
+    }
+    line(buf, area, 0, &title, header);
     let active = match view.tab {
         CapTab::Skills => 0,
         CapTab::Hub => 1,
@@ -475,6 +538,7 @@ pub fn draw_capabilities_with_theme(
         bottom_rule,
         list_height,
         detail_top,
+        ..
     } = layout(view, area);
     rule(buf, area, bottom_rule as u16, views);
     let mut y = (bottom_rule + 1) as u16;
@@ -506,7 +570,10 @@ pub fn draw_capabilities_with_theme(
         buf,
         area,
         y,
-        &format!(" {}", view.hints),
+        &format!(
+            " {}",
+            fitting_hints(&view.hints, usize::from(area.width) - 1)
+        ),
         style(t::DIALOG_KEY),
     );
     let wide = area.width >= 100;

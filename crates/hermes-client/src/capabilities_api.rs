@@ -14,6 +14,10 @@ pub struct SkillDto {
     pub enabled: bool,
     pub usage: u64,
     pub provenance: String,
+    /// The folder of the skill at the gateway. Two skills with one name differ only here.
+    /// It is never written out again: a caller that shows rows must not show a full path.
+    #[serde(default, skip_serializing)]
+    pub path: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkillToggleDto {
@@ -27,6 +31,23 @@ pub struct HubSearchDto {
     pub results: Vec<Value>,
     pub timed_out: Vec<String>,
     pub installed: Value,
+}
+/// One place the hub searches. Hermes says of only some if they answer now.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HubSourceDto {
+    pub id: String,
+    #[serde(default, deserialize_with = "empty_text")]
+    pub label: String,
+    pub available: Option<bool>,
+    pub rate_limited: Option<bool>,
+}
+/// An installed skill for which the hub has another version. Hermes sends no version numbers,
+/// and it leaves out a skill whose source is gone, so a missing row proves nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HubUpdateDto {
+    pub name: String,
+    #[serde(default, deserialize_with = "empty_text")]
+    pub source: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HubPreviewDto {
@@ -127,14 +148,23 @@ pub async fn skill_toggle(
     name: &str,
     enabled: bool,
 ) -> Result<SkillToggleDto, RestError> {
+    skill_toggle_at(rest, profile, name, None, enabled).await
+}
+/// Switch the skill in `path`, for a name that more than one skill has.
+pub async fn skill_toggle_at(
+    rest: &RestClient,
+    profile: &str,
+    name: &str,
+    path: Option<&str>,
+    enabled: bool,
+) -> Result<SkillToggleDto, RestError> {
+    let mut body = json!({"name":name,"enabled":enabled,"profile":profile});
+    if let Some(path) = path {
+        body["path"] = path.into();
+    }
     let reply: SkillToggleDto = decode(
-        rest.request(
-            Method::Put,
-            "/api/skills/toggle",
-            Some(&json!({"name":name,"enabled":enabled,"profile":profile})),
-            opts(30),
-        )
-        .await?,
+        rest.request(Method::Put, "/api/skills/toggle", Some(&body), opts(30))
+            .await?,
     )?;
     if !reply.ok {
         return Err(RestError::BadBody("invalid skill toggle reply".into()));
@@ -146,20 +176,29 @@ pub async fn skill_content(
     profile: &str,
     name: &str,
 ) -> Result<String, RestError> {
+    skill_content_at(rest, profile, name, None).await
+}
+/// Read the skill in `path`, for a name that more than one skill has.
+pub async fn skill_content_at(
+    rest: &RestClient,
+    profile: &str,
+    name: &str,
+    path: Option<&str>,
+) -> Result<String, RestError> {
     #[derive(Deserialize)]
     struct Content {
         content: String,
     }
-    let reply: Content = read(
-        rest,
-        format!(
-            "/api/skills/content?name={}&profile={}",
-            encode(name),
-            encode(profile)
-        ),
-        30,
-    )
-    .await?;
+    let mut route = format!(
+        "/api/skills/content?name={}&profile={}",
+        encode(name),
+        encode(profile)
+    );
+    if let Some(path) = path {
+        route.push_str("&path=");
+        route.push_str(&encode(path));
+    }
+    let reply: Content = read(rest, route, 30).await?;
     Ok(cap_content(&reply.content))
 }
 pub async fn hub_search(
@@ -167,16 +206,130 @@ pub async fn hub_search(
     profile: &str,
     q: &str,
 ) -> Result<HubSearchDto, RestError> {
+    hub_search_in(rest, profile, q, "all").await
+}
+/// Search one source. Hermes adds its official catalog to every one, and searches only that for
+/// a source it does not know: send only what [`hub_sources`] listed.
+pub async fn hub_search_in(
+    rest: &RestClient,
+    profile: &str,
+    q: &str,
+    source: &str,
+) -> Result<HubSearchDto, RestError> {
     read(
         rest,
         format!(
-            "/api/skills/hub/search?q={}&source=all&limit=50&profile={}",
+            "/api/skills/hub/search?q={}&source={}&limit=50&profile={}",
             encode(q),
+            encode(source),
             encode(profile)
         ),
         45,
     )
     .await
+}
+pub async fn hub_sources(rest: &RestClient, profile: &str) -> Result<Vec<HubSourceDto>, RestError> {
+    #[derive(Deserialize)]
+    struct Sources {
+        sources: Vec<HubSourceDto>,
+    }
+    let reply: Sources = read(
+        rest,
+        format!("/api/skills/hub/sources?profile={}", encode(profile)),
+        45,
+    )
+    .await?;
+    Ok(reply.sources)
+}
+/// Ask the hub about every installed skill. Hermes contacts each source, so this can take long.
+pub async fn hub_updates(rest: &RestClient, profile: &str) -> Result<Vec<HubUpdateDto>, RestError> {
+    #[derive(Deserialize)]
+    struct Updates {
+        updates: Vec<HubUpdateDto>,
+    }
+    let reply: Updates = read(
+        rest,
+        format!("/api/skills/hub/updates?profile={}", encode(profile)),
+        120,
+    )
+    .await?;
+    Ok(reply.updates)
+}
+/// Start the removal of a skill from the hub and return the name of the action.
+///
+/// The answer says only that a process started. Its end does not say either that the skill is
+/// gone: read the list of skills afterwards.
+pub async fn hub_uninstall(
+    rest: &RestClient,
+    profile: &str,
+    name: &str,
+) -> Result<String, RestError> {
+    #[derive(Deserialize)]
+    struct Started {
+        ok: bool,
+        name: String,
+    }
+    let reply: Started = decode(
+        rest.request(
+            Method::Post,
+            "/api/skills/hub/uninstall",
+            Some(&json!({"name":name,"profile":profile})),
+            opts(30),
+        )
+        .await?,
+    )?;
+    if !reply.ok || reply.name.is_empty() {
+        return Err(RestError::BadBody("invalid skill removal reply".into()));
+    }
+    Ok(reply.name)
+}
+/// The state of a started action with the last `lines` lines of its log.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HubActionDto {
+    pub running: bool,
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub lines: Vec<String>,
+}
+pub async fn hub_action(
+    rest: &RestClient,
+    action: &str,
+    lines: u32,
+) -> Result<HubActionDto, RestError> {
+    read(
+        rest,
+        format!("/api/actions/{}/status?lines={lines}", encode(action)),
+        10,
+    )
+    .await
+}
+/// Read a small text file at the gateway, such as the manifest of an installed plugin.
+///
+/// `None` when the file is not text or longer than what Hermes sends at once.
+pub async fn read_text(
+    rest: &RestClient,
+    profile: &str,
+    path: &str,
+) -> Result<Option<String>, RestError> {
+    #[derive(Deserialize)]
+    struct File {
+        text: String,
+        #[serde(default)]
+        binary: bool,
+        #[serde(default)]
+        truncated: bool,
+    }
+    let file: File = read(
+        rest,
+        format!(
+            "/api/fs/read-text?path={}&profile={}",
+            encode(path),
+            encode(profile)
+        ),
+        15,
+    )
+    .await?;
+    Ok((!file.binary && !file.truncated).then_some(file.text))
 }
 pub async fn hub_preview(
     rest: &RestClient,

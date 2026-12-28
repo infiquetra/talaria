@@ -12,7 +12,7 @@ use crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
 
 pub(crate) const DEFAULT_FLEET_VIEW_OPEN: &str = "alt+l";
 
-static CAP_BINDINGS: [(KeyAction, &str, &str); 24] = [
+static CAP_BINDINGS: [(KeyAction, &str, &str); 26] = [
     (KeyAction::NextTab, "capabilities_next_tab", "tab"),
     (KeyAction::PrevTab, "capabilities_prev_tab", "shift+tab"),
     (
@@ -45,6 +45,8 @@ static CAP_BINDINGS: [(KeyAction, &str, &str); 24] = [
     (KeyAction::Install, "capabilities_install", "i"),
     (KeyAction::Catalog, "capabilities_catalog", "c"),
     (KeyAction::Remove, "capabilities_remove", "x"),
+    (KeyAction::Update, "capabilities_update", "u"),
+    (KeyAction::Source, "capabilities_source", "s"),
     (KeyAction::ShowAll, "capabilities_show_all", "a"),
     (KeyAction::Refresh, "capabilities_refresh", "r"),
     (KeyAction::Confirm, "capabilities_confirm", "y"),
@@ -275,10 +277,16 @@ fn screen_description(name: &str) -> &'static str {
             "Scan the selected hub skill, or install a plugin by name or address."
         }
         "capabilities_catalog" => "Show or hide the plugin catalog.",
-        "capabilities_remove" => "Remove the selected user-installed plugin, after asking.",
+        "capabilities_remove" => {
+            "Remove the selected skill from the hub or plugin you installed, after asking."
+        }
+        "capabilities_update" => {
+            "Look for updates of skills from the hub or of plugins, or update the selected one, after asking."
+        }
+        "capabilities_source" => "Choose the source that a search of the Skill hub goes to.",
         "capabilities_show_all" => "Show or hide bundled plugins in the Plugins list.",
         "capabilities_refresh" => "Reload the current tab from Hermes.",
-        "capabilities_confirm" => "Confirm the pending install or removal.",
+        "capabilities_confirm" => "Confirm the pending install, update or removal.",
         "capabilities_cancel" => "Go back one step, then close the capabilities screen.",
         "cron_new" => "Open the form for a new scheduled job.",
         "cron_edit" => "Edit the selected scheduled job.",
@@ -4525,7 +4533,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (397, 397));
+        assert_eq!((listed.len(), distinct.len()), (399, 399));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

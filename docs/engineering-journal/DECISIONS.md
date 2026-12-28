@@ -116,6 +116,39 @@ Comparing names. Storing the texts on disk.
 
 **Revisit when.** Hermes numbers the rounds, names the model that wrote, or stores what the advisors said.
 
+### Only the list read afterwards says that something was removed or updated
+
+**Decision.** `/capabilities` says "Removed" when the list that is read after the removal no longer has the skill or plugin, and "Updated"
+when the next look shows it: a plugin at another commit, a skill that Hermes no longer reports. Exit codes and answers only choose the
+sentence for the other cases. When an answer is lost, Talaria says that it is not known, sends nothing again and reads.
+
+The questions promise only what Hermes v1.1.1 does:
+
+- *Rights.* Hermes asks about more rights for plugins of its catalog that are not official. For every other plugin the first question
+  says that Hermes takes the new version as it is. The yes is not bound to what was shown, so Talaria reads the manifest before
+  and after the update and names what is more than the person saw. A manifest that it cannot read or does not understand
+  gives a sentence too.
+- *Scan.* Only a plugin from an address with the verdict "caution" gets a second question, and only that yes sends `force`. For a
+  skill the question says that Hermes does not ask.
+- *Changes of the person.* A skill that was changed is left alone: Talaria never sends `--force`. For a plugin the question says that
+  changed files are replaced.
+- *Hub skills.* "No update reported", never "up to date".
+
+One skill is updated with `cli.exec`, because the route of the dashboard updates all of them.
+
+**Rationale.** Removals and skill updates run in the background. `hermes skills uninstall` can end with 0 while a skill of that name is
+still listed, and `hermes skills update` ends with 0 when it skipped a skill that the person had changed. Both were measured with the
+stock program. A sentence such as "checked" or "safe" would claim a review that nobody made.
+
+**Consequence.** After a removal no running session loads its skills again; new sessions no longer have it. A look costs time: Hermes
+contacts every source. So it happens only with a key, and once more after an update.
+
+**Rejected.** The table of `hermes skills check`, which is made for people. "Update all" as the only offer. Free text for the source of
+a search: Hermes treats an unknown one like its official source without a word.
+
+**Revisit when.** Hermes answers with what it changed, binds the yes to a commit, or
+[asks for skills too](QUEUED.md#i-099-what-hermes-does-not-say-about-an-update).
+
 ### The recording goes first, and one stop follows a reconnect
 
 **Decision.** While the microphone is open, `Esc` ends the recording and nothing else, in the chat, in every view and over a question of

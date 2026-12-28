@@ -39,6 +39,8 @@ fn defaults_and_rebinding() {
         ("i", KeyAction::Install),
         ("c", KeyAction::Catalog),
         ("x", KeyAction::Remove),
+        ("u", KeyAction::Update),
+        ("s", KeyAction::Source),
         ("a", KeyAction::ShowAll),
         ("r", KeyAction::Refresh),
         ("y", KeyAction::Confirm),

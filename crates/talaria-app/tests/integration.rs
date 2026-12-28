@@ -111,6 +111,8 @@ mod background_service;
 #[path = "integration/background_wire.rs"]
 mod background_wire;
 
+#[path = "integration/capabilities_manage.rs"]
+mod capabilities_manage;
 #[path = "integration/capabilities_replay.rs"]
 mod capabilities_replay;
 

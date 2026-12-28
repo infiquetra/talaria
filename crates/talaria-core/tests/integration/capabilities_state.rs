@@ -29,6 +29,8 @@ fn skill(name: &str, enabled: bool) -> SkillRow {
         enabled,
         usage: 0,
         provenance: Provenance::Hub,
+        folder: None,
+        path: None,
     }
 }
 fn tool(enabled: bool) -> ToolsetRow {
@@ -52,7 +54,10 @@ fn plugin(name: &str, source: PluginSource, status: PluginStatus) -> PluginRow {
         source,
         status,
         servers: vec![],
+        catalog_name: None,
         catalog_tier: None,
+        catalog_version: String::new(),
+        folder: None,
         update_available: false,
         settings: vec![],
     }
@@ -808,7 +813,7 @@ fn hub_browse_search_and_marks() {
             .unwrap()
             .installed
     );
-    assert_eq!(s.view().footer, "Page 1 of 2 · 25 skills");
+    assert_eq!(s.view().footer, "Page 1 of 2 · 25 skills loaded");
     let effects = key(&mut s, KeyAction::NextPage);
     assert!(
         effects
@@ -836,7 +841,7 @@ fn hub_browse_search_and_marks() {
         },
         1,
     );
-    assert_eq!(s.view().footer, "Page 2 of 2 · 25 skills");
+    assert_eq!(s.view().footer, "Page 2 of 2 · 25 skills loaded");
     assert!(key(&mut s, KeyAction::NextPage).is_empty());
     assert_eq!(
         key(&mut s, KeyAction::Install),
@@ -1235,7 +1240,7 @@ fn plugin_install_and_remove_paths() {
         assert_eq!(
             s.view().message,
             vec![
-                "Remove plugin fixture-plugin from profile fixture? Press y to remove, any other key to cancel."
+                "Remove plugin fixture-plugin from profile fixture? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it."
             ]
         );
         let effects = s.update(CapInput::Key(KeyAction::Confirm), 2);
@@ -1253,19 +1258,22 @@ fn plugin_install_and_remove_paths() {
                 ..WriteReceipt::default()
             },
         );
+        // The answer alone is no proof: "Removed" waits for the list that is read now.
+        assert_eq!(notices(&effects), Vec::<&str>::new());
+        let effects = s.update(
+            CapInput::Loaded {
+                tab: CapTab::Plugins,
+                generation: generation(&effects, CapTab::Plugins),
+                result: Ok(CapData::Plugins(vec![])),
+            },
+            3,
+        );
         assert_eq!(
             notices(&effects),
             [
                 "Removed plugin fixture-plugin.\nIt was the memory provider; Hermes now uses its built-in memory."
             ]
         );
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            CapEffect::Fetch {
-                tab: CapTab::Plugins,
-                ..
-            }
-        )));
     }
 }
 

@@ -85,7 +85,7 @@ async fn fixture_reduces_to_expected_view() {
             );
         }
         if tab == CapTab::Hub {
-            assert_eq!(view.footer, "Page 1 of 2 · 25 skills");
+            assert_eq!(view.footer, "Page 1 of 2 · 25 skills loaded");
         }
     }
 }

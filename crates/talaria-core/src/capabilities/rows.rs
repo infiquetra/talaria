@@ -74,6 +74,10 @@ impl CapData {
                                 "agent" => Provenance::Local,
                                 s => Provenance::Other(s.into()),
                             },
+                            folder: optional(v, "folder")?.filter(|s| !s.is_empty()),
+                            path: optional(v, "path")?
+                                .filter(|s| !s.is_empty())
+                                .map(SkillPath),
                         })
                     })
                     .collect::<Result<_, CapError>>()?;
@@ -210,7 +214,10 @@ fn plugin(v: &Value) -> Result<PluginRow, CapError> {
             s => PluginStatus::Other(s.into()),
         },
         servers,
+        catalog_name: optional(v, "catalog_name")?.filter(|s| !s.is_empty()),
         catalog_tier: optional(v, "catalog_tier")?,
+        catalog_version: string(v, "catalog_version")?,
+        folder: optional(v, "folder")?.filter(|s| !s.is_empty()),
         update_available: boolean(v, "update_available")?,
         settings,
     })

@@ -315,3 +315,49 @@ async fn ticket_never_appears_in_errors_or_debug() {
         assert!(!format!("{error}").contains("TICKET-SENTINEL"));
     }
 }
+
+#[tokio::test]
+async fn an_error_message_is_shown_when_there_is_no_detail() {
+    let mock = MockRest::start().await;
+    let rest = client(&mock.origin(), Arc::new(CountingMinter::default()));
+    let long = "a".repeat(300);
+    for (body, expected) in [
+        (
+            json!({"error":{"message":"Name the folder"}}),
+            Some("Name the folder".to_owned()),
+        ),
+        (
+            json!({"detail":"The detail","error":{"message":"The message"}}),
+            Some("The detail".into()),
+        ),
+        (json!({"error":{"message":long}}), Some("a".repeat(200))),
+        (json!({"error":"a bare sentence"}), None),
+        (json!({"error":{"message":["a list"]}}), None),
+        (json!({"message":"elsewhere"}), None),
+        (json!([1]), None),
+    ] {
+        mock.script("GET", "/api/config/schema", 422, body);
+        let Err(RestError::Refused {
+            status: 422,
+            detail,
+        }) = rest.get_json("/api/config/schema").await
+        else {
+            panic!("a refusal was expected")
+        };
+        assert_eq!(detail, expected);
+    }
+    // The ticket of the request is taken out of this text as well.
+    let mock = MockRest::start().await;
+    mock.script(
+        "GET",
+        "/api/config/schema",
+        422,
+        json!({"error":{"message":"bad TICKET-SENTINEL-0"}}),
+    );
+    let rest = client(&mock.origin(), Arc::new(CountingMinter::default()));
+    let error = rest.get_json("/api/config/schema").await.unwrap_err();
+    assert!(
+        matches!(&error, RestError::Refused { detail: Some(text), .. } if text == "bad <redacted>"),
+        "{error:?}"
+    );
+}
