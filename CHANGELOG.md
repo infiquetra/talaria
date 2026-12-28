@@ -64,6 +64,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Fixed
 
 - Two installed skills with the same name can each be read and switched in `/capabilities`, and their rows say which is which.
+- `r` in `/capabilities` reads the lists again after the gateway was restarted. Before, only closing and opening the screen did.
 - The skill hub says how many skills Hermes has loaded, and no longer calls that number all of them. When Hermes refuses a skill and explains it, you see its reason instead of only "HTTP 422".
 
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.

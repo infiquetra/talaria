@@ -433,7 +433,8 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::FindingsTail=>format!("and {} more",a.number),
         CapText::EmptyFilter=>format!("Nothing matches \"{}\".",clean(&a.query)),
         CapText::EmptyLog=>"(Hermes sent no install log)".into(),
-        CapText::ConfirmRemoveSkill=>{let mut s=format!("Remove skill {n} from profile {p}? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it.");if !key.is_empty(){s.push_str(&format!(" The folder is named {key}."));}if !a.reason.is_empty(){s.push('\n');s.push_str(&clean(&a.reason));}s},
+        CapText::ConfirmRemoveSkill=>{let mut s=format!("Remove skill {n} from profile {p}? Press y to remove, any other key to cancel.\nThis deletes its folder, also what you changed in it.");if !key.is_empty(){s.push_str(&format!(" The folder is named {key}."));}
+            if !a.reason.is_empty(){s.push('\n');s.push_str(&clean(&a.reason));}s},
         CapText::RemovingSkill=>format!("Removing skill {n}... Hermes does this in the background."),
         CapText::RemovedSkill=>format!("Removed skill {n} from profile {p}. New sessions no longer have it."),
         CapText::NotRemoved=>format!("Hermes did not remove {n}: {message}"),
@@ -448,7 +449,9 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::NothingFromHub=>match a.tab {CapTab::Skills=>format!("Profile {p} has no skill from the hub, so there is nothing to look up."),_=>format!("You have not installed any plugins in profile {p}, so there is nothing to look up.")},
         CapText::LookingForUpdates=>format!("Looking for updates of your {}... Hermes asks each source; this can take a minute.",if a.tab==CapTab::Skills {"hub skills"}else{"plugins"}),
         CapText::SkillUpdates=>{let mut s=if a.sources.is_empty(){format!("Hermes reports no update for your {} hub {}. It does not say if it could not reach a source.",a.number,if a.number==1 {"skill"}else{"skills"})}else{format!("Hermes reports an update for {}. Press u on one to update it.",listed(&a.sources))};if !a.warnings.is_empty(){s.push_str(&format!("\nIt also names {}, which the list does not show under that name.",listed(&a.warnings)));}s},
-        CapText::PluginUpdates=>{let mut parts=Vec::new();if a.counts[0]>0{parts.push(format!("{} with an update",a.counts[0]));}if a.counts[1]>0{parts.push(format!("{} up to date",a.counts[1]));}if a.counts[2]>0{parts.push(format!("{} that Hermes can't tell about",a.counts[2]));}format!("Your plugins: {}.{}",parts.join(", "),if a.counts[0]>0{" Press u on one with an update to update it."}else{""})},
+        CapText::PluginUpdates=>{let mut parts=Vec::new();if a.counts[0]>0{parts.push(format!("{} with an update",a.counts[0]));}
+            if a.counts[1]>0{parts.push(format!("{} up to date",a.counts[1]));}
+            if a.counts[2]>0{parts.push(format!("{} that Hermes can't tell about",a.counts[2]));}format!("Your plugins: {}.{}",parts.join(", "),if a.counts[0]>0{" Press u on one with an update to update it."}else{""})},
         CapText::ConfirmUpdateSkill=>format!("Update skill {n} in profile {p}? Press y to update, any other key to keep what you have.\nHermes does not ask if its scan finds something doubtful: it takes the new version as it is.\nIf you changed this skill, Hermes leaves it as it was."),
         CapText::UpdatingSkill=>format!("Updating skill {n}... Hermes fetches and scans it; this can take a minute."),
         CapText::UpdatedSkill=>format!("Updated skill {n} in profile {p}. Hermes reports no update for it any more."),

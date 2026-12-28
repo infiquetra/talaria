@@ -5360,7 +5360,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if generation != state.capabilities_generation || state.capabilities.is_none() {
                 return Vec::new();
             }
-            if let Some(service) = service {
+            if input.found_no_gateway() {
+                // The next request looks for the gateway again.
+                state.capabilities_service = None;
+            } else if let Some(service) = service {
                 state.capabilities_service = Some(service);
             }
             capabilities_input(state, input)
@@ -7975,6 +7978,42 @@ mod capabilities_wiring_tests {
         );
         assert!(effects.is_empty());
         assert!(state.capabilities.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_gateway_that_started_again_is_looked_for_on_the_next_request() {
+        let (parts, _peer) = test_peer::Peer::pair().await;
+        let (socket, _inbound) = hermes_client::Client::start(parts);
+        let service = Arc::new(crate::capabilities::CapabilitiesService::new(
+            None,
+            vec![],
+            Arc::new(|_| unreachable!()),
+            socket,
+            String::new(),
+            String::new(),
+        ));
+        let mut state = AppState::new("capability-restart");
+        capabilities_command(&mut state, "skills");
+        let answer = |state: &AppState, result| AppMessage::Capabilities {
+            generation: state.capabilities_generation,
+            service: Some(service.clone()),
+            input: CapInput::Loaded {
+                tab: CapTab::Skills,
+                generation: 1,
+                result,
+            },
+        };
+        for error in [CapError::Connect, CapError::Ticket] {
+            let refused = CapError::Forbidden {
+                detail: "no".into(),
+            };
+            let message = answer(&state, Err(refused));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_some(), "it answered");
+            let message = answer(&state, Err(error));
+            update(&mut state, message);
+            assert!(state.capabilities_service.is_none(), "nobody answered");
+        }
     }
 
     fn skill_change(state: &mut AppState) -> u64 {

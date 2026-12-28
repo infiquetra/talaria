@@ -628,15 +628,14 @@ impl CapabilitiesState {
         receipt: WriteReceipt,
         effects: &mut Vec<CapEffect>,
     ) {
-        if let WriteKind::UpdatePlugin(write) = kind {
-            if let Some(question) = receipt
+        if let WriteKind::UpdatePlugin(write) = kind
+            && let Some(question) = receipt
                 .update
                 .as_ref()
                 .and_then(|update| update.question.clone())
-            {
-                self.question(write, question, effects);
-                return;
-            }
+        {
+            self.question(write, question, effects);
+            return;
         }
         self.look_back(false, receipt, effects);
     }

@@ -414,6 +414,23 @@ pub enum CapInput {
         result: Result<Vec<HubSource>, CapError>,
     },
 }
+impl CapInput {
+    /// Nobody answered at the address of the gateway. A gateway that starts again has another one.
+    /// The ticket of a request comes from the same address, so it is often the first to fail.
+    pub fn found_no_gateway(&self) -> bool {
+        let error = match self {
+            Self::Loaded { result, .. } | Self::ReadBack { result, .. } => result.as_ref().err(),
+            Self::LookedBack { data, .. } => data.as_ref().err(),
+            Self::WriteDone { result, .. } => result.as_ref().err(),
+            Self::DetailLoaded { result, .. } | Self::PreviewDone(result) => result.as_ref().err(),
+            Self::ScanDone(result) => result.as_ref().err(),
+            Self::UpdatesFound { result, .. } => result.as_ref().err(),
+            Self::SourcesLoaded { result, .. } => result.as_ref().err(),
+            _ => None,
+        };
+        matches!(error, Some(CapError::Connect | CapError::Ticket))
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapEffect {
     ReadBack {
