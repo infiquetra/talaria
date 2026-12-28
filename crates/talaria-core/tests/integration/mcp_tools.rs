@@ -695,6 +695,50 @@ fn a_filter_under_the_one_of_an_administrator_keeps_every_entry() {
 }
 
 #[test]
+fn the_line_of_an_earlier_save_waits_for_the_newer_one() {
+    let earlier = |screen: &Screen| view(&screen.state, screen.now).pending_line.is_some();
+    let mut screen = Screen::page(Value::Null);
+    screen.switch(&["add_book"]);
+    let lists = sent(&screen.save());
+    screen.takes(&lists);
+    screen.has("Saved for new sessions; this session still uses the old servers");
+
+    // A switch waits, then its save runs, and the connection breaks before Hermes has it.
+    screen.switch(&["find_book"]);
+    assert!(!earlier(&screen));
+    let effects = screen.save();
+    sent(&effects);
+    assert!(!earlier(&screen));
+    screen.answer_save(Err(Failure::Unknown));
+    assert!(!earlier(&screen));
+    screen.answer_read_with(Err(Failure::Unknown));
+    screen.has("Hermes did not confirm the save.");
+    assert!(!earlier(&screen));
+    screen.action(McpAction::Reload);
+    screen.answer_read();
+    screen.has("Hermes did not confirm the save, and its list does not show it.");
+    assert!(!earlier(&screen));
+
+    // Back to what is in force: nothing waits, and the earlier save is still to be applied.
+    screen.switch(&["find_book"]);
+    assert!(earlier(&screen));
+
+    // Hermes took it, but the filter could not be read back.
+    screen.switch(&["find_book"]);
+    sent(&screen.save());
+    screen.answer_save(Ok(()));
+    screen.answer_read_with(Err(Failure::Unknown));
+    screen.has("Hermes took the save, but the filter could not be read back.");
+    assert!(!earlier(&screen));
+
+    // The list of servers shows it as before.
+    screen.key(McpKey::Esc);
+    screen.key(McpKey::Char('y'));
+    assert!(view(&screen.state, screen.now).page.is_none());
+    assert!(earlier(&screen));
+}
+
+#[test]
 fn a_tool_that_the_server_lost_takes_its_change_with_it() {
     let mut screen = Screen::page(Value::Null);
     screen.switch(&["add_book", "find_book"]);

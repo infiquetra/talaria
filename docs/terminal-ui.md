@@ -887,7 +887,7 @@ extra values provide a terminal install command.
 The `mcp_*` actions can be rebound under `[keys]`: `mcp_next_tab`, `mcp_prev_tab`, `mcp_reload`,
 `mcp_add`, `mcp_test`, `mcp_toggle`, `mcp_tools_all`, `mcp_set_key`, `mcp_sign_in`, `mcp_remove`,
 `mcp_apply`, `mcp_save`, `mcp_open_link`, `mcp_copy`, and `mcp_paste_redirect`. These bindings apply
-only inside the MCP screen.
+only inside the MCP screen, and its texts name the keys that you set.
 
 ### Switch single tools of a server
 

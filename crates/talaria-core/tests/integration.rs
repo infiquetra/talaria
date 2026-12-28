@@ -215,6 +215,8 @@ mod mcp_apply;
 mod mcp_catalogue;
 #[path = "integration/mcp_form.rs"]
 mod mcp_form;
+#[path = "integration/mcp_keys.rs"]
+mod mcp_keys;
 #[path = "integration/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "integration/mcp_signin.rs"]

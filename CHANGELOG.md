@@ -109,6 +109,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - In the form for a new tool server, Tab and Shift+Tab move between the fields, as the line below it says. Before, they did nothing.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
+- The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
 
 ### Changed
 

@@ -7,11 +7,35 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Widget},
 };
-use talaria_core::mcp::{CardView, McpTab, McpView, PageView, SecretSlot, ToolMark};
+use talaria_core::mcp::{CardView, KeyLabels, McpTab, McpView, PageView, SecretSlot, ToolMark};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::history::sanitize;
+use crate::keys::{Action, KeyChord, KeyMap};
+
+/// The labels of the keys bound to the actions that the texts of `/mcp` name. A plain letter reads
+/// as it is typed.
+#[must_use]
+pub fn key_labels(map: &KeyMap) -> KeyLabels {
+    let label = |action| map.chords(action).first().map(KeyChord::short_label);
+    KeyLabels {
+        next_tab: label(Action::McpNextTab),
+        reload: label(Action::McpReload),
+        add: label(Action::McpAdd),
+        test: label(Action::McpTest),
+        toggle: label(Action::McpToggle),
+        tools_all: label(Action::McpToolsAll),
+        set_key: label(Action::McpSetKey),
+        sign_in: label(Action::McpSignIn),
+        remove: label(Action::McpRemove),
+        apply: label(Action::McpApply),
+        save: label(Action::McpSave),
+        open_link: label(Action::McpOpenLink),
+        copy: label(Action::McpCopy),
+        paste_redirect: label(Action::McpPasteRedirect),
+    }
+}
 
 fn clipped(text: &str, width: usize) -> String {
     let text = sanitize(text);

@@ -6887,6 +6887,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         });
     }
 
+    fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+        talaria_tui::mcp::key_labels(&self.keymap)
+    }
+
     fn profiles_key_labels(&self) -> talaria_core::profiles::KeyLabels {
         talaria_tui::profiles::key_labels(&self.keymap)
     }

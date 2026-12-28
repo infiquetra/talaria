@@ -7,6 +7,7 @@ use std::time::Duration;
 use std::time::Instant;
 mod filter;
 mod form;
+mod keys;
 mod servers;
 mod signin;
 mod text;
@@ -315,6 +316,7 @@ pub struct McpState {
     card: Option<Card>,
     /// The page of one server. Cards can lie over it.
     page: Option<Box<tools::Page>>,
+    keys: Box<KeyLabels>,
     /// The tools of each server that was tested in this visit.
     listed: BTreeMap<String, Vec<tools::Tool>>,
     /// The number of the last read of a filter. Older answers are not used.
@@ -338,6 +340,10 @@ impl McpState {
     }
     pub fn pending_changes(&self) -> bool {
         self.pending
+    }
+    /// Set the labels of the bound keys that the texts name. No key map enters the core.
+    pub fn set_key_labels(&mut self, keys: KeyLabels) {
+        *self.keys = keys;
     }
 }
 #[derive(Debug)]
@@ -530,6 +536,7 @@ impl McpView {
 }
 pub use filter::ToolLists;
 pub use form::{env_key_for_server, validate_server_name};
+pub use keys::KeyLabels;
 pub use servers::server_state;
 pub use signin::{over_ssh, parse_redirect};
 pub use text::view;
@@ -843,8 +850,9 @@ pub fn update(state: &mut McpState, input: McpInput, now: Instant) -> Vec<McpEff
                             }
                         } else if state.open {
                             state.notice = Some(format!(
-                                "{} is installed but not listed yet. ctrl+r reloads.",
-                                short(&after.name)
+                                "{} is installed but not listed yet.{}",
+                                short(&after.name),
+                                keys::with(&state.keys.small(|k| &k.reload), " ", " reloads.")
                             ));
                         }
                     }
@@ -1066,8 +1074,13 @@ fn added(
                     format!("Hermes refused {}: its command looks unsafe.", short(&name))
                 }
                 Failure::Rpc { code: 4063, .. } if catalogue => format!(
-                    "Hermes no longer offers {}. ctrl+r reloads the catalogue.",
-                    short(&name)
+                    "Hermes no longer offers {}.{}",
+                    short(&name),
+                    keys::with(
+                        &state.keys.small(|k| &k.reload),
+                        " ",
+                        " reloads the catalogue."
+                    )
                 ),
                 Failure::Rpc { code: 4063, .. } => "Hermes needs a URL or a command.".into(),
                 Failure::Rpc {
@@ -1128,11 +1141,16 @@ fn key_saved(
                 state.env_queue.clear();
                 state.notice = state.open.then(|| {
                     format!(
-                        "Added {}, but saving {} failed: {}. ctrl+k on the server sets it.",
+                        "Added {}, but saving {} failed: {}.{}",
                         short(&name),
                         short(&env),
                         error_text(state, &name, "mcp.servers.set_api_key", &e, true)
-                            .trim_end_matches('.')
+                            .trim_end_matches('.'),
+                        keys::with(
+                            &state.keys.small(|k| &k.set_key),
+                            " ",
+                            " on the server sets it."
+                        )
                     )
                 });
                 state.preserve_notice = true;
@@ -1198,12 +1216,33 @@ fn reloaded(state: &mut McpState, result: Result<ReloadMcpResult, Failure>) -> V
         Err(e) => {
             state.write = None;
             state.card = None;
-            state.notice = state.open.then(||match &e {
-                Failure::Unknown | Failure::BadReply => "Hermes did not confirm the reload; it may or may not have run. ctrl+y asks again.".into(),
-                Failure::Rpc { reason:Some(reason),detail,.. } if reason == "mcp_servers_unavailable" => format!("Nothing changed: {}.",short(detail.as_deref().unwrap_or("MCP servers unavailable")).trim_end_matches('.')),
-                Failure::Rpc { reason:Some(reason),.. } if reason == "permission_denied" => "This connection may not reload MCP servers.".into(),
-                Failure::Rpc { reason:Some(reason),.. } if reason == "invalid_params" => "Hermes refused Talaria's reload request (invalid_params).".into(),
-                _ => error_text(state,"","reload.mcp",&e,true),
+            state.notice = state.open.then(|| match &e {
+                Failure::Unknown | Failure::BadReply => {
+                    "Hermes did not confirm the reload; it may or may not have run.".to_owned()
+                        + &keys::with(&state.keys.small(|k| &k.apply), " ", " asks again.")
+                }
+                Failure::Rpc {
+                    reason: Some(reason),
+                    detail,
+                    ..
+                } if reason == "mcp_servers_unavailable" => format!(
+                    "Nothing changed: {}.",
+                    short(detail.as_deref().unwrap_or("MCP servers unavailable"))
+                        .trim_end_matches('.')
+                ),
+                Failure::Rpc {
+                    reason: Some(reason),
+                    ..
+                } if reason == "permission_denied" => {
+                    "This connection may not reload MCP servers.".into()
+                }
+                Failure::Rpc {
+                    reason: Some(reason),
+                    ..
+                } if reason == "invalid_params" => {
+                    "Hermes refused Talaria's reload request (invalid_params).".into()
+                }
+                _ => error_text(state, "", "reload.mcp", &e, true),
             });
             if unknown(&e) {
                 state.reconnect_refresh = true;
@@ -1399,7 +1438,10 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                     if form::address_parts(&url).is_some_and(|p| p.scheme == "https") {
                         return vec![McpEffect::OpenUrl(url)];
                     }
-                    state.notice = Some("Could not open a browser. Copy the link with c.".into());
+                    state.notice = Some(format!(
+                        "Could not open a browser.{}",
+                        keys::with(&state.keys.copy, " Copy the link with ", ".")
+                    ));
                     return vec![];
                 }
                 McpKey::Action(McpAction::PasteRedirect) if signin.flow.is_some() => {
@@ -1586,8 +1628,9 @@ fn handle_key(state: &mut McpState, key: McpKey, now: Instant) -> Vec<McpEffect>
                     servers::select_name(state, &name);
                     if !state.servers.iter().any(|r| r.summary.name == name) {
                         state.notice = Some(format!(
-                            "{} is installed but not listed yet. ctrl+r reloads.",
-                            short(&name)
+                            "{} is installed but not listed yet.{}",
+                            short(&name),
+                            keys::with(&state.keys.small(|k| &k.reload), " ", " reloads.")
                         ));
                     }
                 } else {
@@ -1657,7 +1700,8 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
         }
         McpAction::SetKey => {
             if server.auth.as_deref() == Some("oauth") {
-                state.notice = Some(format!("{} signs in with OAuth: ctrl+o.", short(&name)));
+                let key = keys::with(&state.keys.small(|k| &k.sign_in), ": ", "");
+                state.notice = Some(format!("{} signs in with OAuth{key}.", short(&name)));
                 return vec![];
             }
             let variable = server.url.is_none().then(|| env_key_for_server(&name));
@@ -1672,12 +1716,15 @@ fn list_action(state: &mut McpState, action: McpAction, now: Instant) -> Vec<Mcp
         }
         McpAction::SignIn => {
             if server.url.is_none() {
-                state.notice =
-                    Some("Local servers take keys as environment variables: ctrl+k.".into());
+                let key = keys::with(&state.keys.small(|k| &k.set_key), ": ", "");
+                state.notice = Some(format!(
+                    "Local servers take keys as environment variables{key}."
+                ));
             } else if server.auth.as_deref() == Some("header") {
                 state.notice = Some(format!(
-                    "{} uses an API key header: ctrl+k replaces it.",
-                    short(&name)
+                    "{} uses an API key header{}.",
+                    short(&name),
+                    keys::with(&state.keys.small(|k| &k.set_key), ": ", " replaces it")
                 ));
             } else if server.auth.as_deref() != Some("oauth") {
                 state.notice = Some(format!("{} does not ask for sign-in.", short(&name)));
