@@ -791,9 +791,32 @@ async fn child_process_streams_cap_at_256kib_with_truncation_metadata() {
     );
 }
 
+/// The records of a flight that may still go on, without a last one that is only half written.
+fn cast_so_far(dir: &Path) -> Vec<Value> {
+    let text = fs::read_to_string(dir.join("terminal.cast")).unwrap();
+    let written = text.rfind('\n').map_or(0, |end| end + 1);
+    text[..written]
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Set a mark. Its words leave the screen with the draft, so the recording tells when it is set.
+fn set_mark(terminal: &mut support::Terminal, dir: &Path, note: &str) {
+    type_line(terminal, &format!("/mark {note}"));
+    let deadline = std::time::Instant::now() + WAIT;
+    while !cast_so_far(dir)
+        .iter()
+        .any(|row| row[1] == "m" && row[2] == note)
+    {
+        assert!(std::time::Instant::now() < deadline, "no mark {note:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// What a terminal shows after every record up to `at_ms`, by an emulator of its own.
 fn recorded_screen(dir: &Path, at_ms: u64) -> Vec<String> {
-    let rows = lines(&dir.join("terminal.cast"));
+    let rows = cast_so_far(dir);
     let side = |name: &str| u16::try_from(rows[0]["term"][name].as_u64().unwrap()).unwrap();
     let mut emulator = vt100::Parser::new(side("rows"), side("cols"), 0);
     let mut at = 0.0;
@@ -825,16 +848,27 @@ fn screen_rows(screen: &vt100::Screen) -> Vec<String> {
         .collect()
 }
 
-/// The screen as it stands, with the time since the flight began.
-fn live_screen(terminal: &support::Terminal, started: u64) -> (u64, Vec<String>) {
+/// The screen as it stands, with a time since the flight began at which it stood.
+///
+/// Talaria draws a screen first and records it afterwards, and a busy computer can stop it in
+/// between, or stop this test between the terminal and the clock. So this looks again until the
+/// recording has the screen. A recording that never gets it fails the comparison later.
+fn live_screen(terminal: &support::Terminal, dir: &Path, started: u64) -> (u64, Vec<String>) {
     terminal.settle();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap();
-    (
-        u64::try_from(now.as_millis()).unwrap() - started,
-        screen_rows(&terminal.screen()),
-    )
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let at = u64::try_from(now.as_millis()).unwrap() - started;
+        let rows = screen_rows(&terminal.screen());
+        // Records from before this time can still be on their way, and what comes next must not
+        // carry the same time.
+        terminal.settle();
+        if recorded_screen(dir, at) == rows || std::time::Instant::now() > deadline {
+            return (at, rows);
+        }
+    }
 }
 
 #[test]
@@ -844,26 +878,27 @@ fn recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size() {
     let manifest: Value =
         serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
     let started = manifest["started_at_ms"].as_u64().unwrap();
-    let mut live = vec![live_screen(&terminal, started)];
+    let mut live = vec![live_screen(&terminal, &dir, started)];
     for (line, answer) in [
-        ("/no-such-command", "/no-such-command"),
-        ("/mark first", "first"),
-        ("/theme no-such-theme", "no-such-theme"),
-        ("/another-unknown one two", "/another-unknown"),
+        ("/no-such-command", "· /no-such-command"),
+        ("/theme no-such-theme", "· Usage: /theme"),
+        ("/another-unknown one two", "· /another-unknown"),
     ] {
         type_line(&mut terminal, line);
         assert!(terminal.wait_for_text(answer, WAIT));
-        live.push(live_screen(&terminal, started));
+        live.push(live_screen(&terminal, &dir, started));
     }
+    set_mark(&mut terminal, &dir, "first");
+    live.push(live_screen(&terminal, &dir, started));
     // Enough finished rows to push the first ones off the screen.
     for turn in 0..12 {
         type_line(&mut terminal, &format!("/unknown-{turn}"));
-        live.push(live_screen(&terminal, started));
+        live.push(live_screen(&terminal, &dir, started));
     }
     terminal.resize(24, 100);
     std::thread::sleep(Duration::from_millis(400));
     type_line(&mut terminal, "/unknown-after-the-new-size");
-    live.push(live_screen(&terminal, started));
+    live.push(live_screen(&terminal, &dir, started));
     end(terminal);
 
     assert!(
@@ -930,7 +965,7 @@ fn a_played_session_and_its_clip_show_what_the_terminal_showed_live() {
     // Each screen stays for a while, so that a player started there still shows it when it is
     // paused.
     let look = |terminal: &support::Terminal| {
-        let seen = live_screen(terminal, started);
+        let seen = live_screen(terminal, &dir, started);
         std::thread::sleep(STILL);
         seen
     };
@@ -941,8 +976,7 @@ fn a_played_session_and_its_clip_show_what_the_terminal_showed_live() {
             live.push(look(&terminal));
         }
     }
-    type_line(&mut terminal, "/mark the wrong file");
-    assert!(terminal.wait_for_text("the wrong file", WAIT));
+    set_mark(&mut terminal, &dir, "the wrong file");
     let marked = look(&terminal);
     live.push(marked.clone());
     // Not narrower: terminals differ in whether they wrap the rows they hold anew.
