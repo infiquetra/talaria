@@ -365,11 +365,23 @@ pub(super) fn coordinator(swarm: &Swarm) -> String {
         Some(Final::Budget) => Some("what is left of the budget was kept for it"),
     };
     if let Some(why) = why {
+        let cut_off = swarm
+            .pieces
+            .iter()
+            .filter(|piece| piece.cut_off().is_some());
+        let cut_off: Vec<&str> = cut_off.map(|piece| piece.id.as_str()).collect();
+        let and = match cut_off.is_empty() {
+            true => String::new(),
+            false => format!(
+                " Not finished, because their workers were stopped for this turn: {}. Say so in the answer. With a larger budget they go on where they were.",
+                cut_off.join(", ")
+            ),
+        };
         section(
             &mut out,
             "This is your final turn",
             &format!(
-                "It is the final one because {why}. No new piece starts. Write into `answer` the best answer that the results allow, and say what is still open. Do that also if not every criterion is met; then leave `done` false."
+                "It is the final one because {why}. No new piece starts. Write into `answer` the best answer that the results allow, and say what is still open.{and} Do that also if not every criterion is met; then leave `done` false."
             ),
         );
     }
@@ -544,12 +556,21 @@ fn own_folder(swarm: &Swarm, piece: &Piece) -> String {
     }
     if piece.tries.iter().any(|earlier| earlier.branch.is_some()) {
         let last = piece.tries.iter().rev().find(|earlier| earlier.failed);
-        let why = last.map_or("it was cut off", |last| because(&last.reason));
+        let begun = match (last, piece.tries.last().filter(|last| last.is_cut_off())) {
+            (_, Some(last)) => format!(
+                "was begun before and stopped, because {}",
+                because(&last.reason)
+            ),
+            (Some(last), None) => format!(
+                "another model began and could not finish, because {}",
+                because(&last.reason)
+            ),
+            (None, None) => {
+                "another model began and could not finish, because it was cut off".into()
+            }
+        };
         let folder = "The folder is as the try before left it, with what was committed and what was not. Look at it first, with `git log` and `git status`.";
-        let _ = writeln!(
-            out,
-            "You go on with a piece that another model began and could not finish, because {why}. {folder}"
-        );
+        let _ = writeln!(out, "You go on with a piece that {begun}. {folder}");
     }
     out
 }
@@ -598,23 +619,16 @@ fn begun(out: &mut String, tries: &[Try], what: &str) {
         if earlier.branch.is_none() && earlier.saved_branch.is_none() {
             continue;
         }
+        let how = match earlier.is_cut_off() {
+            true => "was stopped",
+            false => "ran on another model and was cut off",
+        };
         let _ = write!(
             left,
-            "- Try {number} ran on another model and was cut off, because {}.",
+            "- Try {number} {how}, because {}. ",
             because(&earlier.reason)
         );
-        if let Some(branch) = &earlier.branch {
-            let _ = write!(
-                left,
-                " What it committed is on branch {branch}; `git log HEAD..{branch}` lists it."
-            );
-        }
-        if let Some(branch) = &earlier.saved_branch {
-            let _ = write!(
-                left,
-                " What it had not committed is on branch {branch}; `git diff HEAD...{branch}` shows it."
-            );
-        }
+        left_behind(&mut left, earlier);
         left.push('\n');
     }
     if !left.is_empty() {
@@ -623,6 +637,20 @@ fn begun(out: &mut String, tries: &[Try], what: &str) {
         );
         section(out, "What was begun before", &(first + &left));
     }
+}
+
+/// Where the work of a try is.
+fn left_behind(out: &mut String, earlier: &Try) {
+    let committed = earlier.branch.as_ref().map(|branch| {
+        format!("What it committed is on branch {branch}; `git log HEAD..{branch}` lists it.")
+    });
+    let rest = earlier.saved_branch.as_ref().map(|branch| {
+        format!(
+            "What it had not committed is on branch {branch}; `git diff HEAD...{branch}` shows it."
+        )
+    });
+    let all: Vec<String> = committed.into_iter().chain(rest).collect();
+    out.push_str(&all.join(" "));
 }
 
 /// The pieces that have ended and are asked for, in the order in which they did.
@@ -697,6 +725,12 @@ fn card(out: &mut String, swarm: &Swarm, piece: &Piece) {
         },
         quoted(&piece.title, LINE_LIMIT)
     );
+    if let Some(last) = piece.cut_off() {
+        left_behind(out, last);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
     if let (None, Some((_, work)), Some(_)) = (&piece.result, &piece.sent_back, swarm.last) {
         let _ = writeln!(
             out,

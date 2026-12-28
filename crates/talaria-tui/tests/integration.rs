@@ -29,6 +29,8 @@ mod swarm_long_texts;
 mod swarm_note;
 #[path = "integration/swarm_raise.rs"]
 mod swarm_raise;
+#[path = "integration/swarm_share.rs"]
+mod swarm_share;
 #[path = "integration/swarm_step.rs"]
 mod swarm_step;
 #[path = "integration/swarm_stop.rs"]

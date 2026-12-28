@@ -16,6 +16,33 @@ empty. The source is in the live `session.list`, and the refusal of a prompt has
 **Generalizable rule.** Record one real reply before a mock gets a new shape, and take a refusal as the signal when it is the only
 thing that every version sends.
 
+## 2026-12-28 — An agent that is refused at a resume goes on in Hermes
+
+**Evidence.** A runner was killed with `kill -9` while its worker used 10,000 tokens a second, and stock Hermes v1.1.1 went on with the
+worker. Twelve seconds later a resume asked `session.stats`, read 131,000 of 100,000 tokens, refused the worker and ended with exit
+code 4. In the six seconds after that the worker sent six more requests. `a_resume_asks_what_was_used_in_the_meantime` and
+`an_agent_that_passed_the_limit_in_the_meantime_is_stopped` in
+[`swarm_running_out.rs`](../../crates/talaria-workflow/tests/integration/swarm_running_out.rs) fail without the fix.
+
+**Mechanism.** The engine refuses a call when the budget is used up, and a refused call never reaches the code that stops turns. That
+was harmless as long as a resume learned the tokens late: it had taken the worker up again by then, and the next reading stopped it.
+Asking first made the refusal come before that. A call whose last line in the journal is a turn is now taken up and stopped.
+
+**Generalizable rule.** Before a limit refuses something, ask whether it runs already. What runs has to be stopped, because a refusal
+only keeps new work from starting.
+
+## 2026-12-28 — A program that a test names by its path can be missing on a Mac
+
+**Evidence.** `a_player_that_fails_costs_one_request` in
+[`voice_client_transport.rs`](../../crates/talaria-app/tests/integration/voice_client_transport.rs) used `/bin/false` as a player
+that fails. macOS has it only in `/usr/bin`. On Linux the test passed. On the Mac Talaria found no player, rightly sent no text to
+the speech service, and the test waited for that request until the job was cancelled after 24 minutes.
+
+**Mechanism.** The test waited for its peer without a limit, so a wrong assumption looked like a slow runner instead of a failure.
+
+**Generalizable rule.** Stand-ins in tests are `/bin/sh -c …`, which every system has, and a wait for a peer always has a limit and
+says what did not come.
+
 ## 2026-12-28 — A step out of a session can fail after its first half
 
 **Evidence.** Stock Hermes 1.1.1 recorded, the link was cut, and `/clear` followed before the next connection. Talaria said "Could not leave

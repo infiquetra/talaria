@@ -1963,6 +1963,7 @@ async fn execute_inner(
         files::consume_restarts(dir.path(), &restart_keys).map_err(|e| e.to_string())?;
     }
     let prices = PriceBook::from_snapshot(&dir.manifest().roster);
+    let has_token_budget = preflight.budget.tokens.is_some();
     let (scheduler, mut scheduler_events) = Scheduler::start(
         SchedulerConfig::from_table(
             &preflight.table,
@@ -1976,6 +1977,18 @@ async fn execute_inner(
     )
     .await
     .map_err(|e| e.to_string())?;
+    if has_token_budget {
+        // Hermes went on with these while nobody worked on the run, and says how far it got only
+        // with the next request. Nothing is decided before that is known.
+        let asked = control::stop_targets(&records).map_err(|e| e.to_string())?;
+        let asked = asked.iter().map(|target| async {
+            let used = port.used(&target.profile, &target.session_id).await;
+            Some((&target.session_id, used?))
+        });
+        for (session_id, used) in futures::future::join_all(asked).await.into_iter().flatten() {
+            scheduler.observe_usage(session_id, used);
+        }
+    }
     let gate = PausingGate::for_run(scheduler.clone(), dir.path());
     gate.set_paused(RunControl::pending(&dir).pause.is_some());
     let original_cwd = if is_second_opinion(&dir) {
@@ -2096,6 +2109,7 @@ async fn execute_inner(
     tasks
         .handles
         .push(tokio::spawn(follow_sessions(feed, scheduler.clone())));
+    let inputs = tx.downgrade();
     drop(tx);
     let mut labels = BTreeMap::<CallId, String>::new();
     // Calls that run in their own worktree: only theirs can name a branch their work was saved to.
@@ -2117,6 +2131,8 @@ async fn execute_inner(
     // run must stay one that a resume runs on.
     let mut broke: Option<FailureView> = None;
     let mut budget_reason: Option<String> = None;
+    // Why the last swarm that the budget ended has no final answer.
+    let mut no_answer: Option<String> = None;
     // What a swarm had when the budget ended it.
     let mut paused: Option<Value> = None;
     // Agents that failed or were cut short, for the final result.
@@ -2171,8 +2187,21 @@ async fn execute_inner(
                             output.diagnostic(&reason);
                             broke.get_or_insert_with(||FailureView{name:engine::NOT_JOINED.into(),message:reason});
                         }
-                        EngineEvent::SwarmPaused{reason,result,..}=>{
+                        EngineEvent::SwarmShare{calls,..}=>{
+                            (output.out)(&RunnerEvent::Log{message:"swarm: only the part of the budget for the final answer is left, so the agents that still work are stopped".into()});
+                            // Once that is on record, they are stopped with the next look, and it comes at once.
+                            if let (Some(call),Some(input))=(calls.into_iter().next(),inputs.upgrade()) {
+                                let journal=journal.clone();
+                                tasks.handles.push(tokio::spawn(async move {
+                                    if journal.until_stopped(&call).await.is_ok() {
+                                        let _=input.send(Input::Poll);
+                                    }
+                                }));
+                            }
+                        }
+                        EngineEvent::SwarmPaused{reason,no_answer:why,result,..}=>{
                             budget_reason=Some(reason);
+                            no_answer=why;
                             paused=Some(result);
                         }
                         _=>{},
@@ -2217,9 +2246,8 @@ async fn execute_inner(
                     }
                     if !stop_requested {
                         // Its call noted that it has to end, so whoever reads the end knows why.
-                        let stopped=journal.stopped_keys().unwrap_or_default();
-                        if !stopped.is_empty() {
-                            stop_turns(&port,dir.path(),&stop_sent,&mut tasks.handles,crate::journal::StopSource::Piece,Some(&stopped));
+                        for (source,stopped) in journal.stopped_keys().unwrap_or_default() {
+                            stop_turns(&port,dir.path(),&stop_sent,&mut tasks.handles,source,Some(&stopped));
                         }
                     }
                 }
@@ -2249,6 +2277,10 @@ async fn execute_inner(
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     let exhausted = refused + budget_stopped > 0 || paused.is_some();
+    let budget_reason = || match (gate.budget_stop(), no_answer) {
+        (Some(stop), Some(why)) => Some(format!("{stop}; {why}")),
+        (stop, _) => stop.or(budget_reason),
+    };
     let mut file = match outcome {
         // The script returned, but not every agent it asked for ran to the end.
         RunOutcome::Completed { result } if exhausted => OutcomeFile {
@@ -2259,7 +2291,7 @@ async fn execute_inner(
                 Some(paused) if result.is_null() => paused,
                 _ => result,
             }),
-            reason: gate.budget_stop().or(budget_reason),
+            reason: budget_reason(),
             ..OutcomeFile::default()
         },
         // The script caught the error of a swarm that could not go on. A resume only shows the result of a run that completed, so this one has failed.
@@ -2301,7 +2333,7 @@ async fn execute_inner(
                     name: error.name,
                     message: error.message,
                 }),
-                reason: gate.budget_stop().or(budget_reason),
+                reason: budget_reason(),
                 ..OutcomeFile::default()
             }
         }

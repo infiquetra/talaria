@@ -856,6 +856,7 @@ fn about(post: &Post) -> Focus {
         | Post::Withdrawn { .. }
         | Post::Note { .. }
         | Post::Read { .. }
+        | Post::Share { .. }
         | Post::Closed { .. }
         | Post::Route { .. }
         | Post::Outside { .. }

@@ -361,6 +361,8 @@ impl RunJournal {
                 | EngineEvent::SwarmStop { .. }
                 | EngineEvent::SwarmRaise { .. }
                 | EngineEvent::SwarmShift { .. }
+                | EngineEvent::SwarmShare { .. }
+                | EngineEvent::SwarmLetGo { .. }
                 | EngineEvent::SwarmResumed { .. }
                 | EngineEvent::SwarmTime { .. }
                 | EngineEvent::SwarmLanded { .. }
@@ -414,29 +416,40 @@ impl RunJournal {
             changed.changed().await.map_err(|_| JournalError::Closed)?;
         }
     }
-    /// The person stopped the piece that this call works on.
-    pub(crate) fn is_stopped(&self, call: &CallId) -> Result<bool, JournalError> {
+    /// Why this turn of a swarm has to end, if the person or the budget wants that.
+    pub(crate) fn stopped_by(&self, call: &CallId) -> Result<Option<StopSource>, JournalError> {
         let index = self.index.lock().map_err(io_error)?;
-        Ok(index.swarms.stopped().contains(call))
+        Ok(index.swarms.stopped().get(call).copied())
     }
-    pub(crate) async fn until_stopped(&self, call: &CallId) -> Result<(), JournalError> {
+    pub(crate) async fn until_stopped(&self, call: &CallId) -> Result<StopSource, JournalError> {
         let mut changed = self.changed.subscribe();
-        while !self.is_stopped(call)? {
+        loop {
+            if let Some(source) = self.stopped_by(call)? {
+                return Ok(source);
+            }
             self.check()?;
             changed.changed().await.map_err(|_| JournalError::Closed)?;
         }
-        Ok(())
     }
-    /// The keys of the calls that work on a piece the person stopped and have not ended yet.
-    pub(crate) fn stopped_keys(&self) -> Result<std::collections::BTreeSet<String>, JournalError> {
+    /// The keys of the calls that have to end and have not yet, by who wants it.
+    pub(crate) fn stopped_keys(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<StopSource, std::collections::BTreeSet<String>>,
+        JournalError,
+    > {
         let index = self.index.lock().map_err(io_error)?;
         let has_ended = |key: &String| {
             let last = index.calls.get(key).and_then(|call| call.last());
             last.is_some_and(|line| matches!(line.record, Record::CallFinished { .. }))
         };
-        let stopped = index.swarms.stopped().iter();
-        let keys = stopped.filter_map(|call| index.swarms.key(call).cloned());
-        Ok(keys.filter(|key| !has_ended(key)).collect())
+        let mut keys = std::collections::BTreeMap::<_, std::collections::BTreeSet<_>>::new();
+        for (call, source) in index.swarms.stopped() {
+            if let Some(key) = index.swarms.key(call).filter(|key| !has_ended(key)) {
+                keys.entry(*source).or_default().insert(key.clone());
+            }
+        }
+        Ok(keys)
     }
     pub async fn finish(&self, outcome: RunOutcomeKind) -> Result<(), JournalError> {
         self.finish_after(outcome, |_| Ok(())).await
@@ -584,6 +597,18 @@ impl RunJournal {
         let key = index.swarms.key(call)?.clone();
         let history = index.calls.get(&key)?.clone();
         Some((key, history))
+    }
+    /// Whether the last that is on record of this call is a turn, and not how the call ended.
+    pub(crate) fn is_under_way(&self, call: &CallId) -> bool {
+        let Ok(index) = self.index.lock() else {
+            return false;
+        };
+        let is_meant = |history: &&CallHistory| {
+            let intent = history.intent();
+            intent.is_some_and(|(call_id, ..)| call_id == call)
+        };
+        let mut histories = index.calls.values().filter(is_meant);
+        histories.any(CallHistory::is_under_way)
     }
     /// The charter of the swarm with this number.
     pub(crate) fn swarm_charter(&self, number: u32) -> Option<crate::swarm::charter::Charter> {

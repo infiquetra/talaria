@@ -201,6 +201,9 @@ impl AdmissionGate for PausingGate {
     fn budget(&self) -> BudgetSnapshot {
         self.inner.budget()
     }
+    fn spent(&self, tokens: u64) -> BoxFuture<'static, BudgetSnapshot> {
+        self.inner.spent(tokens)
+    }
     fn raise(&self, tokens: Option<u64>, usd: Option<f64>) {
         self.inner.raise(tokens, usd);
     }

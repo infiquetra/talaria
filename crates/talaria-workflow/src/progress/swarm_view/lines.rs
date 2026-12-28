@@ -34,6 +34,8 @@ pub enum Kind {
     Note,
     /// The person stopped a piece.
     Stop,
+    /// What still worked was stopped for the final answer.
+    Share,
     /// The person raised the limits.
     Raise,
     /// The person moved a piece to another step.
@@ -59,6 +61,7 @@ impl Kind {
             Post::Answered { .. } => Self::Answer,
             Post::Note { .. } | Post::Read { .. } => Self::Note,
             Post::Stop { .. } => Self::Stop,
+            Post::Share { .. } => Self::Share,
             Post::Raise { .. } => Self::Raise,
             Post::Shift { .. } => Self::Shift,
             Post::Closed { .. } => Self::End,
@@ -106,7 +109,7 @@ pub fn piece_of(post: &Post) -> Option<&str> {
 /// The member that a line is about: the worker of its piece, or who wrote it.
 pub fn member_of<'a>(line: &'a Line, board: &'a Board) -> Option<&'a str> {
     match &line.post {
-        Post::Opened { .. } | Post::Landed(_) => None,
+        Post::Opened { .. } | Post::Landed(_) | Post::Share { .. } => None,
         Post::Note { note, .. } => match &note.to {
             Reader::Coordinator => Some(COORDINATOR),
             Reader::Worker(name) => Some(name),
