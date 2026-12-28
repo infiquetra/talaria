@@ -12212,6 +12212,10 @@ limits of unrelated requests.
 
 ## Client speech cutoff release check
 
+**Amended 2026-12-28.** This is
+[no longer a release check](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+What it says about measuring still holds.
+
 Measure the interval from the stop key event to quiet output on a real macOS device.
 Record the measured value and device in the release evidence. The target is under
 100 milliseconds; process exit and tests using fake helpers do not measure device
