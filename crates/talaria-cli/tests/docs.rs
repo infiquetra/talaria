@@ -17,6 +17,7 @@ const CONTRIBUTING: &str = "CONTRIBUTING.md";
 const MIGRATION: &str = "docs/migrating-from-0.6.5.md";
 const PRINT_GUIDE: &str = "docs/print-mode-in-scripts.md";
 const COMPARISON: &str = "docs/coming-from-other-agents.md";
+const EXTERNAL: &str = "docs/external-agents.md";
 const SUMMARY: &str = "docs/SUMMARY.md";
 const STATUS_LINE: &str = "docs/formats/status-line.md";
 const CONTRACT_ADR: &str = "platform-specs/04-architecture/adrs/0008-protocol-types-are-generated-from-the-hermes-contract.md";
@@ -678,6 +679,7 @@ fn relative_links_and_anchors_resolve() {
     let root = root();
     let files = [
         COMPARISON,
+        EXTERNAL,
         GUIDE,
         KEYS,
         CONFIG,
@@ -731,6 +733,7 @@ fn pages_and_fixtures_are_public_safe() {
     }
     let files = [
         COMPARISON,
+        EXTERNAL,
         GUIDE,
         KEYS,
         CONFIG,
@@ -764,7 +767,7 @@ fn commands_in_docs_exist_in_help() {
     for file in [KEYS, CONFIG, MIGRATION] {
         assert!(root.join(file).is_file(), "{file} does not exist");
     }
-    for file in [GUIDE, KEYS, CONFIG, MIGRATION, COMPARISON] {
+    for file in [GUIDE, KEYS, CONFIG, MIGRATION, COMPARISON, EXTERNAL] {
         check_bash_commands(&root, file);
     }
 }
@@ -878,6 +881,186 @@ fn docs_site_comparison_is_dated_sourced_and_indexed() {
                 .any(|link| link == target),
             "{index} must link to {target}"
         );
+    }
+}
+
+#[test]
+fn external_agents_page_is_linked_from_the_guides_and_indexes() {
+    let root = root();
+    let name = file_name(EXTERNAL);
+    for (file, wanted) in [
+        (GUIDE, name),
+        (CONFIG, name),
+        (SUMMARY, name),
+        ("docs/00-index.md", name),
+        ("llms.txt", EXTERNAL),
+    ] {
+        assert!(
+            link_targets_in(&read(&root, file))
+                .iter()
+                .any(|link| link.split('#').next() == Some(wanted)),
+            "{file} must link to {wanted}"
+        );
+    }
+    let guide = read(&root, GUIDE);
+    let fleet = section_until_next_h2(&guide, "## Many sessions at once").unwrap();
+    assert!(
+        fleet.contains(name),
+        "{GUIDE}: say beside the fleet which rows cannot be attached"
+    );
+}
+
+/// What stands above a recipe that nobody ran, and above one that somebody did.
+const UNCHECKED: &str = "From the vendor's documentation; not checked by Talaria.";
+const CHECKED: &str = "Checked with `talaria acp agents --probe` on ";
+
+/// Reads the recipes as Talaria reads its settings, and says what is wrong with the first bad one.
+/// `AcpConfig::parse` leaves out an entry that it cannot read without a word, so what it returns is
+/// counted against the recipes that the page has.
+fn check_recipes(page: &str) -> Result<usize, String> {
+    let section = section_until_next_h2(page, "## Recipes").ok_or("no section ## Recipes")?;
+    let mut recipes = Vec::new();
+    for part in section.split("\n### ").skip(1) {
+        let (name, body) = part.split_once('\n').unwrap_or((part, ""));
+        let (above, rest) = body
+            .split_once("```toml\n")
+            .ok_or_else(|| format!("{name}: no toml block"))?;
+        let (block, _) = rest
+            .split_once("\n```")
+            .ok_or_else(|| format!("{name}: the toml block has no end"))?;
+        let label = above
+            .split("\n\n")
+            .map(unwrapped)
+            .find(|line| line.starts_with(UNCHECKED) || line.starts_with(CHECKED))
+            .ok_or_else(|| format!("{name}: does not say whether Talaria checked it"))?;
+        if !has_date(&label) {
+            return Err(format!("{name}: its label has no date"));
+        }
+        if label.starts_with(UNCHECKED) && !label.contains("](https://") {
+            return Err(format!("{name}: its label does not link the vendor's page"));
+        }
+        let table: toml::Table =
+            toml::from_str(block).map_err(|error| format!("{name}: {error}"))?;
+        let agent = table
+            .get("acp")
+            .and_then(|acp| acp.get("agents"))
+            .and_then(toml::Value::as_array)
+            .filter(|agents| agents.len() == 1)
+            .and_then(|agents| agents[0].as_table())
+            .ok_or_else(|| format!("{name}: its block must have one [[acp.agents]] table"))?;
+        for power in ["allow_fs", "allow_terminal"] {
+            if agent.get(power).and_then(toml::Value::as_bool) != Some(false) {
+                return Err(format!("{name}: {power} must be there and false"));
+            }
+        }
+        recipes.push(block);
+    }
+    let written = page
+        .lines()
+        .filter(|line| line.trim_start().starts_with("[[acp."))
+        .count();
+    if written != recipes.len() {
+        return Err(format!(
+            "{written} agent tables on the page, {} recipes",
+            recipes.len()
+        ));
+    }
+    // Somebody may take all of them, so they are also read as one file.
+    let all = recipes.join("\n\n");
+    let notices = talaria_app::config::parse(&all).notices;
+    if !notices.is_empty() {
+        return Err(notices.join(" "));
+    }
+    let read = talaria_app::acp::AcpConfig::parse(&all)?.agents.len();
+    if read != recipes.len() {
+        return Err(format!("Talaria reads {read} of {} recipes", recipes.len()));
+    }
+    Ok(read)
+}
+
+/// Whether the text has a date such as 2026-12-27.
+fn has_date(text: &str) -> bool {
+    text.as_bytes().windows(10).any(|part| {
+        part.iter().enumerate().all(|(at, byte)| match at {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        })
+    })
+}
+
+#[test]
+fn external_agent_recipes_parse() {
+    match check_recipes(&read(&root(), EXTERNAL)) {
+        Ok(count) => assert!(count > 0, "{EXTERNAL} has no recipes"),
+        Err(problem) => panic!("{EXTERNAL}: {problem}"),
+    }
+}
+
+#[test]
+fn a_broken_recipe_is_reported_and_not_left_out() {
+    let page = "\
+# Agents
+
+## Recipes
+
+### One
+
+From the vendor's documentation; not checked by Talaria. Read on 2026-12-27: [One](https://one.example/acp).
+
+```toml
+[[acp.agents]]
+id = \"one\"
+command = \"one\"
+args = [\"acp\"]
+allow_fs = false
+allow_terminal = false
+```
+
+### Two
+
+Checked with `talaria acp agents --probe` on 2026-12-27 against 1.2.3.
+
+```toml
+[[acp.agents]]
+id = \"two\"
+command = \"two\"
+allow_fs = false
+allow_terminal = false
+```
+
+## After
+";
+    assert_eq!(check_recipes(page), Ok(2));
+    for (from, to, problem) in [
+        ("id = \"two\"", "id = \"one\"", "duplicate"),
+        ("id = \"two\"", "id = \"Two\"", "invalid"),
+        ("command = \"two\"", "comand = \"two\"", "comand"),
+        ("args = [\"acp\"]", "args = \"acp\"", "invalid"),
+        ("args = [\"acp\"]", "arg = [\"acp\"]", "acp.agents.arg"),
+        ("args = [\"acp\"]", "args = [\"acp\"", "One: "),
+        ("[[acp.agents]]", "[[acp.agent]]", "One: its block"),
+        ("allow_fs = false", "allow_fs = true", "One: allow_fs"),
+        ("allow_fs = false\n", "", "One: allow_fs"),
+        ("allow_terminal = false\n", "", "One: allow_terminal"),
+        (UNCHECKED, "Works.", "One: does not say"),
+        (CHECKED, "Seen on ", "Two: does not say"),
+        (
+            "Read on 2026-12-27",
+            "Read in December",
+            "One: its label has no",
+        ),
+        (
+            "[One](https://one.example/acp)",
+            "One",
+            "One: its label does not",
+        ),
+        ("```toml", "```text", "One: no toml block"),
+        ("## After\n", "## After\n[[acp.agents]]\n", "3 agent tables"),
+    ] {
+        let broken = page.replacen(from, to, 1);
+        assert_ne!(broken, page, "{from}");
+        let found = check_recipes(&broken).expect_err(to);
+        assert!(found.contains(problem), "{to}: {found}");
     }
 }
 
