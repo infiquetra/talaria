@@ -71,7 +71,7 @@ pub(crate) struct Limits<'a> {
 }
 
 impl Limits<'_> {
-    fn json() -> Self {
+    pub(crate) fn json() -> Self {
         Self {
             max_body: 1024 * 1024,
             deadline: std::time::Duration::from_secs(15),
@@ -90,6 +90,35 @@ pub(crate) async fn request_limited(
     root: Option<&[u8]>,
     limits: Limits<'_>,
 ) -> Result<(u16, Value), RemoteError> {
+    let credential = bearer.map(Credential::Bearer);
+    let answer = exchange(base, path, method, credential, body, root, limits).await?;
+    Ok((answer.status, answer.body))
+}
+
+/// What proves to the gateway who asks.
+pub(crate) enum Credential<'a> {
+    Bearer(&'a Secret),
+    /// The whole value of the `Cookie` header.
+    Cookie(&'a Secret),
+}
+
+/// An answer with its headers, which can hold secrets. So it has no `Debug`.
+pub(crate) struct Answer {
+    pub status: u16,
+    pub headers: http::HeaderMap,
+    pub body: Value,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn exchange(
+    base: &Url,
+    path: &str,
+    method: &str,
+    credential: Option<Credential<'_>>,
+    body: Option<Value>,
+    root: Option<&[u8]>,
+    limits: Limits<'_>,
+) -> Result<Answer, RemoteError> {
     validate_base(base)?;
     #[cfg(feature = "test-support")]
     let _network_clock = NetworkClock::hold().await;
@@ -110,11 +139,15 @@ pub(crate) async fn request_limited(
                 &url[url::Position::BeforeHost..url::Position::AfterPort],
             )
             .header("Connection", "close");
-        if let Some(bearer) = bearer {
-            let mut value = http::HeaderValue::from_str(&format!("Bearer {}", bearer.0))
+        let credential = credential.map(|credential| match credential {
+            Credential::Bearer(token) => ("Authorization", format!("Bearer {}", token.0)),
+            Credential::Cookie(cookies) => ("Cookie", cookies.0.clone()),
+        });
+        if let Some((name, value)) = credential {
+            let mut value = http::HeaderValue::from_str(&value)
                 .map_err(|_| RemoteError::Other(String::new()))?;
             value.set_sensitive(true);
-            builder = builder.header("Authorization", value);
+            builder = builder.header(name, value);
         }
         let body = match body {
             Some(value) => {
@@ -131,24 +164,27 @@ pub(crate) async fn request_limited(
                 .send_request(request)
                 .await
                 .map_err(|_| RemoteError::Other("response headers".into()))?;
-            let status = response.status().as_u16();
-            let bytes = Limited::new(response.into_body(), limits.max_body)
+            let (head, body) = response.into_parts();
+            let bytes = Limited::new(body, limits.max_body)
                 .collect()
                 .await
                 .map_err(|_| RemoteError::Other("response body".into()))?
                 .to_bytes();
-            Ok::<_, RemoteError>((status, bytes))
+            Ok::<_, RemoteError>((head, bytes))
         };
         tokio::pin!(operation);
         tokio::pin!(connection);
-        let (status, bytes) = tokio::select! {
+        let (head, bytes) = tokio::select! {
             biased;
             result = &mut operation => result?,
             _ = &mut connection => operation.await?,
         };
         // Errors are classified by status. Untrusted error bodies are never printed.
-        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        Ok((status, value))
+        Ok(Answer {
+            status: head.status.as_u16(),
+            headers: head.headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        })
     })
     .await
     .map_err(|_| RemoteError::Other("timeout".into()))?

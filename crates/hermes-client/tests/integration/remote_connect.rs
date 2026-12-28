@@ -312,6 +312,32 @@ async fn unknown_identity_adopted_then_restart_detected() {
 }
 
 #[tokio::test]
+async fn a_renewal_that_needs_a_new_sign_in_stops_the_reconnects_and_names_the_command() {
+    for (status, reason) in [(401, "has ended"), (409, "already in use")] {
+        let g = MockGateway::start(Options {
+            refresh_answer: Some((status, serde_json::json!({"detail": "text of the gateway"}))),
+            ..Options::default()
+        })
+        .await;
+        let home = tempfile::tempdir().unwrap();
+        let mut dial = RemoteDial::new(
+            cfg(g.base()),
+            store(home.path(), now() - 1),
+            "fixture".into(),
+        );
+        let error = dial.dial(1).await.err().expect("no new tokens");
+        assert!(matches!(error, DialFailure::GiveUp { .. }), "{status}");
+        assert!(error.reason().contains(reason), "{}", error.reason());
+        assert!(
+            error.next_step().contains("talaria remote login"),
+            "{}",
+            error.next_step()
+        );
+        assert_eq!(g.counts().refresh, 1);
+    }
+}
+
+#[tokio::test]
 async fn missing_session_authority_is_refused() {
     let g = MockGateway::start(Options {
         no_authority: true,
