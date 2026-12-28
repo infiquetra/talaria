@@ -109,6 +109,7 @@ fn list_view(state: &McpState, now: Instant) -> McpView {
         selected,
         status_line,
         footer: match state.tab {
+            McpTab::Servers if state.remote.is_some() => "Enter tools · Ctrl+T test · Ctrl+K key · Ctrl+O sign in · Ctrl+D remove · Ctrl+N add · Ctrl+Y apply · Esc close",
             McpTab::Servers => "Enter tools · Ctrl+T test · Ctrl+E on/off · Ctrl+K key · Ctrl+O sign in · Ctrl+D remove · Ctrl+N add · Ctrl+Y apply · Esc close",
             McpTab::Catalogue => "Enter install · Tab servers · Ctrl+R reload · Esc close",
         }

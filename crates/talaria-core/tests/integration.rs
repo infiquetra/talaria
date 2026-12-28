@@ -313,6 +313,8 @@ mod queue_rules;
 mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
+#[path = "integration/remote_pages.rs"]
+mod remote_pages;
 #[path = "integration/review_parse.rs"]
 mod review_parse;
 #[path = "integration/review_pr.rs"]

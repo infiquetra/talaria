@@ -1,3 +1,5 @@
+use crate::this_computer::{OnlyHere, Remote};
+
 use super::text::{clean, long_text};
 use super::*;
 
@@ -127,6 +129,8 @@ pub struct CapabilitiesState {
     catalog_entries: Vec<CatalogEntry>,
     due: Option<u64>,
     changed_during_write: bool,
+    /// The page belongs to this remote Hermes. Its skills and toolsets can't be read.
+    remote: Option<Remote>,
 }
 
 impl std::fmt::Debug for CapabilitiesState {
@@ -170,6 +174,7 @@ impl CapabilitiesState {
             catalog_entries: Vec::new(),
             due: None,
             changed_during_write: false,
+            remote: None,
         }
     }
     pub fn is_open(&self) -> bool {
@@ -177,6 +182,20 @@ impl CapabilitiesState {
     }
     pub fn is_busy(&self) -> bool {
         self.write.is_some() || self.reload_name.is_some()
+    }
+    /// The page belongs to a remote Hermes. The skill hub and the plugins work over its
+    /// connection; what needs the dashboard routes says so and sends nothing.
+    pub fn set_remote(&mut self, remote: Option<Remote>) {
+        self.remote = remote;
+    }
+    /// Why this tab shows nothing, when the reason is the remote.
+    fn closed_tab(&self, tab: CapTab) -> Option<String> {
+        let remote = self.remote.as_ref()?;
+        match tab {
+            CapTab::Skills => Some(OnlyHere::Skills.sentence(remote)),
+            CapTab::Toolsets => Some(OnlyHere::Toolsets.sentence(remote)),
+            CapTab::Hub | CapTab::Plugins => None,
+        }
     }
     pub fn set_display_paths(&mut self, hermes_home: String, user_home: String) {
         self.hermes_home = hermes_home;
@@ -240,6 +259,9 @@ impl CapabilitiesState {
         }
     }
     fn load(&mut self, tab: CapTab, effects: &mut Vec<CapEffect>) {
+        if self.closed_tab(tab).is_some() {
+            return;
+        }
         let slot = &mut self.slots[index(tab)];
         slot.generation += 1;
         slot.loading = true;
@@ -385,7 +407,21 @@ impl CapabilitiesState {
                             slot.failure = None;
                         }
                         Err(error) => {
-                            let text = error_text(&error, tab, &self.profile, "", false);
+                            // Hermes v1.1.1 fails this search when it finds something. The list
+                            // on the screen is not its answer.
+                            let failed_search = tab == CapTab::Hub
+                                && self.query.is_some()
+                                && matches!(error, CapError::Rpc { code: 5024, .. });
+                            let text = match &self.remote {
+                                Some(remote) if failed_search => {
+                                    self.query = None;
+                                    format!(
+                                        "The search of the skill hub failed on {}. Page through the list with n and p instead.",
+                                        remote.name()
+                                    )
+                                }
+                                _ => error_text(&error, tab, &self.profile, "", false),
+                            };
                             slot.failure = Some(text.clone());
                             effects.push(CapEffect::Notice(text));
                         }
@@ -508,6 +544,19 @@ impl CapabilitiesState {
             return;
         }
         let kind = write.kind.clone();
+        if let (WriteKind::InstallSkill(item), Some(remote)) = (&kind, &self.remote) {
+            // The skills there can't be read back, so Hermes's own answer is all there is.
+            let name = remote.name().to_owned();
+            let installed = match &result {
+                Ok(_) => Some(true),
+                Err(error) if unknown(error) => None,
+                Err(_) => Some(false),
+            };
+            if installed != Some(false) {
+                self.remote_install_done(item.clone(), installed.is_some(), &name, effects);
+                return;
+            }
+        }
         match result {
             Ok(receipt) => {
                 if matches!(kind, WriteKind::Plugin { .. }) && receipt.unchanged {
@@ -614,6 +663,46 @@ impl CapabilitiesState {
                 self.finish(effects);
             }
         }
+    }
+
+    /// A skill was installed on a remote, or the answer to that got lost.
+    fn remote_install_done(
+        &mut self,
+        item: HubItem,
+        answered: bool,
+        remote: &str,
+        effects: &mut Vec<CapEffect>,
+    ) {
+        let mut args = self.args();
+        args.name = item.name;
+        if !answered {
+            let text = format!(
+                "Talaria lost the answer, so {} may or may not be installed. To see it, start \
+                 `talaria` on that computer and give /capabilities.",
+                clean(&args.name)
+            );
+            self.notice(text, effects);
+            self.finish(effects);
+            return;
+        }
+        if let Some(CapData::Hub(page)) = &mut self.slots[1].data {
+            page.installed.push(item.install_key);
+        }
+        if let Some(session) = &self.foreground
+            && session.profile == self.profile
+        {
+            self.reload_name = Some(args.name.clone());
+            effects.push(CapEffect::ReloadSkills {
+                session_id: session.session_id.clone(),
+            });
+        }
+        let text = format!(
+            "{} It is on {}.",
+            self.formatted(CapText::InstalledSkill, &args),
+            clean(remote)
+        );
+        self.notice(text, effects);
+        self.finish(effects);
     }
 
     fn read_back(
@@ -920,6 +1009,15 @@ impl CapabilitiesState {
             }
             return;
         }
+        let changes_tab = matches!(
+            key,
+            KeyAction::Cancel | KeyAction::NextTab | KeyAction::PrevTab | KeyAction::SelectTab(_)
+        );
+        if !changes_tab && self.closed_tab(self.tab).is_some() {
+            // The page itself says why.
+            self.message.clear();
+            return;
+        }
         let slot = &self.slots[index(self.tab)];
         if !self.catalog
             && (slot.loading || slot.failure.is_some())
@@ -995,6 +1093,17 @@ impl CapabilitiesState {
                 let selected = self.selected_name();
                 self.show_all = !self.show_all;
                 self.restore_selection(selected);
+            }
+            KeyAction::Catalog if self.tab == CapTab::Plugins && self.remote.is_some() => {
+                let why = self
+                    .remote
+                    .as_ref()
+                    .map(|remote| OnlyHere::PluginCatalog.sentence(remote))
+                    .unwrap_or_default();
+                self.notice(
+                    format!("{why} Or press i here and type the name of a plugin."),
+                    effects,
+                );
             }
             KeyAction::Catalog if self.tab == CapTab::Plugins => {
                 self.catalog = !self.catalog;
@@ -1227,7 +1336,20 @@ impl CapabilitiesState {
         }
         match self.tab {
             CapTab::Hub => {
-                if self.scan.is_none()
+                if let Some(remote) = &self.remote {
+                    let Some(item) = self.hub_item() else {
+                        return;
+                    };
+                    self.message = vec![format!(
+                        "Install {} into profile {} on {}? Hermes there scans it first and does \
+                         not install what its rules forbid; Talaria can't show the scan before. \
+                         Press y to install, any other key to cancel.",
+                        clean(&item.name),
+                        clean(&self.profile),
+                        clean(remote.name())
+                    )];
+                    self.dialog = Some(Dialog::Skill(item));
+                } else if self.scan.is_none()
                     && let Some(item) = self.hub_item()
                 {
                     effects.push(CapEffect::HubScan {
@@ -1606,7 +1728,10 @@ impl CapabilitiesState {
         let slot = &self.slots[index(self.tab)];
         let mut rows = self.rows();
         let mut args = self.args();
-        if slot.loading && !self.catalog {
+        let closed = self.closed_tab(self.tab);
+        if closed.is_some() {
+            rows.clear();
+        } else if slot.loading && !self.catalog {
             rows = vec![CapListRow {
                 label: self.text(CapText::Loading),
                 is_header: true,
@@ -1751,6 +1876,8 @@ impl CapabilitiesState {
             "y confirm  any other key cancels"
         } else if self.input.is_some() {
             "Enter submit  Esc cancel"
+        } else if closed.is_some() {
+            "Tab next tab  Esc close"
         } else if self.detail_focus {
             match self.tab {
                 CapTab::Skills => "Up/Down scroll  Space on/off  Esc back",
@@ -1770,6 +1897,9 @@ impl CapabilitiesState {
                 CapTab::Toolsets => {
                     "Space on/off  Enter detail  / filter  Tab next tab  r refresh  Esc close"
                 }
+                CapTab::Plugins if self.remote.is_some() => {
+                    "Space on/off  i install  x remove  a all  r refresh  Esc close"
+                }
                 CapTab::Plugins => {
                     "Space on/off  i install  c catalog  x remove  a all  r refresh  Esc close"
                 }
@@ -1777,6 +1907,9 @@ impl CapabilitiesState {
         }
         .into();
         let mut message = self.message.clone();
+        if message.is_empty() {
+            message.extend(closed);
+        }
         if message.is_empty() && rows.len() == 1 && rows[0].is_header {
             message = vec![rows[0].label.clone()];
         }
