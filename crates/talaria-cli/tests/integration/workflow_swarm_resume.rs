@@ -582,6 +582,10 @@ fn what_a_swarm_keeps_is_said_at_the_end_with_the_reason() {
         .set_behavior("session.create", Behavior::Normal);
     let named = plan(&[], true, "A resize draws it again.");
     place.gateway.end_turn("Coordinator turn", Ok(&named));
+    // The journal says that the run is over a moment before its runner lets go of it.
+    let lock = fs::File::open(folder.join("run.lock")).unwrap();
+    wait_for("the end of the runner", || lock.try_lock().is_ok());
+    drop(lock);
     let resumed = place.resume(&folder);
     let shown = transcript(&resumed);
     assert!(resumed.status.success(), "{shown}");
