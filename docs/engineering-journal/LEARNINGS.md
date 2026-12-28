@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-27 — A reader that forgives cannot be the test of what it reads
+
+**Evidence.** `AcpConfig::parse` returns `Ok` for a recipe with `id = "Two"`, with a second use of an id and with
+`comand` for `command`, and the agent is missing from what it returns. The public function drops the notices that say
+so ([`config.rs`](../../crates/talaria-app/src/acp/config.rs)). `a_broken_recipe_is_reported_and_not_left_out` in
+[`docs.rs`](../../crates/talaria-cli/tests/docs.rs) breaks a page in 16 ways.
+
+**Mechanism.** Settings are read so that one bad entry does not take the others with it. A test that only asks whether
+the page can be read therefore passes with no recipe left.
+
+**Generalizable rule.** When the reader leaves out what it cannot read, count what went in and compare it with what came
+out, and look at its notices.
+
 ## 2026-12-27 — "Blocked" goes out of date without anybody noticing
 
 **Evidence.** QUEUED.md said of ten entries that they need a change in Hermes that has not shipped. Compared with stock Hermes
