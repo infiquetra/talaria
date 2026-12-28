@@ -6592,6 +6592,7 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                     || target.starts_with("/api/model")
                     || target == "/api/messaging/platforms?profile=fixture"
                     || target.starts_with("/api/memory")
+                    || target.starts_with("/api/learning/")
                     || target.starts_with("/api/analytics/")
                     || target == "/api/curator"
                     || target.starts_with("/api/plugins/kanban/board?")

@@ -223,6 +223,30 @@ impl RestClient {
         body: Option<Vec<u8>>,
         opts: RequestOpts,
     ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
+        let repeat = opts.ticket && (method != Method::Put || self.retry_put);
+        self.exchange_with(method, path, body, opts, repeat).await
+    }
+
+    /// Like `exchange`, for a change that must reach the gateway at most once: whatever it
+    /// answers, nothing is sent a second time.
+    pub(crate) async fn exchange_once(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
+        self.exchange_with(method, path, body, RequestOpts::default(), false)
+            .await
+    }
+
+    async fn exchange_with(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        opts: RequestOpts,
+        repeat: bool,
+    ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
         validate_path(path)?;
         if !path.starts_with("/api/plugins/kanban/")
             && body
@@ -250,11 +274,7 @@ impl RestClient {
                 let (status, bytes) = self
                     .attempt(method, path, body.as_deref(), ticket.as_ref(), sent.clone())
                     .await?;
-                if status == 401
-                    && opts.ticket
-                    && attempt == 0
-                    && (method != Method::Put || self.retry_put)
-                {
+                if status == 401 && attempt == 0 && repeat {
                     continue;
                 }
                 return Ok((status, bytes));
@@ -526,6 +546,9 @@ fn flight_route(path: &str) -> (&'static str, bool) {
         "/api/dashboard/themes" => ("/api/dashboard/themes", true),
         "/api/memory" => ("/api/memory", false),
         "/api/curator" => ("/api/curator", false),
+        // What Hermes learned about a person: the route, never the body or the entry it names.
+        "/api/learning/graph" => ("/api/learning/graph", false),
+        "/api/learning/node" => ("/api/learning/node", false),
         // Usage totals name the models and what was spent on them: the route, never the body.
         "/api/analytics/usage" => ("/api/analytics/usage", false),
         _ => {
@@ -576,7 +599,12 @@ pub(crate) fn map_reply(
 ) -> Result<Vec<u8>, RestError> {
     let detail = || {
         serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
-            v.get("detail").and_then(Value::as_str).map(|text| {
+            // Most routes explain a refusal in `detail`, some in `error.message`.
+            let text = v
+                .get("detail")
+                .and_then(Value::as_str)
+                .or_else(|| v.pointer("/error/message").and_then(Value::as_str));
+            text.map(|text| {
                 let text = ticket.map_or_else(
                     || text.to_owned(),
                     |ticket| text.replace(ticket, "<redacted>"),
@@ -720,6 +748,14 @@ mod tests {
             flight_route("/api/analytics/usage?days=30"),
             ("/api/analytics/usage", false)
         );
+        for query in [
+            "graph?profile=work",
+            "node?id=memory%3Amemory%3A0%3Aabc&profile=work",
+        ] {
+            let route = flight_route(&format!("/api/learning/{query}")).0;
+            assert!(!route.contains(['?', '%']) && route.starts_with("/api/learning/"));
+            assert!(!flight_route(&format!("/api/learning/{query}")).1);
+        }
         // A neighbouring route that nobody registered stays hidden whole.
         assert_eq!(flight_route("/api/analytics/other"), ("/[redacted]", false));
     }

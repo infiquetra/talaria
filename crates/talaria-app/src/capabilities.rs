@@ -10,7 +10,7 @@ use hermes_contract::{
     methods::legacy,
     native::NativeMethod,
     schemas::{
-        PluginCatalogLookupParams, PluginsAction, PluginsManageParams, SkillsAction,
+        CliExecParams, PluginCatalogLookupParams, PluginsAction, PluginsManageParams, SkillsAction,
         SkillsManageParams, SkillsReloadParams,
     },
 };
@@ -18,6 +18,34 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt, time::Duration};
 use talaria_core::capabilities::*;
+
+/// How long an action may take before Talaria stops waiting and reads the list.
+const ACTION_LIMIT: Duration = Duration::from_secs(120);
+const ACTION_PAUSE: Duration = Duration::from_millis(400);
+/// How long Hermes may fetch, scan and install one update.
+const COMMAND_SECONDS: u64 = 300;
+/// How long the look after a change waits for a connection that broke meanwhile.
+const CONNECTION_LIMIT: Duration = Duration::from_secs(30);
+const CONNECTION_PAUSE: Duration = Duration::from_millis(250);
+
+/// Read once the connection is there again. Only for reads: each try asks Hermes anew.
+async fn once_connected<T, F>(read: impl Fn() -> F) -> Result<T, CapError>
+where
+    F: Future<Output = Result<T, CapError>>,
+{
+    let end = tokio::time::Instant::now() + CONNECTION_LIMIT;
+    loop {
+        match read().await {
+            Err(
+                CapError::NotConnected
+                | CapError::Unknown
+                | CapError::Connect
+                | CapError::Dropped { .. },
+            ) if tokio::time::Instant::now() < end => tokio::time::sleep(CONNECTION_PAUSE).await,
+            result => return result,
+        }
+    }
+}
 
 // The local response projection tolerates omitted display metadata and drops
 // filesystem fields before they can enter application state.
@@ -52,6 +80,25 @@ struct PluginReply {
     known_issues: Option<Vec<String>>,
     enabled: Option<bool>,
     cleared_memory_provider: Option<bool>,
+    name: Option<String>,
+    sha: Option<String>,
+    consent_required: Option<bool>,
+    delta: Option<Value>,
+    delta_lines: Option<Vec<String>>,
+    scan_blocked: Option<bool>,
+    scan_verdict: Option<String>,
+    scan_findings: Option<Vec<Value>>,
+    check_results: Option<Vec<SafeCheck>>,
+}
+#[derive(Deserialize, Serialize)]
+struct SafeCheck {
+    name: String,
+    current: Option<String>,
+    latest: Option<String>,
+    update_available: Option<bool>,
+    needs_fixing: Option<String>,
+    min_hermes: Option<String>,
+    reason: Option<String>,
 }
 #[derive(Deserialize, Serialize)]
 struct SafeActivation {
@@ -82,7 +129,11 @@ struct SafePlugin {
     source: Option<String>,
     status: Option<String>,
     servers: Option<Vec<SafeServer>>,
+    catalog_name: Option<String>,
     catalog_tier: Option<String>,
+    catalog_version: Option<String>,
+    install_dir: Option<String>,
+    has_desktop_half: Option<bool>,
     update_available: Option<bool>,
     #[serde(default)]
     settings_schema: Option<Vec<SafeSetting>>,
@@ -357,12 +408,12 @@ impl CapabilitiesService {
     }
     async fn load(&self, profile: &str, tab: CapTab) -> Result<CapData, CapError> {
         let value = match tab {
-            CapTab::Skills => serde_json::to_value(
-                api::skills_list(&self.rest(profile)?, profile)
+            CapTab::Skills => {
+                let rows = api::skills_list(&self.rest(profile)?, profile)
                     .await
-                    .map_err(|e| self.rest_error(e))?,
-            )
-            .map_err(|_| CapError::BadBody)?,
+                    .map_err(|e| self.rest_error(e))?;
+                return self.skills(&rows);
+            }
             CapTab::Toolsets => serde_json::to_value(
                 api::toolsets_list(&self.rest(profile)?, profile)
                     .await
@@ -378,8 +429,30 @@ impl CapabilitiesService {
         self.data(tab, value)
     }
     fn data(&self, tab: CapTab, mut value: Value) -> Result<CapData, CapError> {
+        if let Some(rows) = value.get_mut("plugins").and_then(Value::as_array_mut) {
+            for row in rows {
+                if let Some(folder) = row["install_dir"].as_str().and_then(folder) {
+                    row["folder"] = folder.into();
+                }
+            }
+        }
         self.clean_json(&mut value, "");
         CapData::from_json(tab, &value)
+    }
+    /// Keep the full folder of a skill only when its name does not tell it apart.
+    fn skills(&self, rows: &[api::SkillDto]) -> Result<CapData, CapError> {
+        let mut value = serde_json::to_value(rows).map_err(|_| CapError::BadBody)?;
+        self.clean_json(&mut value, "");
+        for (i, row) in rows.iter().enumerate() {
+            let Some(path) = &row.path else { continue };
+            if let Some(folder) = folder(path) {
+                value[i]["folder"] = folder.into();
+            }
+            if rows.iter().filter(|other| other.name == row.name).count() > 1 {
+                value[i]["path"] = path.as_str().into();
+            }
+        }
+        CapData::from_json(CapTab::Skills, &value)
     }
     async fn browse(&self, profile: &str, page: u64) -> Result<CapData, CapError> {
         self.check_profile(profile)?;
@@ -415,17 +488,18 @@ impl CapabilitiesService {
                 op_id,
             } => CapInput::ReadBack {
                 op_id,
-                result: self.load(&profile, tab).await,
+                result: once_connected(|| self.load(&profile, tab)).await,
             },
             CapEffect::FetchDetail {
                 profile,
                 tab,
                 key,
+                path,
                 generation,
             } => CapInput::DetailLoaded {
                 tab,
                 generation,
-                result: self.detail(&profile, tab, &key).await,
+                result: self.detail(&profile, tab, &key, path.as_ref()).await,
             },
             CapEffect::HubBrowse {
                 profile,
@@ -439,11 +513,19 @@ impl CapabilitiesService {
             CapEffect::HubSearch {
                 profile,
                 q,
+                source,
                 generation,
             } => CapInput::Loaded {
                 tab: CapTab::Hub,
                 generation,
-                result: self.search(&profile, &q).await,
+                result: self.search(&profile, &q, source.as_deref()).await,
+            },
+            CapEffect::FetchSources {
+                profile,
+                generation,
+            } => CapInput::SourcesLoaded {
+                generation,
+                result: self.sources(&profile).await,
             },
             CapEffect::HubPreview {
                 profile,
@@ -457,11 +539,12 @@ impl CapabilitiesService {
                 profile,
                 op_id,
                 name,
+                path,
                 enabled,
             } => CapInput::WriteDone {
                 op_id,
                 result: self
-                    .toggle(&profile, CapabilityChange::Skill { name, enabled })
+                    .toggle_skill(&profile, &name, path.as_ref(), enabled)
                     .await,
             },
             CapEffect::ToggleToolset {
@@ -541,6 +624,71 @@ impl CapabilitiesService {
                     .await
                     .and_then(|v| self.receipt(v, true)),
             },
+            CapEffect::RemoveSkill {
+                profile,
+                op_id,
+                name,
+            } => CapInput::WriteDone {
+                op_id,
+                result: self.remove_skill(&profile, &name).await,
+            },
+            CapEffect::LookForUpdates {
+                profile,
+                tab,
+                generation,
+            } => CapInput::UpdatesFound {
+                tab,
+                generation,
+                result: self.updates(&profile, tab).await,
+            },
+            CapEffect::UpdateSkill {
+                profile,
+                op_id,
+                name,
+            } => CapInput::WriteDone {
+                op_id,
+                result: self.update_skill(&profile, name).await,
+            },
+            CapEffect::UpdatePlugin {
+                profile,
+                op_id,
+                name,
+                accept_rights,
+                accept_scan,
+                shown,
+                shown_sha,
+            } => CapInput::WriteDone {
+                op_id,
+                result: self
+                    .update_plugin(
+                        &profile,
+                        PluginsManageParams {
+                            action: PluginsAction::Update,
+                            name: Some(name),
+                            accept_capabilities: accept_rights.then_some(true),
+                            force: accept_scan.then_some(true),
+                            ..Default::default()
+                        },
+                        &shown,
+                        &shown_sha,
+                    )
+                    .await,
+            },
+            CapEffect::LookBack {
+                profile,
+                tab,
+                op_id,
+            } => {
+                let look = once_connected(|| self.updates(&profile, tab)).await;
+                let data = match &look {
+                    // This answer brings the list with it.
+                    Ok(UpdateLook::Plugins { rows, .. }) if !rows.is_empty() => {
+                        Ok(CapData::Plugins(rows.clone()))
+                    }
+                    _ => self.load(&profile, tab).await,
+                };
+                CapInput::LookedBack { op_id, data, look }
+            }
             CapEffect::FetchCatalog {
                 profile,
                 generation,
@@ -561,10 +709,7 @@ impl CapabilitiesService {
     ) -> Result<WriteReceipt, CapError> {
         match change {
             CapabilityChange::Skill { name, enabled } => {
-                api::skill_toggle(&self.rest(profile)?, profile, &name, enabled)
-                    .await
-                    .map_err(|e| self.rest_error(e))?;
-                Ok(WriteReceipt::default())
+                self.toggle_skill(profile, &name, None, enabled).await
             }
             CapabilityChange::Toolset { name, enabled } => {
                 let reply = api::toolset_toggle(&self.rest(profile)?, profile, &name, enabled)
@@ -591,6 +736,251 @@ impl CapabilitiesService {
                 self.receipt(value, true)
             }
         }
+    }
+    async fn toggle_skill(
+        &self,
+        profile: &str,
+        name: &str,
+        path: Option<&SkillPath>,
+        enabled: bool,
+    ) -> Result<WriteReceipt, CapError> {
+        let path = path.map(|path| path.0.as_str());
+        api::skill_toggle_at(&self.rest(profile)?, profile, name, path, enabled)
+            .await
+            .map_err(|e| self.rest_error(e))?;
+        Ok(WriteReceipt::default())
+    }
+    async fn remove_skill(&self, profile: &str, name: &str) -> Result<WriteReceipt, CapError> {
+        self.check_command_name(name)?;
+        let rest = self.rest(profile)?;
+        let action = api::hub_uninstall(&rest, profile, name)
+            .await
+            .map_err(|e| self.rest_error(e))?;
+        let end = self.follow(&rest, &action).await?;
+        Ok(WriteReceipt {
+            action: Some(Box::new(end)),
+            ..Default::default()
+        })
+    }
+    /// Wait for the end of an action. From here on Hermes works, so every failure to read its
+    /// state means that the outcome is not known.
+    async fn follow(&self, rest: &RestClient, action: &str) -> Result<ActionEnd, CapError> {
+        let started = tokio::time::Instant::now();
+        let mut failures = 0;
+        while started.elapsed() < ACTION_LIMIT {
+            match api::hub_action(rest, action, 200).await {
+                Ok(status) if !status.running => {
+                    // Without an exit code the gateway lost the process, for example in a restart.
+                    let code = status.exit_code.ok_or(CapError::Unknown)?;
+                    return Ok(self.action_end(&status.lines.join("\n"), code == 0));
+                }
+                Ok(_) => failures = 0,
+                Err(_) => {
+                    failures += 1;
+                    if failures == 3 {
+                        return Err(CapError::Unknown);
+                    }
+                }
+            }
+            tokio::time::sleep(ACTION_PAUSE).await;
+        }
+        Err(CapError::TimedOut)
+    }
+    fn action_end(&self, output: &str, succeeded: bool) -> ActionEnd {
+        let mut end = ActionEnd::read(&self.content(output), succeeded);
+        end.last_line = self.clean(&hide_paths(&end.last_line));
+        end
+    }
+    /// Hermes hands this name to a command, which would read a leading dash as an option.
+    fn check_command_name(&self, name: &str) -> Result<(), CapError> {
+        if name.starts_with('-') || name.trim().is_empty() {
+            return Err(CapError::Rpc {
+                code: 4003,
+                message: "a skill of this name cannot be named in a command".into(),
+                reason: None,
+                log: None,
+            });
+        }
+        Ok(())
+    }
+    /// Update one skill. The route of the dashboard updates all of them, so this runs the command.
+    /// It never forces: Hermes would then replace what the person changed.
+    async fn update_skill(&self, profile: &str, name: String) -> Result<WriteReceipt, CapError> {
+        self.check_profile(profile)?;
+        self.check_command_name(&name)?;
+        let argv = ["-p", profile, "skills", "update", &name].map(str::to_owned);
+        let reply = self
+            .call::<legacy::cli_exec::Marker>(
+                CliExecParams {
+                    argv: argv.to_vec(),
+                    profile: Some(profile.to_owned()),
+                    timeout: Some(COMMAND_SECONDS as i64),
+                },
+                COMMAND_SECONDS + 10,
+            )
+            .await
+            .map_err(|error| match error {
+                // Hermes stopped the command. It can have changed the skill before.
+                CapError::Rpc { code: 5016, .. } => CapError::Unknown,
+                error => error,
+            })?;
+        if reply["blocked"].as_bool() == Some(true) {
+            return Err(CapError::Rpc {
+                code: 4003,
+                message: self.clean(text(&reply, "hint")),
+                reason: None,
+                log: None,
+            });
+        }
+        let end = self.action_end(text(&reply, "output"), reply["code"].as_i64() == Some(0));
+        Ok(WriteReceipt {
+            action: Some(Box::new(end)),
+            ..Default::default()
+        })
+    }
+    async fn updates(&self, profile: &str, tab: CapTab) -> Result<UpdateLook, CapError> {
+        if tab == CapTab::Skills {
+            let rows = api::hub_updates(&self.rest(profile)?, profile)
+                .await
+                .map_err(|e| self.rest_error(e))?;
+            return Ok(UpdateLook::Skills(
+                rows.into_iter().map(|row| row.name).collect(),
+            ));
+        }
+        let mut value = self
+            .plugins(
+                profile,
+                PluginsManageParams {
+                    action: PluginsAction::Check,
+                    ..Default::default()
+                },
+                120,
+            )
+            .await?;
+        let checks: Vec<SafeCheck> = serde_json::from_value(value["check_results"].take())
+            .map_err(|_| CapError::BadResult)?;
+        let updates = checks
+            .into_iter()
+            .map(|check| {
+                let line = |text: Option<String>| {
+                    self.clean(&hide_paths(text.as_deref().unwrap_or_default()))
+                };
+                let fault = line(check.needs_fixing);
+                PluginUpdate {
+                    name: check.name,
+                    current: self.clean(check.current.as_deref().unwrap_or_default()),
+                    latest: self.clean(check.latest.as_deref().unwrap_or_default()),
+                    // Hermes refuses to update a plugin that it wants fixed first.
+                    available: check.update_available.filter(|_| fault.is_empty()),
+                    reason: if fault.is_empty() {
+                        line(check.reason)
+                    } else {
+                        fault
+                    },
+                    needs_hermes: line(check.min_hermes),
+                }
+            })
+            .collect();
+        let CapData::Plugins(rows) = self.data(CapTab::Plugins, value)? else {
+            return Err(CapError::BadResult);
+        };
+        Ok(UpdateLook::Plugins { updates, rows })
+    }
+    async fn update_plugin(
+        &self,
+        profile: &str,
+        params: PluginsManageParams,
+        shown: &Rights,
+        shown_sha: &str,
+    ) -> Result<WriteReceipt, CapError> {
+        let name = params.name.clone().unwrap_or_default();
+        let before = self.plugin_rights(profile, &name).await;
+        let mut value = self.plugins(profile, params, COMMAND_SECONDS).await?;
+        let mut update = PluginUpdateReply {
+            question: self.update_question(&value),
+            name: text(&value, "name").to_owned(),
+            sha: self.clean(text(&value, "sha")),
+            ..Default::default()
+        };
+        if update.question.is_some() {
+            return Ok(WriteReceipt {
+                update: Some(Box::new(update)),
+                ..Default::default()
+            });
+        }
+        if let Some(warnings) = value["warnings"].as_array_mut() {
+            // It names the folder of the copies in full. Talaria says the same without it.
+            let before = warnings.len();
+            warnings.retain(|warning| {
+                !warning
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Local edits to "))
+            });
+            update.kept_copies = warnings.len() < before;
+            for warning in warnings {
+                *warning = hide_paths(warning.as_str().unwrap_or_default()).into();
+            }
+        }
+        let mut receipt = self.receipt(value, true)?;
+        if !receipt.unchanged {
+            let name = if update.name.is_empty() {
+                &name
+            } else {
+                &update.name
+            };
+            // The catalog can have moved on since the question, so what was shown is no proof.
+            if let (Some(before), Some(after)) = (before, self.plugin_rights(profile, name).await) {
+                let same = !shown_sha.is_empty() && update.sha == shown_sha;
+                update.rights = RightsAfter::Extra(after.beyond(&before, shown, same));
+            }
+        }
+        receipt.update = Some(Box::new(update));
+        Ok(receipt)
+    }
+    fn update_question(&self, value: &Value) -> Option<UpdateQuestion> {
+        if value["consent_required"].as_bool() == Some(true) {
+            return Some(UpdateQuestion::Rights {
+                lines: strings(&value["delta_lines"])
+                    .iter()
+                    .map(|line| self.clean(line))
+                    .collect(),
+                rights: Rights::from_delta(&value["delta"]),
+                sha: self.clean(text(value, "sha")),
+            });
+        }
+        (value["scan_blocked"].as_bool() == Some(true)).then(|| UpdateQuestion::Scan {
+            verdict: self.clean(text(value, "scan_verdict")),
+            findings: value["scan_findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|finding| self.finding(finding))
+                .collect(),
+        })
+    }
+    /// What the installed plugin declares, from its manifest at the gateway. `None` when that
+    /// cannot be read, for example because the files are on another computer.
+    async fn plugin_rights(&self, profile: &str, name: &str) -> Option<Rights> {
+        let list = self
+            .plugins(profile, PluginsManageParams::default(), 30)
+            .await
+            .ok()?;
+        let rows = list["plugins"].as_array()?;
+        let row = rows
+            .iter()
+            .find(|row| row["install_dir"].as_str().and_then(folder).as_deref() == Some(name))
+            .or_else(|| rows.iter().find(|row| row["name"].as_str() == Some(name)))?;
+        let folder = row["install_dir"].as_str().filter(|dir| !dir.is_empty())?;
+        let desktop = row["has_desktop_half"].as_bool().unwrap_or(false);
+        let rest = self.rest(profile).ok()?;
+        for file in ["plugin.yaml", "plugin.yml", "plugin.json"] {
+            match api::read_text(&rest, profile, &format!("{folder}/{file}")).await {
+                Ok(Some(text)) => return Rights::from_manifest(&text, desktop),
+                Err(RestError::NotFound { .. }) => {}
+                _ => return None,
+            }
+        }
+        None
     }
     async fn install_skill(&self, profile: &str, key: String) -> Result<WriteReceipt, CapError> {
         self.check_profile(profile)?;
@@ -677,6 +1067,8 @@ impl CapabilitiesService {
             known_issues: strings(&value["known_issues"]),
             enabled: value["enabled"].as_bool().unwrap_or(false),
             cleared_memory_provider: value["cleared_memory_provider"].as_bool().unwrap_or(false),
+            action: None,
+            update: None,
         })
     }
     async fn hub_over_socket(
@@ -696,12 +1088,44 @@ impl CapabilitiesService {
         )
         .await
     }
-    async fn search(&self, profile: &str, q: &str) -> Result<CapData, CapError> {
+    async fn sources(&self, profile: &str) -> Result<Vec<HubSource>, CapError> {
+        let rows = api::hub_sources(&self.rest(profile)?, profile)
+            .await
+            .map_err(|e| self.rest_error(e))?;
+        Ok(rows
+            .into_iter()
+            // One that a search of all sources leaves out still answers when it is named.
+            .filter(|row| !row.id.is_empty())
+            .map(|row| HubSource {
+                label: self.clean(if row.label.is_empty() {
+                    &row.id
+                } else {
+                    &row.label
+                }),
+                state: if row.available == Some(false) {
+                    "not available now".into()
+                } else if row.rate_limited == Some(true) {
+                    "limited now, can find less".into()
+                } else {
+                    String::new()
+                },
+                id: row.id,
+            })
+            .collect())
+    }
+    async fn search(
+        &self,
+        profile: &str,
+        q: &str,
+        source: Option<&str>,
+    ) -> Result<CapData, CapError> {
         let value = if self.socket_only {
+            // Over the connection Hermes takes no source, and Talaria offers none there.
             self.hub_over_socket(profile, SkillsAction::Search, q)
                 .await?
         } else {
-            let reply = api::hub_search(&self.rest(profile)?, profile, q)
+            let source = source.unwrap_or("all");
+            let reply = api::hub_search_in(&self.rest(profile)?, profile, q, source)
                 .await
                 .map_err(|e| self.rest_error(e))?;
             serde_json::to_value(reply).map_err(|_| CapError::BadBody)?
@@ -744,17 +1168,7 @@ impl CapabilitiesService {
             "block" => ScanPolicy::Block,
             other => ScanPolicy::Other(self.clean(other)),
         };
-        let findings = reply
-            .findings
-            .into_iter()
-            .map(|f| Finding {
-                severity: self.clean(text(&f, "severity")),
-                category: self.clean(text(&f, "category")),
-                file: self.clean(text(&f, "file")),
-                line: f["line"].as_u64().unwrap_or(0),
-                description: self.clean(text(&f, "description")),
-            })
-            .collect();
+        let findings = reply.findings.iter().map(|f| self.finding(f)).collect();
         let count = |key| {
             reply.severity_counts[key]
                 .as_u64()
@@ -776,13 +1190,30 @@ impl CapabilitiesService {
             findings,
         })
     }
-    async fn detail(&self, profile: &str, tab: CapTab, key: &str) -> Result<String, CapError> {
+    fn finding(&self, finding: &Value) -> Finding {
+        Finding {
+            severity: self.clean(text(finding, "severity")),
+            category: self.clean(text(finding, "category")),
+            file: self.clean(&hide_paths(text(finding, "file"))),
+            line: finding["line"].as_u64().unwrap_or(0),
+            description: self.clean(text(finding, "description")),
+        }
+    }
+    async fn detail(
+        &self,
+        profile: &str,
+        tab: CapTab,
+        key: &str,
+        path: Option<&SkillPath>,
+    ) -> Result<String, CapError> {
         match tab {
-            CapTab::Skills => Ok(self.content(
-                &api::skill_content(&self.rest(profile)?, profile, key)
+            CapTab::Skills => {
+                let path = path.map(|path| path.0.as_str());
+                let text = api::skill_content_at(&self.rest(profile)?, profile, key, path)
                     .await
-                    .map_err(|e| self.rest_error(e))?,
-            )),
+                    .map_err(|e| self.rest_error(e))?;
+                Ok(self.content(&text))
+            }
             CapTab::Hub => self.preview(profile, key).await,
             CapTab::Toolsets => {
                 let reply = api::toolset_config(&self.rest(profile)?, profile, key)
@@ -1110,6 +1541,7 @@ impl CapabilitiesService {
                         | "provenance"
                         | "category"
                         | "platform"
+                        | "folder"
                 ) =>
             {
                 *text = self.clean(text)
@@ -1117,6 +1549,14 @@ impl CapabilitiesService {
             _ => {}
         }
     }
+}
+/// The last part of a folder at the gateway, which can be a computer with another separator.
+fn folder(path: &str) -> Option<String> {
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()

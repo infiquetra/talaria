@@ -245,6 +245,33 @@ fn secret_fields_draw_bullets_only() {
 }
 
 #[test]
+fn the_labels_of_mcp_follow_the_key_map() {
+    use std::collections::BTreeMap;
+    use talaria_core::mcp::KeyLabels;
+    use talaria_tui::{keys::KeyMap, mcp::key_labels};
+    assert_eq!(key_labels(&KeyMap::defaults()), KeyLabels::default());
+    let entries: BTreeMap<String, Vec<String>> = [
+        ("mcp_save", vec!["f8"]),
+        ("mcp_reload", vec!["alt+r", "f5"]),
+        ("mcp_add", vec![]),
+        ("mcp_copy", vec!["y"]),
+    ]
+    .into_iter()
+    .map(|(name, keys)| (name.into(), keys.into_iter().map(str::to_owned).collect()))
+    .collect();
+    let (map, notices) = KeyMap::from_entries(&entries);
+    assert!(notices.is_empty(), "{notices:?}");
+    let expected = KeyLabels {
+        save: Some("F8".into()),
+        reload: Some("Alt+R".into()),
+        add: None,
+        copy: Some("y".into()),
+        ..KeyLabels::default()
+    };
+    assert_eq!(key_labels(&map), expected);
+}
+
+#[test]
 fn keymap_defaults_for_mcp() {
     use std::collections::BTreeMap;
     use talaria_tui::keys::{Action, KeyMap};

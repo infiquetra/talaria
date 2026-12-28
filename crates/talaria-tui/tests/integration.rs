@@ -100,6 +100,8 @@ mod configure_render;
 mod connectors_render;
 #[path = "integration/context_render.rs"]
 mod context_render;
+#[path = "integration/council.rs"]
+mod council;
 #[path = "integration/cron_render.rs"]
 mod cron_render;
 #[path = "integration/doctor_view.rs"]
@@ -164,6 +166,8 @@ mod markdown_vt100;
 mod mcp_props;
 #[path = "integration/mcp_render.rs"]
 mod mcp_render;
+#[path = "integration/memory_learned_render.rs"]
+mod memory_learned_render;
 #[path = "integration/memory_render.rs"]
 mod memory_render;
 #[path = "integration/mention_popup.rs"]

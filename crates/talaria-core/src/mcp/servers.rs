@@ -23,14 +23,18 @@ pub fn server_state(row: &ServerRow, _test: Option<&TestOutcome>) -> StateLabel 
         }
     }
 }
-pub(super) fn label(row: &ServerRow, test: Option<&TestOutcome>, now: Instant) -> String {
+pub(super) fn label(state: &McpState, row: &ServerRow, now: Instant) -> String {
+    let test = state.tests.get(&row.summary.name);
     let mut label = match server_state(row, test) {
         StateLabel::Off => "off".into(),
         StateLabel::NeedsSignIn => "needs sign-in".into(),
         StateLabel::Connected(n) => format!("connected · {n} tools"),
         StateLabel::Lazy(n) => format!("ready · {n} tools · starts on first use"),
         StateLabel::Connecting => "connecting…".into(),
-        StateLabel::Failed => "failed to connect · ctrl+t shows why".into(),
+        StateLabel::Failed => {
+            let why = keys::with(&state.keys.small(|k| &k.test), " · ", " shows why");
+            format!("failed to connect{why}")
+        }
         StateLabel::ConfiguredNotReported => "configured · not reported running".into(),
         StateLabel::Unknown => "status unknown".into(),
     };
@@ -174,7 +178,10 @@ pub(super) fn tested(
         }
         Ok(reply) if reply.oauth_needed && reply.oauth_tokens_present == Some(false) => (
             TestOutcome::NeedsSignIn,
-            format!("{name} needs sign-in. ctrl+o signs in."),
+            format!(
+                "{name} needs sign-in.{}",
+                keys::with(&state.keys.small(|k| &k.sign_in), " ", " signs in.")
+            ),
             true,
         ),
         Ok(reply) => {
@@ -189,7 +196,8 @@ pub(super) fn tested(
         }
         Err(e) => {
             let notice = if unknown(&e) {
-                format!("{name} did not answer the test in 60 s. ctrl+t tries again.")
+                let again = keys::with(&state.keys.small(|k| &k.test), " ", " tries again.");
+                format!("{name} did not answer the test in 60 s.{again}")
             } else {
                 error_text(state, &name, "mcp.servers.test", &e, false)
             };

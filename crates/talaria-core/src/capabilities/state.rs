@@ -3,6 +3,9 @@ use crate::this_computer::{OnlyHere, Remote};
 use super::text::{clean, long_text};
 use super::*;
 
+mod manage;
+use manage::{Manage, PluginUpdateWrite};
+
 fn index(tab: CapTab) -> usize {
     match tab {
         CapTab::Skills => 0,
@@ -33,13 +36,33 @@ struct Slot {
 #[derive(Clone, Debug)]
 enum Dialog {
     Skill(HubItem),
-    Plugin { target: InstallTarget, name: String },
+    Plugin {
+        target: InstallTarget,
+        name: String,
+    },
     Remove(String),
+    /// `sent` is the name the hub knows the skill by. The list can show another one.
+    RemoveSkill {
+        name: String,
+        sent: String,
+    },
+    UpdateSkill {
+        name: String,
+        sent: String,
+    },
+    UpdatePlugin(Box<PluginUpdateWrite>),
+}
+/// What tells one row from every other row, also after the list was read again.
+#[derive(Clone, PartialEq, Eq)]
+struct RowKey {
+    name: String,
+    mark: String,
 }
 #[derive(Clone, Debug)]
 enum WriteKind {
     Skill {
         name: String,
+        path: Option<SkillPath>,
         enabled: bool,
     },
     Toolset {
@@ -55,11 +78,20 @@ enum WriteKind {
     InstallSkill(HubItem),
     InstallPlugin(String),
     Remove(String),
+    RemoveSkill(String),
+    UpdateSkill {
+        name: String,
+        sent: String,
+    },
+    UpdatePlugin(Box<PluginUpdateWrite>),
 }
 impl WriteKind {
     fn tab(&self) -> CapTab {
         match self {
-            Self::Skill { .. } | Self::InstallSkill(_) => CapTab::Skills,
+            Self::Skill { .. }
+            | Self::InstallSkill(_)
+            | Self::RemoveSkill(_)
+            | Self::UpdateSkill { .. } => CapTab::Skills,
             Self::Toolset { .. } => CapTab::Toolsets,
             _ => CapTab::Plugins,
         }
@@ -70,9 +102,18 @@ impl WriteKind {
             | Self::Toolset { name, .. }
             | Self::Plugin { name, .. }
             | Self::InstallPlugin(name)
-            | Self::Remove(name) => name,
+            | Self::Remove(name)
+            | Self::RemoveSkill(name)
+            | Self::UpdateSkill { name, .. } => name,
             Self::InstallSkill(item) => &item.name,
+            Self::UpdatePlugin(update) => &update.name,
         }
+    }
+    fn removes(&self) -> bool {
+        matches!(self, Self::Remove(_) | Self::RemoveSkill(_))
+    }
+    fn updates(&self) -> bool {
+        matches!(self, Self::UpdateSkill { .. } | Self::UpdatePlugin(_))
     }
     fn install(&self) -> bool {
         matches!(self, Self::InstallSkill(_) | Self::InstallPlugin(_))
@@ -85,6 +126,8 @@ struct Write {
     reading: bool,
     read_generation: Option<u64>,
     announced: bool,
+    /// The answer of Hermes did not arrive, so only a new read can tell what happened.
+    lost: bool,
     receipt: WriteReceipt,
 }
 #[derive(Clone, Copy, Debug)]
@@ -131,6 +174,7 @@ pub struct CapabilitiesState {
     changed_during_write: bool,
     /// The page belongs to this remote Hermes. Its skills and toolsets can't be read.
     remote: Option<Remote>,
+    manage: Box<Manage>,
 }
 
 impl std::fmt::Debug for CapabilitiesState {
@@ -175,6 +219,7 @@ impl CapabilitiesState {
             due: None,
             changed_during_write: false,
             remote: None,
+            manage: Box::default(),
         }
     }
     pub fn is_open(&self) -> bool {
@@ -273,6 +318,7 @@ impl CapabilitiesState {
                 CapEffect::HubSearch {
                     profile,
                     q: q.clone(),
+                    source: self.manage.source_id(),
                     generation,
                 }
             } else {
@@ -299,12 +345,15 @@ impl CapabilitiesState {
         self.clear_detail();
         self.input = None;
         self.catalog = false;
+        self.manage.picker = None;
         if self.slots[index(tab)].generation == 0 {
             self.load(tab, effects);
         }
         if tab == CapTab::Hub && self.slots[0].generation == 0 {
             self.load(CapTab::Skills, effects);
         }
+        // A list that arrived while another tab was open can have its header selected.
+        self.clamp_selection();
     }
     fn begin(
         &mut self,
@@ -320,6 +369,7 @@ impl CapabilitiesState {
             reading: false,
             read_generation: None,
             announced: false,
+            lost: false,
             receipt: WriteReceipt::default(),
         });
         effects.push(effect(id, self.profile.clone()));
@@ -395,7 +445,7 @@ impl CapabilitiesState {
                     return effects;
                 }
                 if self.slots[index(tab)].generation == generation {
-                    let name = self.selected_name();
+                    let name = (tab == self.tab).then(|| self.selected_key()).flatten();
                     let slot = &mut self.slots[index(tab)];
                     slot.loading = false;
                     match result {
@@ -426,7 +476,9 @@ impl CapabilitiesState {
                             effects.push(CapEffect::Notice(text));
                         }
                     }
-                    self.restore_selection(name);
+                    if tab == self.tab {
+                        self.restore_selection(name);
+                    }
                 }
             }
             CapInput::ReadBack { op_id, result } => self.read_back(op_id, result, &mut effects),
@@ -497,7 +549,7 @@ impl CapabilitiesState {
             }
             CapInput::Char(c) => {
                 if !c.is_control() {
-                    let selected = self.selected_name();
+                    let selected = self.selected_key();
                     if let Some(input) = &mut self.input {
                         input.text.push(c);
                         self.restore_selection(selected);
@@ -514,7 +566,7 @@ impl CapabilitiesState {
                 }
             }
             CapInput::Backspace => {
-                let selected = self.selected_name();
+                let selected = self.selected_key();
                 if let Some(input) = &mut self.input {
                     input.text.pop();
                     self.restore_selection(selected);
@@ -524,8 +576,22 @@ impl CapabilitiesState {
                 }
             }
             CapInput::Key(key) => self.key(key, &mut effects),
+            CapInput::UpdatesFound {
+                tab,
+                generation,
+                result,
+            } => self.updates_found(tab, generation, result, &mut effects),
+            CapInput::LookedBack { op_id, data, look } => {
+                self.looked_back(op_id, data, look, &mut effects);
+            }
+            CapInput::SourcesLoaded { generation, result } => {
+                self.sources_loaded(generation, result, &mut effects);
+            }
             CapInput::ScrollDetail { key, max_offset } => {
-                if self.detail_focus && self.input.is_none() && self.dialog.is_none() {
+                if self.dialog.is_some() {
+                    self.manage.message_scroll =
+                        scrolled(self.manage.message_scroll, key, max_offset);
+                } else if self.detail_focus && self.input.is_none() {
                     self.scroll_detail(key, max_offset);
                 }
             }
@@ -558,6 +624,8 @@ impl CapabilitiesState {
             }
         }
         match result {
+            Ok(receipt) if kind.updates() => self.update_ended(kind, receipt, effects),
+            Err(error) if kind.updates() => self.update_failed(&kind, &error, effects),
             Ok(receipt) => {
                 if matches!(kind, WriteKind::Plugin { .. }) && receipt.unchanged {
                     let mut a = self.args();
@@ -574,15 +642,11 @@ impl CapabilitiesState {
                     write.receipt = receipt.clone();
                 }
                 self.slots[index(kind.tab())].generation += 1;
+                // The answer of Hermes does not prove a removal. The list read now does.
                 if matches!(kind, WriteKind::Remove(_)) {
-                    let mut args = self.args();
-                    args.name = kind.name().into();
-                    args.cleared_memory_provider = receipt.cleared_memory_provider;
-                    self.notice(self.formatted(CapText::RemovedPlugin, &args), effects);
                     self.load(CapTab::Plugins, effects);
                     if let Some(write) = &mut self.write {
                         write.read_generation = Some(self.slots[3].generation);
-                        write.announced = true;
                     }
                     return;
                 }
@@ -624,9 +688,15 @@ impl CapabilitiesState {
             Err(error) if unknown(&error) => {
                 if let Some(write) = &mut self.write {
                     write.reading = true;
+                    write.lost = true;
                 }
                 self.slots[index(kind.tab())].generation += 1;
-                self.notice(self.text(CapText::LostAnswer), effects);
+                let text = if kind.removes() {
+                    self.formatted(CapText::RemovalUnknown, &self.outcome_args(&kind))
+                } else {
+                    self.text(CapText::LostAnswer)
+                };
+                self.notice(text, effects);
                 effects.push(CapEffect::ReadBack {
                     profile: self.profile.clone(),
                     tab: kind.tab(),
@@ -718,23 +788,38 @@ impl CapabilitiesState {
         let kind = write.kind.clone();
         let receipt = write.receipt.clone();
         let announced = write.announced;
-        let mut a = self.args();
-        a.name = kind.name().into();
+        let lost = write.lost;
+        let mut a = self.outcome_args(&kind);
         a.activation = receipt.activation.clone();
         a.restart_required = receipt.restart_required;
         let data = match result {
             Ok(data) => data,
             Err(_) => {
-                self.notice(self.formatted(CapText::ReadBackFailed, &a), effects);
+                let text = if kind.removes() {
+                    CapText::RemovalUnread
+                } else {
+                    CapText::ReadBackFailed
+                };
+                self.slots[index(kind.tab())].loading = false;
+                self.notice(self.formatted(text, &a), effects);
                 self.finish(effects);
                 return;
             }
         };
         let tab = kind.tab();
         let text = match (&kind, &data) {
-            (WriteKind::Skill { name, enabled }, CapData::Skills(rows)) => toggle_text(
+            (
+                WriteKind::Skill {
+                    name,
+                    path,
+                    enabled,
+                },
+                CapData::Skills(rows),
+            ) => toggle_text(
                 self,
-                rows.iter().find(|r| r.name == *name).map(|r| r.enabled),
+                rows.iter()
+                    .find(|r| r.name == *name && (path.is_none() || r.path == *path))
+                    .map(|r| r.enabled),
                 *enabled,
                 CapText::SkillChanged,
                 &mut a,
@@ -805,25 +890,17 @@ impl CapabilitiesState {
                 }
             }
             (WriteKind::Remove(name), CapData::Plugins(rows)) => {
-                if rows.iter().all(|r| r.name != *name) {
-                    a.cleared_memory_provider = receipt.cleared_memory_provider;
-                    self.formatted(CapText::RemovedPlugin, &a)
-                } else {
-                    a.enabled = rows
-                        .iter()
-                        .find(|r| r.name == *name)
-                        .and_then(|r| r.status.enabled())
-                        .unwrap_or(false);
-                    self.formatted(CapText::Mismatch, &a)
-                }
+                a.cleared_memory_provider = receipt.cleared_memory_provider;
+                let listed = rows.iter().any(|r| r.name == *name);
+                self.removal_text(listed, CapText::RemovedPlugin, lost, &receipt, a)
+            }
+            (WriteKind::RemoveSkill(name), CapData::Skills(rows)) => {
+                let listed = rows.iter().any(|r| r.name == *name);
+                self.removal_text(listed, CapText::RemovedSkill, lost, &receipt, a)
             }
             _ => self.formatted(CapText::ReadBackFailed, &a),
         };
-        let name = self.selected_name();
-        self.slots[index(tab)].data = Some(data);
-        self.slots[index(tab)].failure = None;
-        self.slots[index(tab)].loading = false;
-        self.restore_selection(name);
+        self.show_data(tab, data);
         if !announced || text.starts_with("Hermes ") {
             self.notice(text, effects);
         }
@@ -853,27 +930,12 @@ impl CapabilitiesState {
                     },
                     &a,
                 )];
-                report.findings.sort_by_key(|f| match f.severity.as_str() {
-                    "critical" => 0,
-                    "high" => 1,
-                    "medium" => 2,
-                    "low" => 3,
-                    _ => 4,
-                });
+                sort_findings(&mut report.findings);
                 let findings: Vec<_> = report
                     .findings
                     .iter()
                     .take(5)
-                    .map(|f| {
-                        format!(
-                            "{} {} {}:{} {}",
-                            self.display(&f.severity),
-                            self.display(&f.category),
-                            self.display(&f.file),
-                            f.line,
-                            self.display(&f.description)
-                        )
-                    })
+                    .map(|f| self.finding_line(f))
                     .collect();
                 self.message.extend(findings);
                 if report.findings.len() > 5 {
@@ -892,6 +954,16 @@ impl CapabilitiesState {
                 self.notice(text, effects);
             }
         }
+    }
+    fn finding_line(&self, f: &Finding) -> String {
+        format!(
+            "{} {} {}:{} {}",
+            self.display(&f.severity),
+            self.display(&f.category),
+            self.display(&f.file),
+            f.line,
+            self.display(&f.description)
+        )
     }
     fn lookup_done(
         &mut self,
@@ -943,6 +1015,7 @@ impl CapabilitiesState {
     fn key(&mut self, key: KeyAction, effects: &mut Vec<CapEffect>) {
         if let Some(dialog) = self.dialog.take() {
             self.message.clear();
+            self.manage.message_scroll = 0;
             if key == KeyAction::Confirm {
                 if self.busy(effects) {
                     return;
@@ -986,6 +1059,9 @@ impl CapabilitiesState {
                             effects,
                         );
                     }
+                    Dialog::RemoveSkill { name, sent } => self.remove_skill(name, sent, effects),
+                    Dialog::UpdateSkill { name, sent } => self.update_skill(name, sent, effects),
+                    Dialog::UpdatePlugin(update) => self.update_plugin(update, effects),
                 }
             }
             return;
@@ -1018,12 +1094,19 @@ impl CapabilitiesState {
             self.message.clear();
             return;
         }
+        if self.manage.picker.is_some() && self.picker_key(&key, effects) {
+            return;
+        }
         let slot = &self.slots[index(self.tab)];
         if !self.catalog
             && (slot.loading || slot.failure.is_some())
             && matches!(
                 key,
-                KeyAction::Toggle | KeyAction::Install | KeyAction::Remove | KeyAction::Enter
+                KeyAction::Toggle
+                    | KeyAction::Install
+                    | KeyAction::Remove
+                    | KeyAction::Update
+                    | KeyAction::Enter
             )
         {
             if key != KeyAction::Enter {
@@ -1090,7 +1173,7 @@ impl CapabilitiesState {
                 });
             }
             KeyAction::ShowAll if self.tab == CapTab::Plugins => {
-                let selected = self.selected_name();
+                let selected = self.selected_key();
                 self.show_all = !self.show_all;
                 self.restore_selection(selected);
             }
@@ -1134,6 +1217,9 @@ impl CapabilitiesState {
             KeyAction::Toggle => self.toggle(effects),
             KeyAction::Install => self.install(effects),
             KeyAction::Remove if self.tab == CapTab::Plugins => self.remove(effects),
+            KeyAction::Remove if self.tab == CapTab::Skills => self.ask_skill_removal(effects),
+            KeyAction::Update => self.update_key(effects),
+            KeyAction::Source if self.tab == CapTab::Hub => self.fetch_sources(effects),
             _ => {}
         }
     }
@@ -1190,40 +1276,79 @@ impl CapabilitiesState {
             generation: self.catalog_generation,
         });
     }
-    fn selected_name(&self) -> Option<String> {
-        self.rows()
-            .get(self.slots[index(self.tab)].selected)
-            .filter(|r| !r.is_header)
-            .map(|r| r.name.clone())
+    /// The index of the selected row in the data that it shows.
+    fn selected_index(&self) -> Option<usize> {
+        let selected = self.slots[index(self.tab)].selected;
+        self.indexed_rows().get(selected).and_then(|(i, _)| *i)
     }
-    fn restore_selection(&mut self, name: Option<String>) {
-        let rows = self.rows();
+    fn row_key(&self, i: usize) -> Option<RowKey> {
+        if self.catalog {
+            return self.catalog_entries.get(i).map(|entry| RowKey {
+                name: entry.name.clone(),
+                mark: String::new(),
+            });
+        }
+        let (name, mark) = match self.slots[index(self.tab)].data.as_ref()? {
+            CapData::Skills(rows) => rows
+                .get(i)
+                .map(|r| (&r.name, r.path.as_ref().map(|path| &path.0)))?,
+            CapData::Hub(page) => page.items.get(i).map(|r| (&r.name, Some(&r.install_key)))?,
+            CapData::Toolsets(rows) => rows.get(i).map(|r| (&r.name, None))?,
+            CapData::Plugins(rows) => rows.get(i).map(|r| (&r.name, r.key.as_ref()))?,
+        };
+        Some(RowKey {
+            name: name.clone(),
+            mark: mark.cloned().unwrap_or_default(),
+        })
+    }
+    fn selected_key(&self) -> Option<RowKey> {
+        self.row_key(self.selected_index()?)
+    }
+    fn selected_name(&self) -> Option<String> {
+        self.selected_key().map(|key| key.name)
+    }
+    fn restore_selection(&mut self, wanted: Option<RowKey>) {
+        let rows = self.indexed_rows();
+        let keys: Vec<_> = rows
+            .iter()
+            .map(|(i, _)| i.and_then(|i| self.row_key(i)))
+            .collect();
+        let found = wanted.and_then(|wanted| {
+            keys.iter()
+                .position(|key| key.as_ref() == Some(&wanted))
+                .or_else(|| {
+                    keys.iter()
+                        .position(|key| key.as_ref().is_some_and(|key| key.name == wanted.name))
+                })
+        });
         let selected = &mut self.slots[index(self.tab)].selected;
-        if let Some(i) = name.and_then(|n| rows.iter().position(|r| !r.is_header && r.name == n)) {
+        if let Some(i) = found {
             *selected = i;
         } else {
             let max = rows.len().saturating_sub(1);
             *selected = (*selected).min(max);
-            if rows.get(*selected).is_none_or(|r| r.is_header) {
-                *selected = rows.iter().position(|r| !r.is_header).unwrap_or(0);
+            if rows.get(*selected).is_none_or(|(_, r)| r.is_header) {
+                *selected = rows.iter().position(|(_, r)| !r.is_header).unwrap_or(0);
             }
         }
     }
     fn clamp_selection(&mut self) {
-        let name = self.selected_name();
+        let name = self.selected_key();
         self.restore_selection(name);
     }
+    /// Show a list that was just read, with the same row selected.
+    fn show_data(&mut self, tab: CapTab, data: CapData) {
+        let selected = (tab == self.tab).then(|| self.selected_key()).flatten();
+        let slot = &mut self.slots[index(tab)];
+        slot.data = Some(data);
+        slot.failure = None;
+        slot.loading = false;
+        if tab == self.tab {
+            self.restore_selection(selected);
+        }
+    }
     fn scroll_detail(&mut self, key: KeyAction, last: usize) {
-        let at = self.detail_scroll.min(last);
-        self.detail_scroll = match key {
-            KeyAction::Home => 0,
-            KeyAction::End => last,
-            KeyAction::Up => at.saturating_sub(1),
-            KeyAction::PageUp => at.saturating_sub(10),
-            KeyAction::Down => at.saturating_add(1).min(last),
-            KeyAction::PageDown => at.saturating_add(10).min(last),
-            _ => at,
-        };
+        self.detail_scroll = scrolled(self.detail_scroll, key, last);
     }
     fn move_selection(&mut self, key: KeyAction) {
         if self.detail_focus {
@@ -1242,15 +1367,7 @@ impl CapabilitiesState {
         }
         let current = self.slots[index(self.tab)].selected;
         let position = indexes.iter().position(|i| *i == current).unwrap_or(0);
-        let last = indexes.len() - 1;
-        let next = match key {
-            KeyAction::Home => 0,
-            KeyAction::End => last,
-            KeyAction::Up => position.saturating_sub(1),
-            KeyAction::Down => (position + 1).min(last),
-            KeyAction::PageUp => position.saturating_sub(10),
-            _ => (position + 10).min(last),
-        };
+        let next = scrolled(position, key, indexes.len() - 1);
         self.slots[index(self.tab)].selected = indexes[next];
         self.clear_detail();
     }
@@ -1286,49 +1403,43 @@ impl CapabilitiesState {
             }
             return;
         }
+        let path = self.selected_path();
         let slot = &mut self.slots[index(self.tab)];
         slot.detail_generation += 1;
         effects.push(CapEffect::FetchDetail {
             profile: self.profile.clone(),
             tab: self.tab,
             key: name,
+            path,
             generation: slot.detail_generation,
         });
     }
     fn hub_item(&self) -> Option<HubItem> {
-        let name = self.selected_name()?;
         match &self.slots[1].data {
-            Some(CapData::Hub(page)) => page.items.iter().find(|r| r.name == name).cloned(),
+            Some(CapData::Hub(page)) if self.tab == CapTab::Hub => {
+                page.items.get(self.selected_index()?).cloned()
+            }
             _ => None,
         }
     }
-    fn selected_plugin(&self) -> Option<PluginRow> {
-        if self.catalog {
-            return None;
+    fn selected_skill(&self) -> Option<&SkillRow> {
+        match &self.slots[0].data {
+            Some(CapData::Skills(rows)) if self.tab == CapTab::Skills => {
+                rows.get(self.selected_index()?)
+            }
+            _ => None,
         }
-        let Some(CapData::Plugins(rows)) = &self.slots[3].data else {
-            return None;
-        };
-        let filter = self
-            .input
-            .as_ref()
-            .filter(|input| matches!(input.kind, InputKind::Filter))
-            .map(|input| input.text.as_str())
-            .unwrap_or(&self.slots[3].filter)
-            .to_lowercase();
-        let mut visible: Vec<_> = rows
-            .iter()
-            .filter(|row| {
-                (self.show_all || row.source != PluginSource::Bundled)
-                    && (filter.is_empty()
-                        || row.name.to_lowercase().contains(&filter)
-                        || row.description.to_lowercase().contains(&filter))
-            })
-            .collect();
-        visible.sort_by(|a, b| a.name.cmp(&b.name));
-        visible
-            .get(self.slots[3].selected)
-            .map(|row| (*row).clone())
+    }
+    fn selected_path(&self) -> Option<SkillPath> {
+        self.selected_skill()?.path.clone()
+    }
+    fn selected_plugin(&self) -> Option<PluginRow> {
+        match &self.slots[3].data {
+            Some(CapData::Plugins(rows)) if self.tab == CapTab::Plugins && !self.catalog => {
+                rows.get(self.selected_index()?).cloned()
+            }
+            _ => None,
+        }
     }
     fn install(&mut self, effects: &mut Vec<CapEffect>) {
         if self.busy(effects) {
@@ -1377,16 +1488,23 @@ impl CapabilitiesState {
             return;
         };
         match &self.slots[index(self.tab)].data {
-            Some(CapData::Skills(rows)) => {
-                if let Some(row) = rows.iter().find(|r| r.name == name) {
+            Some(CapData::Skills(_)) => {
+                if let Some(row) = self.selected_skill() {
                     let enabled = !row.enabled;
+                    let path = row.path.clone();
                     let send_name = name.clone();
+                    let send_path = path.clone();
                     self.begin(
-                        WriteKind::Skill { name, enabled },
+                        WriteKind::Skill {
+                            name,
+                            path,
+                            enabled,
+                        },
                         |op_id, profile| CapEffect::ToggleSkill {
                             profile,
                             op_id,
                             name: send_name,
+                            path: send_path,
                             enabled,
                         },
                         effects,
@@ -1478,17 +1596,48 @@ impl CapabilitiesState {
     }
 
     fn rows(&self) -> Vec<CapListRow> {
+        self.indexed_rows()
+            .into_iter()
+            .map(|(_, row)| row)
+            .collect()
+    }
+    /// True while a change to this row runs.
+    fn is_written(&self, i: usize) -> bool {
+        let Some(write) = &self.write else {
+            return false;
+        };
+        if write.kind.tab() != self.tab {
+            return false;
+        }
+        match (&write.kind, &self.slots[index(self.tab)].data) {
+            (WriteKind::Skill { name, path, .. }, Some(CapData::Skills(rows))) => rows
+                .get(i)
+                .is_some_and(|r| r.name == *name && (path.is_none() || r.path == *path)),
+            (WriteKind::Plugin { key, .. }, Some(CapData::Plugins(rows))) => rows
+                .get(i)
+                .is_some_and(|r| r.key.as_deref() == Some(key.as_str())),
+            (kind, _) => self.row_key(i).is_some_and(|key| key.name == kind.name()),
+        }
+    }
+    /// The rows of the list, each with its index in the data. A header has none.
+    fn indexed_rows(&self) -> Vec<(Option<usize>, CapListRow)> {
         if self.catalog {
             return self
                 .catalog_entries
                 .iter()
-                .map(|r| CapListRow {
-                    name: r.name.clone(),
-                    label: r.title.clone(),
-                    description: r.description.clone(),
-                    trust: r.tier.clone(),
-                    installed: r.installed,
-                    ..CapListRow::default()
+                .enumerate()
+                .map(|(i, r)| {
+                    (
+                        Some(i),
+                        CapListRow {
+                            name: r.name.clone(),
+                            label: r.title.clone(),
+                            description: r.description.clone(),
+                            trust: r.tier.clone(),
+                            installed: r.installed,
+                            ..CapListRow::default()
+                        },
+                    )
                 })
                 .collect();
         }
@@ -1513,11 +1662,12 @@ impl CapabilitiesState {
             Some(CapData::Skills(rows)) => {
                 let mut sorted: Vec<_> = rows
                     .iter()
-                    .filter(|r| {
+                    .enumerate()
+                    .filter(|(_, r)| {
                         matches(&r.name, &r.description, r.category.as_deref().unwrap_or(""))
                     })
                     .collect();
-                sorted.sort_by(|a, b| {
+                sorted.sort_by(|(_, a), (_, b)| {
                     a.category
                         .is_none()
                         .cmp(&b.category.is_none())
@@ -1525,102 +1675,135 @@ impl CapabilitiesState {
                         .then(a.name.cmp(&b.name))
                 });
                 let mut previous = None;
-                for r in sorted {
+                let notes = skill_notes(rows);
+                for (i, r) in sorted {
                     let category = r.category.clone().unwrap_or_else(|| "(no category)".into());
                     if previous.as_ref() != Some(&category) {
-                        result.push(CapListRow {
-                            name: category.clone(),
-                            label: category.clone(),
-                            is_header: true,
-                            ..CapListRow::default()
-                        });
+                        result.push((
+                            None,
+                            CapListRow {
+                                name: category.clone(),
+                                label: category.clone(),
+                                is_header: true,
+                                ..CapListRow::default()
+                            },
+                        ));
                         previous = Some(category);
                     }
-                    result.push(CapListRow {
-                        name: r.name.clone(),
-                        marker: box_mark(r.enabled).into(),
-                        label: r.provenance.label().into(),
-                        description: r.description.clone(),
-                        category: r.category.clone(),
-                        usage: r.usage,
-                        ..CapListRow::default()
-                    });
+                    result.push((
+                        Some(i),
+                        CapListRow {
+                            name: r.name.clone(),
+                            marker: self.marker(i, box_mark(r.enabled)),
+                            label: r.provenance.label().into(),
+                            description: r.description.clone(),
+                            category: r.category.clone(),
+                            usage: r.usage,
+                            note: notes[i].clone(),
+                            update: self.skill_update(r).unwrap_or_default().into(),
+                            ..CapListRow::default()
+                        },
+                    ));
                 }
             }
             Some(CapData::Hub(page)) => {
-                for r in &page.items {
+                for (i, r) in page.items.iter().enumerate() {
+                    let twins: Vec<_> = page.items.iter().filter(|o| o.name == r.name).collect();
+                    // With two skills of one name, the name does not tell which one is installed.
                     let installed = page.installed.contains(&r.install_key)
-                        || match &self.slots[0].data {
-                            Some(CapData::Skills(rows)) => rows
-                                .iter()
-                                .any(|s| s.provenance == Provenance::Hub && s.name == r.name),
-                            _ => false,
-                        };
-                    result.push(CapListRow {
-                        name: r.name.clone(),
-                        description: r.description.clone(),
-                        source: r.source.clone(),
-                        trust: r.trust.clone().unwrap_or_else(|| "-".into()),
-                        installed,
-                        ..CapListRow::default()
-                    });
+                        || twins.len() == 1
+                            && match &self.slots[0].data {
+                                Some(CapData::Skills(rows)) => rows
+                                    .iter()
+                                    .any(|s| s.provenance == Provenance::Hub && s.name == r.name),
+                                _ => false,
+                            };
+                    let note = if twins.len() == 1 {
+                        String::new()
+                    } else if twins.iter().filter(|o| o.source == r.source).count() == 1 {
+                        r.source.clone()
+                    } else {
+                        r.install_key.clone()
+                    };
+                    result.push((
+                        Some(i),
+                        CapListRow {
+                            name: r.name.clone(),
+                            description: r.description.clone(),
+                            source: r.source.clone(),
+                            trust: r.trust.clone().unwrap_or_else(|| "-".into()),
+                            installed,
+                            note,
+                            ..CapListRow::default()
+                        },
+                    ));
                 }
             }
             Some(CapData::Toolsets(rows)) => {
-                for r in rows.iter().filter(|r| matches(&r.name, &r.description, "")) {
-                    result.push(CapListRow {
-                        name: r.name.clone(),
-                        label: r.label.clone(),
-                        marker: box_mark(r.enabled).into(),
-                        description: r.description.clone(),
-                        tool_count: r.tools.len(),
-                        configured: r.configured,
-                        platform: r.platform.clone(),
-                        platform_label: r.platform_label.clone(),
-                        ..CapListRow::default()
-                    });
+                for (i, r) in rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| matches(&r.name, &r.description, ""))
+                {
+                    result.push((
+                        Some(i),
+                        CapListRow {
+                            name: r.name.clone(),
+                            label: r.label.clone(),
+                            marker: self.marker(i, box_mark(r.enabled)),
+                            description: r.description.clone(),
+                            tool_count: r.tools.len(),
+                            configured: r.configured,
+                            platform: r.platform.clone(),
+                            platform_label: r.platform_label.clone(),
+                            ..CapListRow::default()
+                        },
+                    ));
                 }
             }
             Some(CapData::Plugins(rows)) => {
-                for r in rows.iter().filter(|r| {
+                for (i, r) in rows.iter().enumerate().filter(|(_, r)| {
                     (self.show_all || r.source != PluginSource::Bundled)
                         && matches(&r.name, &r.description, "")
                 }) {
-                    result.push(CapListRow {
-                        name: r.name.clone(),
-                        marker: if self.write.as_ref().is_some_and(|write| matches!(&write.kind, WriteKind::Plugin {key,..} if r.key.as_deref() == Some(key.as_str()))) { "[…]" } else { match r.status {
-                            PluginStatus::Enabled => "[x]",
-                            PluginStatus::Disabled => "[-]",
-                            PluginStatus::NotEnabled => "[ ]",
-                            _ => "[?]",
-                        } }
-                        .into(),
-                        version: r.version.clone(),
-                        description: r.description.clone(),
-                        source: r.source.label().into(),
-                        label: r.source.label().into(),
-                        server_count: r.servers.len(),
-                        update_available: r.update_available,
-                        ..CapListRow::default()
-                    });
+                    let update = self.manage.plugin_update(r);
+                    result.push((
+                        Some(i),
+                        CapListRow {
+                            name: r.name.clone(),
+                            marker: self.marker(
+                                i,
+                                match r.status {
+                                    PluginStatus::Enabled => "[x]",
+                                    PluginStatus::Disabled => "[-]",
+                                    PluginStatus::NotEnabled => "[ ]",
+                                    _ => "[?]",
+                                },
+                            ),
+                            version: r.version.clone(),
+                            description: r.description.clone(),
+                            source: r.source.label().into(),
+                            label: r.source.label().into(),
+                            server_count: r.servers.len(),
+                            update_available: update
+                                .map_or(r.update_available, |u| u.available == Some(true)),
+                            update: update
+                                .map(|u| manage::update_state(r, u))
+                                .unwrap_or_default(),
+                            ..CapListRow::default()
+                        },
+                    ));
                 }
             }
             None => {}
         }
-        if let Some(write) = &self.write
-            && write.kind.tab() == self.tab
-            && !matches!(write.kind, WriteKind::Plugin { .. })
-        {
-            for r in &mut result {
-                if !r.is_header && r.name == write.kind.name() {
-                    r.marker = "[…]".into();
-                }
-            }
-        }
         if !matches!(self.tab, CapTab::Skills | CapTab::Hub) {
-            result.sort_by(|a, b| a.name.cmp(&b.name));
+            result.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
         }
         result
+    }
+    fn marker(&self, i: usize, state: &str) -> String {
+        if self.is_written(i) { "[…]" } else { state }.to_owned()
     }
 
     fn short_detail(&self) -> Vec<String> {
@@ -1628,11 +1811,10 @@ impl CapabilitiesState {
             return Vec::new();
         };
         match &self.slots[index(self.tab)].data {
-            Some(CapData::Skills(rows)) => rows
-                .iter()
-                .find(|r| r.name == name)
+            Some(CapData::Skills(_)) => self
+                .selected_skill()
                 .map(|r| {
-                    vec![
+                    let mut lines = vec![
                         format!(
                             "{} · {} · {} · used {}",
                             self.display(&r.name),
@@ -1641,13 +1823,22 @@ impl CapabilitiesState {
                             r.usage
                         ),
                         self.display(&r.description),
-                    ]
+                    ];
+                    match self.skill_update(r) {
+                        Some(manage::REPORTED) => {
+                            lines.push("Hermes reports an update. Press u to update it.".into());
+                        }
+                        Some(_) => lines.push(
+                            "Hermes reports no update. It does not say if it reached the source."
+                                .into(),
+                        ),
+                        None => {}
+                    }
+                    lines
                 })
                 .unwrap_or_default(),
-            Some(CapData::Hub(page)) => page
-                .items
-                .iter()
-                .find(|r| r.name == name)
+            Some(CapData::Hub(_)) => self
+                .hub_item()
                 .map(|r| {
                     vec![
                         format!(
@@ -1688,13 +1879,7 @@ impl CapabilitiesState {
                     if let Some(tier) = &r.catalog_tier {
                         lines.push(self.display(tier));
                     }
-                    if r.update_available {
-                        lines.push("update available".into());
-                        lines.push(format!(
-                            "Update it with Hermes Desktop or `hermes plugins update {}`",
-                            self.display(&r.name)
-                        ));
-                    }
+                    lines.extend(self.plugin_update_lines(&r));
                     for server in &r.servers {
                         lines.push(format!(
                             "{}: {}",
@@ -1731,6 +1916,8 @@ impl CapabilitiesState {
         let closed = self.closed_tab(self.tab);
         if closed.is_some() {
             rows.clear();
+        } else if let Some(picker) = self.picker_rows() {
+            rows = picker;
         } else if slot.loading && !self.catalog {
             rows = vec![CapListRow {
                 label: self.text(CapText::Loading),
@@ -1793,6 +1980,8 @@ impl CapabilitiesState {
             row.platform_label = self.display(&row.platform_label);
             row.trust = self.display(&row.trust);
             row.source = self.display(&row.source);
+            row.note = self.display(&row.note);
+            row.update = self.display(&row.update);
         }
         let tabs = (0..4)
             .map(|i| match &self.slots[i].data {
@@ -1834,7 +2023,9 @@ impl CapabilitiesState {
             .or_else(|| {
                 (!slot.filter.is_empty()).then(|| format!("Filter: {}", self.display(&slot.filter)))
             });
-        let footer = if self.tab == CapTab::Hub {
+        let footer = if self.manage.picker.is_some() {
+            "Hermes always searches its official catalog too.".into()
+        } else if self.tab == CapTab::Hub {
             match &slot.data {
                 Some(CapData::Hub(page)) => {
                     if let Some(q) = &self.query {
@@ -1853,7 +2044,7 @@ impl CapabilitiesState {
                         }
                     } else {
                         format!(
-                            "Page {} of {} · {} skills",
+                            "Page {} of {} · {} skills loaded",
                             page.page, page.total_pages, page.total
                         )
                     }
@@ -1878,9 +2069,11 @@ impl CapabilitiesState {
             "Enter submit  Esc cancel"
         } else if closed.is_some() {
             "Tab next tab  Esc close"
+        } else if self.manage.picker.is_some() {
+            "Enter choose  Esc back"
         } else if self.detail_focus {
             match self.tab {
-                CapTab::Skills => "Up/Down scroll  Space on/off  Esc back",
+                CapTab::Skills => "Up/Down scroll  Space on/off  x remove  Esc back",
                 CapTab::Toolsets => "Up/Down scroll  Space on/off  Enter back  Esc back",
                 CapTab::Hub => "Up/Down scroll  i install  Esc back",
                 CapTab::Plugins => "Up/Down scroll  Space on/off  x remove  Esc back",
@@ -1888,12 +2081,14 @@ impl CapabilitiesState {
         } else {
             match self.tab {
                 CapTab::Skills => {
-                    "Space on/off  Enter read  / filter  Tab next tab  r refresh  Esc close"
+                    "Space on/off  Enter read  x remove  u updates  / filter  r refresh  Esc close"
                 }
                 CapTab::Hub if self.query.is_some() => {
-                    "Enter preview  i install  / new search  Esc browse"
+                    "Enter preview  i install  / new search  s source  Esc browse"
                 }
-                CapTab::Hub => "Enter preview  i install  / search  n/p page  r refresh  Esc close",
+                CapTab::Hub => {
+                    "Enter preview  i install  / search  s source  n/p page  r refresh  Esc close"
+                }
                 CapTab::Toolsets => {
                     "Space on/off  Enter detail  / filter  Tab next tab  r refresh  Esc close"
                 }
@@ -1901,26 +2096,35 @@ impl CapabilitiesState {
                     "Space on/off  i install  x remove  a all  r refresh  Esc close"
                 }
                 CapTab::Plugins => {
-                    "Space on/off  i install  c catalog  x remove  a all  r refresh  Esc close"
+                    "Space on/off  i install  x remove  u updates  c catalog  a all  Esc close"
                 }
             }
         }
         .into();
         let mut message = self.message.clone();
-        if message.is_empty() {
+        if self.manage.picker.is_some() {
+            message = Vec::new();
+        } else if message.is_empty() {
             message.extend(closed);
         }
-        if message.is_empty() && rows.len() == 1 && rows[0].is_header {
+        if message.is_empty()
+            && self.manage.picker.is_none()
+            && rows.len() == 1
+            && rows[0].is_header
+        {
             message = vec![rows[0].label.clone()];
         }
-        if message.is_empty() && slot.loading && !self.catalog {
+        let picking = self.manage.picker.is_some();
+        if message.is_empty() && slot.loading && !self.catalog && !picking {
             message = vec![self.text(CapText::Loading)];
         } else if message.is_empty()
+            && !picking
             && let Some(failure) = &slot.failure
         {
             message = vec![failure.clone()];
         }
         if message.is_empty()
+            && !picking
             && let Some(CapData::Hub(page)) = &slot.data
             && !page.timed_out.is_empty()
         {
@@ -1930,11 +2134,24 @@ impl CapabilitiesState {
         CapView {
             profile: self.display(&self.profile),
             tab: self.tab,
-            title: format!("Capabilities · profile {}", self.display(&self.profile)),
+            title: match &self.manage.source {
+                Some(source) if self.tab == CapTab::Hub => format!(
+                    "Capabilities · profile {} · search in {}",
+                    self.display(&self.profile),
+                    self.display(&source.label)
+                ),
+                _ => format!("Capabilities · profile {}", self.display(&self.profile)),
+            },
             tabs,
             rows,
-            selected: slot.selected,
-            detail: if self.detail_focus {
+            selected: self
+                .manage
+                .picker
+                .as_ref()
+                .map_or(slot.selected, |picker| picker.selected),
+            detail: if picking {
+                Vec::new()
+            } else if self.detail_focus {
                 self.detail.clone()
             } else {
                 self.short_detail()
@@ -1950,11 +2167,67 @@ impl CapabilitiesState {
             hints,
             open: self.open,
             loading: slot.loading,
-            catalog: self.catalog,
+            catalog: self.catalog || picking,
+            dialog: self.dialog.is_some(),
+            message_scroll: self.manage.message_scroll,
         }
     }
 }
 
+fn scrolled(at: usize, key: KeyAction, last: usize) -> usize {
+    let at = at.min(last);
+    match key {
+        KeyAction::Home => 0,
+        KeyAction::End => last,
+        KeyAction::Up => at.saturating_sub(1),
+        KeyAction::PageUp => at.saturating_sub(10),
+        KeyAction::Down => at.saturating_add(1).min(last),
+        KeyAction::PageDown => at.saturating_add(10).min(last),
+        _ => at,
+    }
+}
+/// For each skill whose name another one also has, what tells it apart. Never its full path.
+fn skill_notes(rows: &[SkillRow]) -> Vec<String> {
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    for row in rows {
+        *counts.entry(&row.name).or_default() += 1;
+    }
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            if counts[row.name.as_str()] == 1 {
+                return String::new();
+            }
+            let twins: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, other)| other.name == row.name)
+                .collect();
+            let alone = |same: &dyn Fn(&SkillRow) -> bool| {
+                twins.iter().filter(|(_, other)| same(other)).count() == 1
+            };
+            let category = row.category.as_deref().unwrap_or("(no category)");
+            if alone(&|other| other.category == row.category) {
+                category.to_owned()
+            } else if alone(&|other| other.provenance == row.provenance) {
+                row.provenance.label().to_owned()
+            } else {
+                let place = twins.iter().position(|(j, _)| *j == i).unwrap_or(0) + 1;
+                format!("{category}, {place} of {}", twins.len())
+            }
+        })
+        .collect()
+}
+
+fn sort_findings(findings: &mut [Finding]) {
+    findings.sort_by_key(|f| match f.severity.as_str() {
+        "critical" => 0,
+        "high" => 1,
+        "medium" => 2,
+        "low" => 3,
+        _ => 4,
+    });
+}
 fn box_mark(enabled: bool) -> &'static str {
     if enabled { "[x]" } else { "[ ]" }
 }
@@ -2132,6 +2405,8 @@ mod tests {
                     enabled: true,
                     usage: 0,
                     provenance: Provenance::Local,
+                    folder: None,
+                    path: None,
                 }])),
             },
             1,
@@ -2147,6 +2422,7 @@ mod tests {
                 profile: "fixture".into(),
                 op_id: 1,
                 name: name.into(),
+                path: None,
                 enabled: false
             }]
         );

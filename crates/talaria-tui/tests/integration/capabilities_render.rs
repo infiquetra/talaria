@@ -758,6 +758,8 @@ fn five_hundred_rows_inside_budget() {
             enabled: i % 2 == 0,
             usage: i,
             provenance: Provenance::Bundled,
+            folder: None,
+            path: None,
         })
         .collect();
     state.update(
@@ -1033,5 +1035,208 @@ fn toolset_detail_hint_names_enter_and_enter_has_a_visible_effect() {
     assert_ne!(
         after, before,
         "Enter visibly performs the action named by {hints}"
+    );
+}
+
+fn plugin_with_an_update(status: Option<Vec<&str>>) -> CapabilitiesState {
+    use talaria_core::capabilities::{
+        PluginUpdate, PluginUpdateReply, Rights, UpdateLook, UpdateQuestion,
+    };
+    let data = json!({"plugins":[
+        {"name":"notes","key":"notes","version":"1.0.0","source":"git","status":"enabled",
+            "description":"Keeps notes.","folder":"notes","catalog_name":"notes",
+            "catalog_tier":"community","catalog_version":"1.1.0"},
+        {"name":"maps","key":"maps","version":"2.0.0","source":"git","status":"enabled",
+            "description":"Draws maps.","folder":"maps"}
+    ]});
+    let data = CapData::from_json(CapTab::Plugins, &data).unwrap();
+    let CapData::Plugins(rows) = data.clone() else {
+        panic!("plugins were expected")
+    };
+    let mut state = CapabilitiesState::new("work".into(), None, CapTab::Plugins);
+    state.update(CapInput::Open(CapTab::Plugins), 0);
+    state.update(
+        CapInput::Loaded {
+            tab: CapTab::Plugins,
+            generation: 1,
+            result: Ok(data),
+        },
+        0,
+    );
+    state.update(CapInput::Key(KeyAction::Update), 1);
+    let commit = |letter: &str| letter.repeat(40);
+    let update = |name: &str, current: String, latest: String| PluginUpdate {
+        name: name.into(),
+        available: Some(current != latest),
+        current,
+        latest,
+        ..PluginUpdate::default()
+    };
+    state.update(
+        CapInput::UpdatesFound {
+            tab: CapTab::Plugins,
+            generation: 1,
+            result: Ok(UpdateLook::Plugins {
+                updates: vec![
+                    update("notes", commit("a"), commit("b")),
+                    update("maps", commit("c"), commit("c")),
+                ],
+                rows,
+            }),
+        },
+        1,
+    );
+    state.update(CapInput::Key(KeyAction::Down), 2);
+    if let Some(lines) = status {
+        state.update(CapInput::Key(KeyAction::Update), 2);
+        state.update(CapInput::Key(KeyAction::Confirm), 2);
+        state.update(
+            CapInput::WriteDone {
+                op_id: 1,
+                result: Ok(WriteReceipt {
+                    update: Some(Box::new(PluginUpdateReply {
+                        question: Some(UpdateQuestion::Rights {
+                            lines: lines.into_iter().map(str::to_owned).collect(),
+                            rights: Rights::default(),
+                            sha: commit("b"),
+                        }),
+                        ..PluginUpdateReply::default()
+                    })),
+                    ..WriteReceipt::default()
+                }),
+            },
+            3,
+        );
+    }
+    state
+}
+
+#[test]
+fn updates_stand_in_the_rows_at_both_widths() {
+    let state = plugin_with_an_update(None);
+    for cols in [60, 120] {
+        let rows = screen(&state.view(), cols, 24);
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.contains("[x]") && row.contains(name))
+                .unwrap_or_else(|| panic!("{cols}: {rows:#?}"))
+        };
+        assert!(
+            row("notes").ends_with("update: 1.1.0 (bbbbbbb)"),
+            "{rows:#?}"
+        );
+        assert!(row("maps").ends_with("up to date"), "{rows:#?}");
+        // The keys that change something and the way out fit at both widths.
+        let hints = rows.last().unwrap();
+        for hint in ["x remove", "u updates", "Esc close"] {
+            assert!(hints.contains(hint), "{hints}");
+        }
+        assert!(!hints.contains('…'), "{hints}");
+    }
+}
+
+#[test]
+fn a_question_is_whole_and_a_long_one_scrolls() {
+    use talaria_tui::{
+        capabilities::route_capabilities_in_area,
+        keys::{KeyChord, KeyContext, KeyMap},
+    };
+    let mut state = plugin_with_an_update(Some(vec!["tools: notes_write"]));
+    for cols in [60, 120] {
+        let text = screen(&state.view(), cols, 24)
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.contains("wants more rights. Press y to allow them and update"),
+            "{text}"
+        );
+        assert!(text.contains("+ tools: notes_write"), "{text}");
+        assert!(text.contains("y confirm  any other key cancels"), "{text}");
+    }
+    // Any key that does not scroll keeps the old version.
+    state.update(CapInput::Key(KeyAction::Cancel), 4);
+    assert!(!state.view().dialog);
+
+    let many: Vec<String> = (1..=30).map(|i| format!("tools: number_{i}")).collect();
+    let mut state = plugin_with_an_update(Some(many.iter().map(String::as_str).collect()));
+    let area = Rect::new(0, 0, 60, 24);
+    let shown = |state: &CapabilitiesState| screen(&state.view(), 60, 24).join("\n");
+    let first = shown(&state);
+    assert!(first.contains("The new version of notes"), "{first}");
+    assert!(first.contains("more lines") && !first.contains("number_30"));
+    let press = |state: &mut CapabilitiesState, chord: &str| {
+        let key = KeyChord::parse(chord, KeyContext::Capabilities)
+            .unwrap()
+            .to_key();
+        let theme = talaria_tui::theme::surfaces::ViewStyles::default();
+        let input =
+            route_capabilities_in_area(&state.view(), &KeyMap::defaults(), &key, area, &theme)
+                .unwrap();
+        state.update(input, 5)
+    };
+    for _ in 0..40 {
+        assert_eq!(press(&mut state, "down"), []);
+    }
+    let last = shown(&state);
+    assert!(last.contains("number_30"), "{last}");
+    assert!(last.contains("Up shows the lines before"), "{last}");
+    assert!(state.view().dialog, "scrolling is no answer");
+    let effects = press(&mut state, "y");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        CapEffect::UpdatePlugin {
+            accept_rights: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn equal_names_are_told_apart_at_both_widths() {
+    let row = |category: &str| SkillRow {
+        name: "twin".into(),
+        description: "One of two.".into(),
+        category: Some(category.into()),
+        enabled: true,
+        usage: 0,
+        provenance: Provenance::Local,
+        folder: Some("twin".into()),
+        path: None,
+    };
+    let mut state = CapabilitiesState::new("work".into(), None, CapTab::Skills);
+    state.update(CapInput::Open(CapTab::Skills), 0);
+    state.update(
+        CapInput::Loaded {
+            tab: CapTab::Skills,
+            generation: 1,
+            result: Ok(CapData::Skills(vec![row("alpha"), row("beta")])),
+        },
+        0,
+    );
+    for cols in [60, 120] {
+        let rows = screen(&state.view(), cols, 24);
+        for category in ["alpha", "beta"] {
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("[x] twin") && row.contains(category)),
+                "{rows:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_header_names_the_source_of_a_search_at_both_widths() {
+    let view = CapView {
+        title: "Capabilities · profile default · search in Official catalog".into(),
+        open: true,
+        ..CapView::default()
+    };
+    assert_eq!(screen(&view, 60, 24)[0], view.title);
+    assert_eq!(
+        screen(&view, 120, 24)[0],
+        format!("Keyboard only · {}", view.title)
     );
 }

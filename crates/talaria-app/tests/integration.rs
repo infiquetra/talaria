@@ -111,6 +111,8 @@ mod background_service;
 #[path = "integration/background_wire.rs"]
 mod background_wire;
 
+#[path = "integration/capabilities_manage.rs"]
+mod capabilities_manage;
 #[path = "integration/capabilities_replay.rs"]
 mod capabilities_replay;
 
@@ -158,6 +160,9 @@ mod context_replay;
 
 #[path = "integration/context_wiring.rs"]
 mod context_wiring;
+
+#[path = "integration/council_session.rs"]
+mod council_session;
 
 #[path = "integration/cron_inbox_service.rs"]
 mod cron_inbox_service;
@@ -254,6 +259,8 @@ mod live_tool_cells;
 #[path = "integration/mcp_service.rs"]
 mod mcp_service;
 
+#[path = "integration/memory_learned_service.rs"]
+mod memory_learned_service;
 #[path = "integration/memory_service.rs"]
 mod memory_service;
 

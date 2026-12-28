@@ -5,6 +5,7 @@
 //! on the normal screen; then the terminal is set up and `talaria_app::app::run` draws the first
 //! frame before anything touches the network.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, IsTerminal, Stdout};
 use std::path::PathBuf;
@@ -173,6 +174,12 @@ pub enum ScreenInput {
     HivecodePlanEdited {
         target: talaria_app::hivecode_plan::EditorTarget,
         result: RawEdit,
+    },
+    /// The external editor returned the text of a learned skill or memory. It is about the person,
+    /// so no recovery file ever holds it.
+    LearnedEdited {
+        op: u64,
+        result: talaria_core::memory::LearnedEdit,
     },
     /// The same for one text of a swarm charter.
     SwarmCharterEdited {
@@ -557,6 +564,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_renderer: talaria_tui::workspace::Workspace,
     providers: crate::providers_wiring::ProvidersWiring,
     providers_view: Option<ProvidersView>,
+    /// Where the text of a learned entry stands while the editor has it.
+    learned_folder: Option<talaria_app::learned_editor::EditFolder>,
     cron: Option<talaria_core::cron::CronView>,
     cron_gate: talaria_tui::cron::CronFrameGate,
     cron_history_focused: bool,
@@ -1975,10 +1984,10 @@ fn workspace_fold_rows(
         .collect()
 }
 
-/// The workspace's one row for each reasoning block that `display` collapses, by entry
-/// position: the committed entries, then the live cells after them. `None` leaves the entry to
-/// the transcript renderer. The workspace is redrawn every frame, so `/thinking` changes every
-/// block in it, not only the ones drawn afterwards.
+/// The workspace's one row for each reasoning block that `display` collapses and for each
+/// council, by entry position: the committed entries, then the live cells after them. `None`
+/// leaves the entry to the transcript renderer. The workspace is redrawn every frame, so
+/// `/thinking` changes every block in it, not only the ones drawn afterwards.
 fn workspace_reasoning_rows(
     history: &[WorkspaceCommit],
     live: &[Cell],
@@ -1991,6 +2000,13 @@ fn workspace_reasoning_rows(
     let row = |cell: &Cell, took: Option<Duration>| match cell {
         Cell::Reasoning(block) if reasoning_collapses(block, display) => Some(
             reasoning_summary_lines(block, theme, took, transcript_key, width),
+        ),
+        Cell::Council(_) => Some(
+            ThemedCells {
+                theme,
+                transcript_key,
+            }
+            .lines(cell, width),
         ),
         _ => None,
     };
@@ -5186,6 +5202,20 @@ impl<W: io::Write> TuiScreen<W> {
                     if key.kind == KeyKind::Release {
                         return Vec::new();
                     }
+                    if let Some(learned) = &memory.learned {
+                        let area = self.terminal.screen_area();
+                        return talaria_tui::memory::route_learned(
+                            learned,
+                            &self.keymap,
+                            &key,
+                            area,
+                        )
+                        .map(talaria_core::memory::MemoryKey::Learned)
+                        .map(talaria_core::memory::MemoryInput::Key)
+                        .map(UserAction::Memory)
+                        .into_iter()
+                        .collect();
+                    }
                     return talaria_tui::memory::route_memory(memory, &self.keymap, &key)
                         .map(talaria_core::memory::MemoryInput::Key)
                         .map(UserAction::Memory)
@@ -6041,7 +6071,7 @@ impl<W: io::Write> TuiScreen<W> {
                     {
                         transcript.pager.handle_search_input(
                             SearchInput::Paste(text),
-                            &transcript_context(view),
+                            &transcript_context(view).with_cells(&transcript_cells(view)),
                             &mut transcript.index,
                         );
                     }
@@ -6095,6 +6125,28 @@ impl<W: io::Write> TuiScreen<W> {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+/// The cells the transcript screen draws: the session's own, and after them what the advisor
+/// models of the running turn have said. That is a cell of the session only once the turn ends,
+/// so that it never holds back finished output.
+fn transcript_cells<'a>(view: &'a View<'a>) -> Cow<'a, [Cell]> {
+    let Some(state) = view.state else {
+        return Cow::Borrowed(&[]);
+    };
+    let cells = state.cells();
+    let next = u64::try_from(cells.len()).unwrap_or(u64::MAX);
+    match state
+        .council()
+        .and_then(|council| council.so_far(CellId::new(next)))
+    {
+        Some(council) => {
+            let mut cells = cells.to_vec();
+            cells.push(Cell::Council(Box::new(council)));
+            Cow::Owned(cells)
+        }
+        None => Cow::Borrowed(cells),
     }
 }
 
@@ -6446,7 +6498,7 @@ impl<W: io::Write> TuiScreen<W> {
             );
             let outcome = transcript.pager.handle_action_with_renderer(
                 action,
-                &transcript_context(view),
+                &transcript_context(view).with_cells(&transcript_cells(view)),
                 &mut transcript.index,
                 &renderer,
             );
@@ -6490,7 +6542,8 @@ impl<W: io::Write> TuiScreen<W> {
         for action in actions {
             match action {
                 TranscriptAction::Open => {
-                    let ctx = transcript_context(view);
+                    let cells = transcript_cells(view);
+                    let ctx = transcript_context(view).with_cells(&cells);
                     let mut index = SearchIndex::new();
                     let pager = Pager::open(&ctx, width, height, &mut index);
                     self.transcript = Some(Transcript {
@@ -6525,7 +6578,8 @@ impl<W: io::Write> TuiScreen<W> {
                     let Some(transcript) = self.transcript.as_mut() else {
                         continue;
                     };
-                    let ctx = transcript_context(view);
+                    let cells = transcript_cells(view);
+                    let ctx = transcript_context(view).with_cells(&cells);
                     if transcript.pager.is_typing_search() {
                         let input = pager_search_input(key);
                         if let Some(input) = input {
@@ -6562,7 +6616,8 @@ impl<W: io::Write> TuiScreen<W> {
         let Some(transcript) = self.transcript.as_mut() else {
             return;
         };
-        let ctx = transcript_context(view);
+        let cells = transcript_cells(view);
+        let ctx = transcript_context(view).with_cells(&cells);
         if transcript.dirty {
             transcript
                 .pager
@@ -6728,6 +6783,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
+            // What Hermes learned about the person is in none either.
+            || view.memory.as_ref().is_some_and(|memory| memory.learned.is_some())
             || view.picker.is_some_and(|picker| picker.foreign().is_some())
             || flight.incognito
             || flight.private_submission
@@ -6989,6 +7046,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         });
     }
 
+    fn mcp_key_labels(&self) -> talaria_core::mcp::KeyLabels {
+        talaria_tui::mcp::key_labels(&self.keymap)
+    }
+
     fn profiles_key_labels(&self) -> talaria_core::profiles::KeyLabels {
         talaria_tui::profiles::key_labels(&self.keymap)
     }
@@ -7097,6 +7158,54 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 RawEdit::Failed("The editor stopped unexpectedly; nothing was sent.".to_string())
             });
             let _ = sender.send(ScreenInput::ProfileEdited(result));
+        });
+        None
+    }
+
+    fn edit_learned(
+        &mut self,
+        op: u64,
+        kind: talaria_core::memory::LearnedKind,
+        text: talaria_core::memory::LearnedText,
+    ) -> Option<String> {
+        use talaria_app::learned_editor::{EditFolder, edit_learned};
+        let argv = match editor::resolve_editor(
+            Some(&self.config.editor.command),
+            &|key| std::env::var(key).ok(),
+            &executable_on_path,
+        ) {
+            Ok(argv) => argv,
+            Err(editor::EditorError::Parse(reason)) => return Some(editor::parse_notice(&reason)),
+        };
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let Some(folder) = home.and_then(|home| EditFolder::create(&home).ok()) else {
+            return Some(
+                "Could not create a private folder in ~/.talaria/editing for the editor.".into(),
+            );
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            ));
+        }
+        let path = folder.path().to_owned();
+        // The screen owns the folder. It goes when the editor returns, and also when Talaria ends
+        // before that, because the terminal was closed.
+        self.learned_folder = Some(folder);
+        let sender = self.sender.clone();
+        let edited =
+            tokio::task::spawn_blocking(move || edit_learned(&argv, text.as_str(), kind, &path));
+        tokio::spawn(async move {
+            let result =
+                edited
+                    .await
+                    .unwrap_or_else(|_| talaria_core::memory::LearnedEdit::Failed {
+                        said: "The editor stopped unexpectedly. Nothing was sent.".into(),
+                        left: None,
+                    });
+            let _ = sender.send(ScreenInput::LearnedEdited { op, result });
         });
         None
     }
@@ -7372,8 +7481,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ScreenInput::ProfileEdited(_)
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
+            | ScreenInput::LearnedEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
+                self.learned_folder = None;
                 let restored = self.take_terminal();
                 let input = with_late_words(input, self.editor_draft.take(), self.composer.text());
                 match finish_editor_return(input, restored, &mut self.composer) {
@@ -7807,7 +7918,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             self.open_overlay(Overlay::Memory);
             let _ = self.terminal.draw_overlay(|area, buf| {
-                talaria_tui::memory::draw_memory_with_theme(&memory, area, buf, &self.theme.views);
+                let views = &self.theme.views;
+                match &memory.learned {
+                    Some(learned) => {
+                        talaria_tui::memory::draw_learned(learned, &self.keymap, area, buf, views)
+                    }
+                    None => talaria_tui::memory::draw_memory_with_theme(&memory, area, buf, views),
+                }
             });
             return;
         }
@@ -8580,6 +8697,23 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         if view.compacting_line.is_some() {
             sections.push(&compacting);
+        }
+        // Only for reading, so on a short screen every row below it goes first.
+        let transcript_key = self.keymap.label(Action::TranscriptOpen);
+        let council = view
+            .state
+            .and_then(|state| state.council()?.current())
+            .filter(|_| prompts.is_none() && question.is_none() && view.compacting_line.is_none())
+            .map(|round| {
+                talaria_tui::council::CouncilSection::new(
+                    round,
+                    transcript_key.as_deref(),
+                    &subagent_style,
+                    self.rows,
+                )
+            });
+        if let Some(council) = &council {
+            sections.push(council);
         }
         let search = self
             .search
@@ -9640,6 +9774,14 @@ fn finish_editor_return(
                 )),
             }
         }
+        use talaria_core::memory::LearnedEdit;
+        if let ScreenInput::LearnedEdited {
+            result: LearnedEdit::Changed(_) | LearnedEdit::Failed { left: Some(_), .. },
+            ..
+        } = &input
+        {
+            stderr.push_str("The edited text was not sent, and no file keeps it.\n");
+        }
         return Err(Outcome {
             code: 1,
             stderr,
@@ -9657,6 +9799,12 @@ fn finish_editor_return(
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
             )]
+        }
+        ScreenInput::LearnedEdited { op, result } => {
+            use talaria_core::memory::{LearnedInput, MemoryInput};
+            vec![UserAction::Memory(MemoryInput::Learned(
+                LearnedInput::Edited { op, result },
+            ))]
         }
         ScreenInput::SwarmCharterEdited { target, result } => {
             vec![UserAction::SwarmCharter(
@@ -10175,6 +10323,7 @@ fn session(
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
         providers_view: None,
+        learned_folder: None,
         guard: Some(guard),
         input: None,
         history,
@@ -16453,6 +16602,7 @@ mod tests {
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
             providers_view: None,
+            learned_folder: None,
             guard: None,
             input: None,
             history,
@@ -17730,6 +17880,7 @@ mod tests {
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
             providers_view: None,
+            learned_folder: None,
             guard: None,
             input: None,
             history,

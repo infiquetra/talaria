@@ -127,6 +127,9 @@ required`.
 When the profile has no presets of its own, Hermes shows its example preset. Saving writes that
 example into the profile, which the review says, and enabled presets then appear as models.
 
+[A turn that asks advisor models first](terminal-ui.md#a-turn-that-asks-advisor-models-first) says what
+you see of the advisors in the chat.
+
 ## Keys
 
 | Key | Action |

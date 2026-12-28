@@ -59,6 +59,8 @@ mod background_process;
 mod background_schedule;
 #[path = "integration/background_workflow.rs"]
 mod background_workflow;
+#[path = "integration/capabilities_manage.rs"]
+mod capabilities_manage;
 #[path = "integration/capabilities_props.rs"]
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]
@@ -135,6 +137,8 @@ mod context_compact;
 mod context_tracker;
 #[path = "integration/context_usage.rs"]
 mod context_usage;
+#[path = "integration/council.rs"]
+mod council;
 #[path = "integration/cron_edit.rs"]
 mod cron_edit;
 #[path = "integration/cron_form.rs"]
@@ -217,6 +221,8 @@ mod mcp_apply;
 mod mcp_catalogue;
 #[path = "integration/mcp_form.rs"]
 mod mcp_form;
+#[path = "integration/mcp_keys.rs"]
+mod mcp_keys;
 #[path = "integration/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "integration/mcp_signin.rs"]
@@ -227,6 +233,8 @@ mod mcp_tools;
 mod memory_command;
 #[path = "integration/memory_fields.rs"]
 mod memory_fields;
+#[path = "integration/memory_learned.rs"]
+mod memory_learned;
 #[path = "integration/memory_state.rs"]
 mod memory_state;
 #[path = "integration/memory_view.rs"]

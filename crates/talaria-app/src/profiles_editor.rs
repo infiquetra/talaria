@@ -116,13 +116,7 @@ fn edit(
         return RawEdit::Failed(words.private.clone());
     }
     let path = tmp_dir.join(filename);
-    // `create_new` refuses an existing file or symbolic link, so nothing is ever overwritten.
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path);
-    let Ok(mut file) = file else {
+    let Ok(mut file) = create_private(&path) else {
         return RawEdit::Failed(words.private.clone());
     };
     // Named cleanup is installed only after creation, so an existing file is never removed.
@@ -162,33 +156,7 @@ fn edit(
     if !status.success() {
         return RawEdit::Failed(words.exited.clone());
     }
-    // The editor ran with the operator's rights and may have replaced the file. Read back only
-    // a regular file at this exact name: a symbolic link is refused, never followed, and a
-    // pipe cannot block the open.
-    let bytes = rustix::fs::open(
-        &path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)
-    .map(std::fs::File::from)
-    .and_then(|reader| {
-        if !reader.metadata()?.is_file() {
-            return Err(std::io::Error::other(
-                "the edited file is not a regular file",
-            ));
-        }
-        let mut bytes = Vec::new();
-        reader
-            .take(
-                u64::try_from(max_bytes)
-                    .unwrap_or(u64::MAX)
-                    .saturating_add(1),
-            )
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    });
-    let Ok(bytes) = bytes else {
+    let Ok(bytes) = read_back(&path, max_bytes) else {
         return RawEdit::Failed(words.unreadable.clone());
     };
     if bytes.len() > max_bytes {
@@ -199,6 +167,43 @@ fn edit(
         Ok(edited) if edited == text => RawEdit::Unchanged,
         Ok(edited) => RawEdit::Changed(edited),
     }
+}
+
+/// Create a file that only its owner can read. `create_new` refuses an existing file or symbolic
+/// link, so nothing is ever overwritten.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+/// Read what an editor left, and one byte more than `max_bytes` when it is longer than that.
+///
+/// The editor ran with the operator's rights and may have replaced the file. Only a regular file
+/// at this exact name is read: a symbolic link is refused, never followed, and a pipe cannot
+/// block the open.
+pub(crate) fn read_back(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let reader = std::fs::File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !reader.metadata()?.is_file() {
+        return Err(std::io::Error::other(
+            "the edited file is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    reader
+        .take(
+            u64::try_from(max_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        )
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]

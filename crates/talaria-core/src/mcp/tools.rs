@@ -78,6 +78,16 @@ enum Row<'a> {
     Lost(&'a str),
 }
 
+/// The key that reads the end of a save. The one for a save does it too.
+fn reads(state: &McpState) -> &Option<String> {
+    let keys = &state.keys;
+    if keys.reload.is_some() {
+        &keys.reload
+    } else {
+        &keys.save
+    }
+}
+
 fn why_lost(filter: &Filter) -> &'static str {
     if filter.include {
         "Hermes uses only the include list of this server and ignores its exclude list."
@@ -329,6 +339,10 @@ impl Page {
     fn unsaved(&self) -> bool {
         !self.changes.is_empty() && !matches!(self.step, Step::Confirming { answered: true, .. })
     }
+    /// Switches wait for a save, or how a save ended is not known yet.
+    pub(super) fn is_open(&self) -> bool {
+        !self.changes.is_empty() || self.busy()
+    }
     fn busy(&self) -> bool {
         !matches!(self.step, Step::Idle)
     }
@@ -455,11 +469,13 @@ impl Page {
         self.step = Step::Idle;
         state.notice = Some(format!("Nothing was saved. {STILL_HERE}"));
     }
-    fn wait(&self) -> String {
-        if let Step::Confirming { reading: false, .. } = self.step {
-            "Ctrl+R reads the filter first.".into()
-        } else {
+    fn wait(&self, state: &McpState) -> String {
+        if !matches!(self.step, Step::Confirming { reading: false, .. }) {
             WAITING.into()
+        } else if let Some(key) = reads(state) {
+            format!("{key} reads the filter first.")
+        } else {
+            "How the last save ended is not known yet.".into()
         }
     }
     fn action(&mut self, state: &mut McpState, action: McpAction, now: Instant) -> Vec<McpEffect> {
@@ -477,8 +493,10 @@ impl Page {
                 return effects;
             }
             McpAction::Apply if self.unsaved() => {
-                state.notice =
-                    Some("Your changes are not saved yet. Ctrl+S saves them first.".into());
+                state.notice = Some(format!(
+                    "Your changes are not saved yet.{}",
+                    keys::with(&state.keys.save, " ", " saves them first.")
+                ));
             }
             McpAction::Apply | McpAction::SignIn if !self.busy() => {
                 servers::select_name(state, &self.server);
@@ -503,7 +521,7 @@ impl Page {
             return;
         }
         if self.busy() {
-            state.notice = Some(self.wait());
+            state.notice = Some(self.wait(state));
             return;
         }
         let notice = match self.rows(state).get(self.selected) {
@@ -556,7 +574,7 @@ impl Page {
             return;
         }
         if self.busy() {
-            state.notice = Some(self.wait());
+            state.notice = Some(self.wait(state));
             return;
         }
         let (free, fixed): (Vec<_>, Vec<_>) = self
@@ -654,9 +672,15 @@ impl Page {
                             reading: false,
                         };
                         if answered {
-                            "Hermes took the save, but the filter could not be read back. Ctrl+R reads it.".into()
+                            format!(
+                                "Hermes took the save, but the filter could not be read back.{}",
+                                keys::with(reads(state), " ", " reads it.")
+                            )
                         } else {
-                            "Hermes did not confirm the save. Ctrl+R reads the filter.".into()
+                            format!(
+                                "Hermes did not confirm the save.{}",
+                                keys::with(reads(state), " ", " reads the filter.")
+                            )
                         }
                     }
                     other => {
@@ -796,9 +820,10 @@ impl Page {
             changed(state);
             let tools = self.tools(state);
             state.notice = Some(format!(
-                "Saved: {} of {} on. A new session can have the old tools for 30 s; Ctrl+Y applies the new ones now.",
+                "Saved: {} of {} on. A new session can have the old tools for 30 s{}.",
                 tools.iter().filter(|t| self.base.allows(&t.name)).count(),
-                count(tools.len(), "tool", "tools")
+                count(tools.len(), "tool", "tools"),
+                keys::with(&state.keys.apply, "; ", " applies the new ones now")
             ));
         } else if answered {
             self.changes.clear();
@@ -888,7 +913,7 @@ impl Page {
         let Some(row) = row(state, &self.server) else {
             return vec![format!("{} is no longer configured.", short(&self.server))];
         };
-        let mut facts = text::server_facts(row, test, now);
+        let mut facts = text::server_facts(state, row, now);
         let mut filter = format!("Tool filter: {}", describe(&self.base));
         if !self.base.lost.is_empty() {
             filter.push_str(&format!(
@@ -909,8 +934,9 @@ impl Page {
         let signed_in = row.summary.oauth_tokens_present == Some(true);
         if copies_login_of(state, &self.server) || (oauth && !signed_in) {
             facts.push(format!(
-                "No browser on this machine? Run {} on the gateway's machine, then press Ctrl+R.",
-                text::login_command(state, &self.server)
+                "No browser on this machine? Run {} on the gateway's machine{}.",
+                text::login_command(state, &self.server),
+                keys::with(&state.keys.reload, ", then press ", "")
             ));
         }
         facts.push(String::new());
@@ -929,19 +955,31 @@ impl Page {
             )),
             (Some(TestOutcome::Failed { error }), None) => {
                 facts.push(error.clone());
-                facts.push("Without an answer of the server there is no list of its tools. Ctrl+T tries again.".into());
+                facts.push(format!(
+                    "Without an answer of the server there is no list of its tools.{}",
+                    keys::with(&state.keys.test, " ", " tries again.")
+                ));
             }
-            (Some(TestOutcome::NeedsSignIn), None) => facts
-                .push("The server lists its tools only after you sign in. Ctrl+O signs in.".into()),
+            (Some(TestOutcome::NeedsSignIn), None) => facts.push(format!(
+                "The server lists its tools only after you sign in.{}",
+                keys::with(&state.keys.sign_in, " ", " signs in.")
+            )),
             (_, None) => {
                 facts.push("The list of tools needs a fresh test: Hermes then asks the server itself for all of them, also those that the filter keeps off.".into());
-                facts.push("Ctrl+T runs the test.".into());
+                facts.extend(
+                    state
+                        .keys
+                        .test
+                        .as_ref()
+                        .map(|k| format!("{k} runs the test.")),
+                );
             }
         }
         facts
     }
     fn footer(&self, state: &McpState) -> String {
-        let mut hints = vec![];
+        let k = &state.keys;
+        let mut hints: Vec<(Option<&str>, &str)> = vec![];
         let known = state.listed.contains_key(&self.server);
         match self.step {
             Step::Writing { .. } => return WAITING.into(),
@@ -953,37 +991,36 @@ impl Page {
         let rows = self.rows(state);
         let switches = matches!(rows.get(self.selected), Some(Row::Tool(tool)) if self.base.decider(&tool.name) == Decider::Name);
         if free && switches {
-            hints.push(if self.typed.is_empty() {
-                "Space on/off"
+            let key = if self.typed.is_empty() {
+                Some("Space")
             } else {
-                "Ctrl+E on/off"
-            });
+                k.toggle.as_deref()
+            };
+            hints.push((key, "on/off"));
         }
         if free && state.connected && !self.changes.is_empty() {
-            hints.push("Ctrl+S save");
+            hints.push((k.save.as_deref(), "save"));
         } else if !self.busy() && state.connected && state.pending {
-            hints.push("Ctrl+Y apply");
+            hints.push((k.apply.as_deref(), "apply"));
         }
         if free && known && rows.iter().any(|row| matches!(row, Row::Tool(_))) {
-            hints.push("Ctrl+A all on/off");
+            hints.push((k.tools_all.as_deref(), "all on/off"));
         }
         if state.connected {
-            hints.push(if known {
-                "Ctrl+T test again"
-            } else {
-                "Ctrl+T test"
-            });
-            hints.push("Ctrl+R reload");
+            let test = if known { "test again" } else { "test" };
+            hints.push((k.test.as_deref(), test));
+            hints.push((k.reload.as_deref(), "reload"));
         }
         if copies_login_of(state, &self.server) {
-            hints.push("c copy command");
+            hints.push((k.copy.as_deref(), "copy command"));
         }
-        hints.push(if self.typed.is_empty() {
-            "Esc back"
+        let esc = if self.typed.is_empty() {
+            "back"
         } else {
-            "Esc clear filter"
-        });
-        hints.join(" · ")
+            "clear filter"
+        };
+        hints.push((Some("Esc"), esc));
+        keys::hints(&hints)
     }
     pub(super) fn view(&self, state: &McpState, now: Instant) -> McpView {
         let rows = self.rows(state);

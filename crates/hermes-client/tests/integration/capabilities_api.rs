@@ -201,3 +201,140 @@ async fn hub_reads_use_a_forty_five_second_deadline() {
         tokio::time::resume();
     }
 }
+
+async fn last_request(mock: &MockRest) -> (String, String, Value) {
+    let request = mock.requests().await.pop().unwrap();
+    let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+    (request.method, request.path, body)
+}
+
+#[tokio::test]
+async fn a_path_is_sent_only_for_a_name_that_needs_it() {
+    let (mock, rest, _) = setup().await;
+    let path = "/srv/hermes/skills/a b/fixture-skill-a";
+    api::skill_content_at(&rest, "fixture", "fixture-skill-a", Some(path))
+        .await
+        .unwrap();
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/skills/content?name=fixture-skill-a&profile=fixture&path=%2Fsrv%2Fhermes%2Fskills%2Fa%20b%2Ffixture-skill-a"
+    );
+    api::skill_content(&rest, "fixture", "fixture-skill-a")
+        .await
+        .unwrap();
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/skills/content?name=fixture-skill-a&profile=fixture"
+    );
+    api::skill_toggle_at(&rest, "fixture", "fixture-skill-a", Some(path), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        last_request(&mock).await.2,
+        json!({"name":"fixture-skill-a","enabled":false,"profile":"fixture","path":path})
+    );
+    // A path of the gateway never leaves with a row that is written out again.
+    let row: api::SkillDto = serde_json::from_value(json!({
+        "name":"twin", "enabled":true, "usage":0, "provenance":"agent", "path":path,
+        "description":"", "category":null
+    }))
+    .unwrap();
+    assert_eq!(row.path.as_deref(), Some(path));
+    assert!(!serde_json::to_string(&row).unwrap().contains("/srv/hermes"));
+}
+
+#[tokio::test]
+async fn sources_updates_and_a_removal_use_the_routes_of_the_hub() {
+    let (mock, rest, _) = setup().await;
+    mock.script(
+        "GET",
+        "/api/skills/hub/sources",
+        200,
+        json!({"sources":[
+            {"id":"official","label":"Nous Research","searchable":true},
+            {"id":"github","label":null,"searchable":false,"rate_limited":true}
+        ],"index_available":true,"featured":[],"installed":{}}),
+    );
+    let sources = api::hub_sources(&rest, "fixture").await.unwrap();
+    assert_eq!(sources[0].label, "Nous Research");
+    assert_eq!(
+        (sources[1].label.as_str(), sources[1].rate_limited),
+        ("", Some(true))
+    );
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/skills/hub/sources?profile=fixture"
+    );
+    api::hub_search_in(&rest, "fixture", "maps", "github")
+        .await
+        .unwrap();
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/skills/hub/search?q=maps&source=github&limit=50&profile=fixture"
+    );
+
+    mock.script(
+        "GET",
+        "/api/skills/hub/updates",
+        200,
+        json!({"updates":[{"name":"guide","identifier":"official/x/guide","source":"official"}]}),
+    );
+    let updates = api::hub_updates(&rest, "fixture").await.unwrap();
+    assert_eq!(updates[0].name, "guide");
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/skills/hub/updates?profile=fixture"
+    );
+
+    mock.script(
+        "POST",
+        "/api/skills/hub/uninstall",
+        200,
+        json!({"ok":true,"pid":7,"name":"skills-uninstall-guide"}),
+    );
+    let action = api::hub_uninstall(&rest, "fixture", "guide").await.unwrap();
+    assert_eq!(
+        last_request(&mock).await,
+        (
+            "POST".into(),
+            "/api/skills/hub/uninstall".into(),
+            json!({"name":"guide","profile":"fixture"})
+        )
+    );
+    mock.script(
+        "GET",
+        "/api/actions/skills-uninstall-guide/status",
+        200,
+        json!({"name":action,"running":false,"exit_code":0,"pid":7,"lines":["Uninstalled"]}),
+    );
+    let status = api::hub_action(&rest, &action, 200).await.unwrap();
+    assert_eq!((status.running, status.exit_code), (false, Some(0)));
+    assert_eq!(status.lines, ["Uninstalled"]);
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/actions/skills-uninstall-guide/status?lines=200"
+    );
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_whole_text_is_not_read() {
+    let (mock, rest, _) = setup().await;
+    for (file, expected) in [
+        (json!({"text":"name: a","binary":false}), Some("name: a")),
+        (json!({"text":"","binary":true}), None),
+        (json!({"text":"name: a","truncated":true}), None),
+    ] {
+        mock.script("GET", "/api/fs/read-text", 200, file);
+        assert_eq!(
+            api::read_text(&rest, "fixture", "/srv/a b/plugin.yaml")
+                .await
+                .unwrap()
+                .as_deref(),
+            expected
+        );
+    }
+    assert_eq!(
+        last_request(&mock).await.1,
+        "/api/fs/read-text?path=%2Fsrv%2Fa%20b%2Fplugin.yaml&profile=fixture"
+    );
+}

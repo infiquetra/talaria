@@ -3,15 +3,40 @@ use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Widget},
 };
-use talaria_core::mcp::{CardView, McpTab, McpView, PageView, SecretSlot, ToolMark};
+use talaria_core::mcp::{CardView, KeyLabels, McpTab, McpView, PageView, SecretSlot, ToolMark};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::history::sanitize;
+use crate::keys::{Action, KeyChord, KeyMap};
+use crate::status::{StatusPalette, Tone};
+
+/// The labels of the keys bound to the actions that the texts of `/mcp` name. A plain letter reads
+/// as it is typed.
+#[must_use]
+pub fn key_labels(map: &KeyMap) -> KeyLabels {
+    let label = |action| map.chords(action).first().map(KeyChord::short_label);
+    KeyLabels {
+        next_tab: label(Action::McpNextTab),
+        reload: label(Action::McpReload),
+        add: label(Action::McpAdd),
+        test: label(Action::McpTest),
+        toggle: label(Action::McpToggle),
+        tools_all: label(Action::McpToolsAll),
+        set_key: label(Action::McpSetKey),
+        sign_in: label(Action::McpSignIn),
+        remove: label(Action::McpRemove),
+        apply: label(Action::McpApply),
+        save: label(Action::McpSave),
+        open_link: label(Action::McpOpenLink),
+        copy: label(Action::McpCopy),
+        paste_redirect: label(Action::McpPasteRedirect),
+    }
+}
 
 fn clipped(text: &str, width: usize) -> String {
     let text = sanitize(text);
@@ -312,14 +337,13 @@ fn draw_page(page: &PageView, area: Rect, buf: &mut Buffer, views: &ViewStyles) 
 const MARK_WIDTH: usize = 10;
 
 fn mark_style(mark: ToolMark, views: &ViewStyles) -> Style {
-    let plain = Style::default();
-    let (token, fallback) = match mark {
-        ToolMark::On => (t::BADGE_SUCCESS, plain.fg(Color::Green)),
-        ToolMark::Off | ToolMark::Unused => (t::BADGE_DISABLED, plain.add_modifier(Modifier::DIM)),
-        ToolMark::TurnsOff | ToolMark::TurnsOn => (t::BADGE_WARNING, plain.fg(Color::Yellow)),
-        ToolMark::Kept => (t::LIST_MUTED, plain),
+    let (token, tone) = match mark {
+        ToolMark::On => (t::BADGE_SUCCESS, Tone::Success),
+        ToolMark::Off | ToolMark::Unused => (t::BADGE_DISABLED, Tone::Muted),
+        ToolMark::TurnsOff | ToolMark::TurnsOn => (t::BADGE_WARNING, Tone::Warning),
+        ToolMark::Kept => (t::LIST_MUTED, Tone::Text),
     };
-    views.style(token, fallback)
+    views.style(token, StatusPalette::default().style(tone))
 }
 
 fn draw_card(

@@ -407,6 +407,41 @@ the turn total still includes successful calls hidden from view.
 Missing figures are omitted. On narrow screens, the token count drops
 first so the receipt stays on one line.
 
+## A turn that asks advisor models first
+
+A [Mixture of Agents preset](model-roles.md#mixture-of-agents) lets several advisor models speak before
+the model that writes the answer. Choose one with `/model`, or send one prompt with `/moa <prompt>`.
+
+While the advisors work, the working row counts them: `2 of 3 advisors finished, last custom:alpha`.
+These are the last numbers and the last name that Hermes sent, and it sends them about every five
+seconds. An advisor that failed is finished too.
+
+When all of them are through, the first lines of each text stand above the working row until the turn
+ends. When the preset asks its advisors again after a tool, the new texts take their place. They take
+at most a third of the terminal. An advisor that failed, was skipped or sent nothing
+says so instead, and advisors for which there is no room are counted.
+
+At the end of the turn one row stays in the conversation:
+
+| Row | Meaning |
+|---|---|
+| `council: 2 of 3 answered, written by custom:agg` | Two advisors gave an answer. The third failed, was skipped or sent nothing. |
+| `council: 2 rounds, 4 of 6 answered, written by custom:agg` | The preset asked its advisors again after a tool. The numbers are the sum of all rounds. |
+| `council: 2 of 3 answered, no final answer` | The turn was interrupted or failed, or the last model sent nothing. |
+| `council: 2 of 3 answered, written by another model` | Hermes had named the writer and then went to a fallback model. |
+| `council (seen in part): …` | Talaria came to the turn late or lost the connection, so it may not have seen all of it. |
+
+Ctrl+O shows every text in full, and why an advisor has none. It works while the turn still runs.
+
+Hermes does not store what the advisors said. Talaria keeps it for as long as it holds the session. The
+texts and the row are gone from the transcript view when Talaria reads the session again from Hermes:
+after a switch to another session and back, a rewind, a new start of Talaria, or a break in the
+connection that was too long to fill. A row that is already in the scrollback of your terminal stays there.
+
+No row appears for a council that ends while you look at another session, or while the connection is
+down. Hermes also sends nothing about the advisors of subagents and of background sessions.
+After `/reasoning hide` it sends nothing about any advisor, and the turn looks like every other one.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as
@@ -740,7 +775,10 @@ keeps an in-flight change alive; its result appears in the conversation. Reopeni
 change and its target profile until it completes.
 
 `/` filters installed lists as you type. In Skill hub it opens a search; Enter runs the search,
-and `n` and `p` change browse pages. `i` scans the selected skill and shows the findings. Only an
+and `n` and `p` change browse pages. The footer says how many skills Hermes has loaded for the pages, which
+can be fewer than the hub has. `s` lists the sources that Hermes searches: choose one, and the title names it
+until you choose "All sources" again. Hermes adds its own official skills to every search.
+`i` scans the selected skill and shows the findings. Only an
 allowed scan offers confirmation, and only `y` installs. A successful installation is checked
 against the installed list, then the foreground session reloads skills when it has the same profile.
 Search asks for up to 50 items. When Hermes supplies source counts, the footer shows how many
@@ -749,12 +787,59 @@ total. Older Hermes replies without source counts show only the number shown.
 
 In Plugins, `i` accepts a lowercase catalog name or an HTTPS repository address. Talaria shows
 the catalog source and commit, or identifies a repository outside the catalog, before confirmation.
-`c` opens the catalog. `a` includes bundled plugins. `x` asks before removing a user install;
-bundled plugins can be turned off, and package plugins must be removed outside Talaria. Plugin
-settings and update information are displayed as details; secret settings show only set or not set.
+`c` opens the catalog. `a` includes bundled plugins. Plugin settings are displayed as details; secret
+settings show only set or not set.
 
 `r` refreshes a tab. There is no background polling. The view needs at least 40 columns by 10 rows.
 Browse keys can be changed in `[keys]`; text entry and confirmations use fixed controls.
+
+### Remove a skill or a plugin
+
+`x` removes the selected skill that came from the skill hub, or a plugin that you installed. The question names
+it and the profile. The whole folder is deleted, also what you changed in it. Talaria says "Removed" only
+after it has read the list again and Hermes no longer has it there. Otherwise it shows what Hermes said last. When
+the connection is lost, it says that the skill or plugin may or may not have been removed. It waits up to 30
+seconds for the connection and then reads the list. An update does the same.
+
+These cannot be removed, and Talaria says why: a skill or plugin that ships with Hermes (turn it off instead), a
+skill that Hermes learned or that you wrote yourself, a skill from a folder outside the profile, and a plugin that
+is a Python package. Hermes finds a skill from the hub by its name only. If another skill has the same name, Hermes
+can refuse, and Talaria shows its sentence.
+
+### Update skills and plugins
+
+`u` looks for updates in the Skills or the Plugins tab. Nothing is looked up before you press it. Then each row
+says what Hermes found:
+
+- A plugin shows the new version, "up to date", or "can't tell" with the reason in its details. A plugin from an
+  address has no version numbers in Hermes, so Talaria shows the start of the commit.
+- A skill from the hub shows "update reported" or "no update reported". Hermes sends no version, and it does not say
+  when it could not reach a source. So Talaria never says that a skill is up to date.
+
+Press `u` on a row with an update to update that one. A question comes first:
+
+- **More rights.** For a plugin of the Hermes catalog, Hermes asks when the new version wants more rights than you
+  allowed. You see the list and say yes once more, or keep the old version. Hermes does not ask for skills, for
+  plugins from an address, and for plugins that the catalog calls official: it takes the new version as it is, also
+  with more rights. The question says so.
+- **A doubtful scan.** Hermes scans a plugin from an address before it updates it. If the scan says "caution", you see
+  what it found and decide. If it says "dangerous", Hermes keeps the old version. For a skill Hermes does not ask;
+  Talaria shows the word of the scan when Hermes prints one.
+- **What you changed.** Hermes leaves a skill alone that you changed, and Talaria says so. It never forces the update. In a
+  plugin of the catalog, files that you changed are replaced, and Hermes keeps a copy in the folder `plugins-backup` of
+  the profile.
+
+Talaria says "Updated" only after it has looked again. For a plugin it also reads what the new version may do. The
+catalog can have moved on since you said yes; if the plugin can now do more than you saw, one line names it, and
+`Space` turns the plugin off. An update that Hermes finds, or a scan without findings, does not mean that somebody
+has read the new version.
+
+### Two skills with one name
+
+A row whose name is not unique shows its category or its source beside the name. `Enter` and `Space` act on the
+selected one.
+
+### Lists for scripts
 
 For scripts, `talaria capabilities skills`, `toolsets`, or `plugins` prints a table. Add `--json`
 for one JSON object and `--profile <name>` to select a served profile. These commands read only,
@@ -766,6 +851,7 @@ and 2 for an invalid list or arguments.
 `/memory-settings` opens memory providers, built-in file sizes and the skill curator for the
 foreground profile. Settings also links to it through **Memory and curator**. `/memory` and
 `/curator` retain Hermes's own command meanings. The overlay needs at least 60 columns and 16 rows.
+Tab switches to a second page with [what Hermes has learned](#what-hermes-has-learned).
 While Talaria is connected to a [remote gateway](remote-gateways.md#which-pages-work-remotely), the page stays closed and says why: it
 works with the Hermes on this computer only.
 
@@ -789,6 +875,56 @@ decision before leaving. `Ctrl+R` reloads, and Esc closes the innermost editor, 
 Confirmation buttons accept Left, Right, Tab, Enter and Esc; Cancel starts selected. The fourteen
 `memory_*` bindings in the [configuration reference](configuration.md) are rebindable outside editors. Printable keys remain literal editor
 input. A dropped write is read back and never automatically resent.
+
+### What Hermes has learned
+
+The tab **Learned** of `/memory-settings` lists the skills and the memories that Hermes keeps for this
+profile, the newest first. When a background review has kept something, a line after its summary
+names this place. The list is read when you open the tab and when you press `Ctrl+R`.
+
+- A memory shows its file and when that file last changed. Hermes keeps no date for a single memory.
+- A skill shows who made it, in the word that Hermes has for it, and when it was last used or changed.
+  `agent` is a skill that Hermes made by itself in a review, `learn` one that it made in a conversation,
+  and `installed` one from a skills hub. Nothing stands there when Hermes does not know.
+
+**Read.** Enter shows the whole text. The list has only the start of a long memory.
+
+**Correct.** `e` opens the text in [your editor](configuration.md#editor). Save and close it to send
+the text to Hermes as you wrote it. Talaria sends nothing when you changed nothing, and an empty file
+removes nothing. The running conversation keeps the memory that it began with; a new session gets the
+corrected one. If you change the `name:` of a skill, Hermes takes it for a new one, and it leaves the list
+until Hermes has used it.
+
+**Remove.** `d` asks first and shows how the text begins. A memory is gone for good. A skill goes to
+Hermes's archive, and the question names the command that brings it back:
+`hermes curator restore <name>`. Hermes does not archive a skill that is pinned, or one that came with
+Hermes. It says so, and the skill stays.
+
+**When somebody was faster.** A background review can change the list at any moment, also while your
+editor is open. So Talaria reads the entry again right before each change, and sends nothing if it is
+not the text that you saw. It then looks for the entry in the new list:
+
+- Hermes still has the entry, with another text: you see both versions, and `Ctrl+S` sends yours.
+- The entry is gone: Talaria says so and offers no other one for your text, also not one that looks a
+  little like it. `c` copies your text.
+
+The same page opens when Hermes refuses a text, for example because the memory would be too long. When
+the connection drops after your text was sent, Talaria reads the list to see if it arrived. It never
+sends a text a second time by itself.
+
+A text that Hermes did not take stays in the list as `edited`, until you send it or throw it away with
+`d`. It is kept only as long as Talaria runs, in no file. On the way out Talaria says how many such
+texts there were. If the terminal is closed while your editor is open, the text is removed with its
+file: keeping it private wins over keeping it. [Privacy](privacy.md#what-hermes-learned-about-you) says
+where the text is and is not.
+
+Two limits come from Hermes. Hermes finds a memory by its text, so a change there never reaches another
+one. A skill it finds only by its name: if a review rewrites the same skill in the moment between
+Talaria's last look and the change, the review's version is lost. And a Hermes that names memories by
+their place in the file is too old to change them safely. You can read them there, and a line says why
+the keys are missing.
+
+The [keys](keybindings.md#what-hermes-has-learned) can be changed.
 
 ## Scheduled jobs
 
@@ -895,7 +1031,7 @@ extra values provide a terminal install command.
 The `mcp_*` actions can be rebound under `[keys]`: `mcp_next_tab`, `mcp_prev_tab`, `mcp_reload`,
 `mcp_add`, `mcp_test`, `mcp_toggle`, `mcp_tools_all`, `mcp_set_key`, `mcp_sign_in`, `mcp_remove`,
 `mcp_apply`, `mcp_save`, `mcp_open_link`, `mcp_copy`, and `mcp_paste_redirect`. These bindings apply
-only inside the MCP screen.
+only inside the MCP screen, and its texts name the keys that you set.
 
 ### Switch single tools of a server
 

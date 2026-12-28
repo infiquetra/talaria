@@ -85,6 +85,7 @@ pub struct MemoryState {
     check: Option<RunCheck>,
     follow: Option<Follow>,
     next_follow: u64,
+    learned: Box<Learned>,
 }
 
 impl Default for MemoryState {
@@ -96,7 +97,24 @@ impl Default for MemoryState {
 impl MemoryState {
     /// A write or its readback still owns the current profile.
     pub fn is_busy(&self) -> bool {
-        self.write.is_some() || matches!(self.check, Some(RunCheck::UnknownStart(_)))
+        self.write.is_some()
+            || matches!(self.check, Some(RunCheck::UnknownStart(_)))
+            || self.learned.is_busy()
+    }
+
+    /// Drop everything about the profile. Only the edited texts that Hermes does not have stay,
+    /// and with them an editor that is still open.
+    pub fn forget(&mut self) {
+        let mut learned = std::mem::take(&mut self.learned);
+        learned.leave();
+        *self = Self::new();
+        self.learned = learned;
+    }
+
+    /// How many edited texts Hermes does not have.
+    #[must_use]
+    pub fn unsent(&self) -> usize {
+        self.learned.unsent()
     }
 
     pub fn new() -> Self {
@@ -116,6 +134,7 @@ impl MemoryState {
             check: None,
             follow: None,
             next_follow: 0,
+            learned: Box::default(),
         }
     }
 
@@ -142,13 +161,16 @@ impl MemoryState {
                     "Loading memory settings for profile {}…",
                     self.profile
                 ));
+                self.learned.hide();
                 vec![MemoryEffect::LoadStatus, MemoryEffect::LoadCurator]
             }
             MemoryInput::NotConnected => {
                 self.connected = false;
                 self.banner = Some(DISCONNECTED.into());
-                Vec::new()
+                self.learned.not_connected()
             }
+            MemoryInput::Learned(input) => self.learned.update(input, now),
+            MemoryInput::Key(MemoryKey::Learned(key)) => self.learned_key(key),
             MemoryInput::Key(key) => self.key(key, now),
             MemoryInput::StatusLoaded(result) => {
                 self.status = Some(result);
@@ -262,6 +284,9 @@ impl MemoryState {
         if key == MemoryKey::Close {
             return self.close_or_discard(None);
         }
+        if key == MemoryKey::Tab && self.card.is_none() {
+            return self.learned.show(&self.profile);
+        }
         if !self.connected {
             return Vec::new();
         }
@@ -366,6 +391,22 @@ impl MemoryState {
                 .unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    /// The Learned tab answers its keys itself. Two of them can mean the page: Tab goes back to the
+    /// settings, and Escape closes it.
+    fn learned_key(&mut self, key: LearnedKey) -> Vec<MemoryEffect> {
+        if !self.open || !self.learned.is_shown() {
+            return Vec::new();
+        }
+        if let Some(effects) = self.learned.key(key) {
+            return effects;
+        }
+        self.learned.hide();
+        if key == LearnedKey::Close {
+            return self.close_or_discard(None);
+        }
+        Vec::new()
     }
 
     fn confirm_key(&mut self, key: MemoryKey) -> Vec<MemoryEffect> {

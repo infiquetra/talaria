@@ -35,6 +35,44 @@ sessions, which it asked the gateway here for, are left out while a remote is ch
 
 **Revisit** when the owner decides on [these pages for the remote itself](QUEUED.md#dashboard-pages-for-a-remote-hermes).
 
+### An edit of a memory finds its own entry again, or none
+
+**Decision.** The tab [Learned](../terminal-ui.md#what-hermes-has-learned) changes an entry only while it has the text that the
+person saw, and offers an edited text only for the entry that it was written for. Six rules hold it:
+
+1. A memory is named by the print of its text that Hermes v1.1.1 puts into its id (`memory:memory:0:d8f4d16ecaa3`). The place in the
+   id means nothing. An id without a print can be read and not changed, because the place alone would soon name another entry.
+2. Right before each write the entry is read again and compared, letter by letter, with the text that the person saw
+   ([service](../../crates/talaria-app/src/memory/learned.rs)). Another text, or no entry, and nothing is sent.
+3. When nothing was sent, the list is read again, with every memory in full, because the list cuts a memory at 1,200 characters and does not
+   say so. The entry is then looked for ([`find.rs`](../../crates/talaria-core/src/memory/learned/find.rs)): its old print, the
+   new text, and last a successor.
+4. A successor must have taken the place of the old entry. Hermes replaces a memory where it stands and adds a new one at the end of the
+   file. So an entry that nobody saw before, alone between the same two neighbours, is the old one with other words, if it also shares at
+   least half of the words with it. At the end of the file the place proves nothing, so there it needs three
+   quarters of the words both ways, or all the words of one of the two. Two that fit count as none. When other entries of the old list
+   are gone too, the new one must have more words in common with the edited entry than with each of them.
+5. When no entry fits, the text is kept and can be copied. There is no list to choose from: it would only have neighbours in it.
+6. A write goes out once. After a lost answer the list says whether the text arrived. A third text there proves neither, and
+   Talaria then says that it does not know.
+
+**The text of the person** stays in memory until Hermes has it or the person throws it away, also when the page is closed or the
+profile changes. It is in no file but the one of the editor. That one is in a private folder under `~/.talaria/editing`, which goes when the
+editor ends or Talaria does ([`learned_editor.rs`](../../crates/talaria-app/src/learned_editor.rs)). When both cannot be had, the
+removal wins: these texts are about the person.
+
+**Rationale.** A background review can rewrite the list at any moment, and an editor can be open for an hour. An edit that lands on a
+neighbour destroys a memory that nobody looked at, and nobody would notice it. A wrong "it is gone" costs one paste.
+
+**Consequence.** An entry that was both moved and rewritten counts as gone. Each change is one more request. Hermes looks a memory up
+by its print while it holds its lock, so there is no gap for memories. For a skill there is one, between the last read and the write: Hermes takes
+its name alone.
+
+**Rejected.** The most similar entry of the whole list: two memories about one subject are often more alike than two versions of one. The
+same place in the list. Keeping an unsent text in a recovery file, as for other editors. Sending again after a lost answer.
+
+**Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
+
 ### A tool filter is read before and after each save
 
 **Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only
@@ -120,6 +158,65 @@ session, because a recorder cannot know from an id which session is an import. A
 text in another form. The other reader of an export, the export dialog, writes the text to the file that the person named.
 
 **Consequence.** The history of a new session is recorded once it is open, like that of any session.
+
+### A council leaves one receipt, at the end of its turn
+
+**Decision.** When Hermes asks advisor models first, their count stands on the working row, their first lines in a live block above it,
+and one receipt row is written when the turn has ended, after the reply and before the turn receipt
+([`council.rs`](../../crates/talaria-core/src/session/council.rs), [guide](../terminal-ui.md#a-turn-that-asks-advisor-models-first)).
+Five rules keep the row true:
+
+1. The working row says "finished" and the receipt "answered". Hermes counts a failed advisor as finished, so the two are different numbers.
+2. An advisor is its place in the round. Two advisors can have the same name and the same words.
+3. "Written by" needs a turn that completed with an answer. Hermes names the aggregator after an interrupt too, and it calls a turn
+   completed when the aggregator sent nothing; `failure_reason` tells the two apart.
+4. After a fallback the row says "another model", because no frame of the four names the new one.
+5. When a whole round may be missing, the row starts with "council (seen in part)".
+
+**Rationale.** A row in the scrollback cannot be changed ([ADR-0009](../../platform-specs/04-architecture/adrs/0009-finished-output-lives-in-native-scrollback.md)),
+and who wrote, how many rounds there were and whether there was an answer are known only at the end. The texts are not a cell while the turn
+runs, so they hold no finished output back. The texts of a finished turn are not carried into a session that Talaria reads again from Hermes:
+Hermes does not store them, and the place of the row in the stored conversation would be a guess.
+
+**Consequence.** The row is missing when the end of the turn was not seen: in the background, or while the connection was down.
+
+**Rejected.** A receipt per round, or one when the aggregator starts: both say who writes before anybody has. A timer or a count of our own.
+Comparing names. Storing the texts on disk.
+
+**Revisit when.** Hermes numbers the rounds, names the model that wrote, or stores what the advisors said.
+
+### Only the list read afterwards says that something was removed or updated
+
+**Decision.** `/capabilities` says "Removed" when the list that is read after the removal no longer has the skill or plugin, and "Updated"
+when the next look shows it: a plugin at another commit, a skill that Hermes no longer reports. Exit codes and answers only choose the
+sentence for the other cases. When an answer is lost, Talaria says that it is not known, sends nothing again and reads.
+
+The questions promise only what Hermes v1.1.1 does:
+
+- *Rights.* Hermes asks about more rights for plugins of its catalog that are not official. For every other plugin the first question
+  says that Hermes takes the new version as it is. The yes is not bound to what was shown, so Talaria reads the manifest before
+  and after the update and names what is more than the person saw. A manifest that it cannot read or does not understand
+  gives a sentence too.
+- *Scan.* Only a plugin from an address with the verdict "caution" gets a second question, and only that yes sends `force`. For a
+  skill the question says that Hermes does not ask.
+- *Changes of the person.* A skill that was changed is left alone: Talaria never sends `--force`. For a plugin the question says that
+  changed files are replaced.
+- *Hub skills.* "No update reported", never "up to date".
+
+One skill is updated with `cli.exec`, because the route of the dashboard updates all of them.
+
+**Rationale.** Removals and skill updates run in the background. `hermes skills uninstall` can end with 0 while a skill of that name is
+still listed, and `hermes skills update` ends with 0 when it skipped a skill that the person had changed. Both were measured with the
+stock program. A sentence such as "checked" or "safe" would claim a review that nobody made.
+
+**Consequence.** After a removal no running session loads its skills again; new sessions no longer have it. A look costs time: Hermes
+contacts every source. So it happens only with a key, and once more after an update.
+
+**Rejected.** The table of `hermes skills check`, which is made for people. "Update all" as the only offer. Free text for the source of
+a search: Hermes treats an unknown one like its official source without a word.
+
+**Revisit when.** Hermes answers with what it changed, binds the yes to a commit, or
+[asks for skills too](QUEUED.md#i-099-what-hermes-does-not-say-about-an-update).
 
 ### The recording goes first, and one stop follows a reconnect
 
@@ -3554,7 +3651,7 @@ evidence, while retaining the distinction from the generated-contract pin.
 
 `tool.output_risk` has nothing to do. It is never delivered. The page section "Tool-output risk" carries the Hermes file and line. The reducer would ignore the name if a frame arrived.
 
-The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today.
+The Mixture of Agents progress events are `moa.reference`, `moa.progress`, `moa.phase`, and `moa.aggregating`. Ignore them until someone asks for them. They are ignored in the reducer today. (Somebody asked: since 2026-12-28 they are [handled](#a-council-leaves-one-receipt-at-the-end-of-its-turn).)
 
 `voice.interrupted` is already handled. `voice_event` maps it at `crates/talaria-app/src/voice.rs:329`, called from `voice_link` at `app.rs:16829`. It is not an ignored event.
 

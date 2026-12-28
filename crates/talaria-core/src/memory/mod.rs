@@ -3,9 +3,11 @@ use crate::settings::SecretField;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fmt, time::Duration};
 mod fields;
+mod learned;
 mod state;
 mod text;
 pub use fields::*;
+pub use learned::*;
 pub use state::{MemoryState, SecretEditorView};
 pub use text::*;
 
@@ -156,6 +158,8 @@ pub enum MemoryInput {
         result: Result<ActionView, FailText>,
     },
     Key(MemoryKey),
+    /// An answer for the Learned tab.
+    Learned(LearnedInput),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum MemoryEffect {
@@ -187,6 +191,8 @@ pub enum MemoryEffect {
     },
     CopyText(String),
     Notice(String),
+    /// Something that the Learned tab wants done.
+    Learned(LearnedEffect),
     CloseOverlay,
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -212,6 +218,8 @@ pub enum MemoryKey {
     Char(char),
     Edit(EditOp),
     Paste(String),
+    /// A key on the Learned tab.
+    Learned(LearnedKey),
 }
 impl fmt::Debug for MemoryKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -237,6 +245,7 @@ impl fmt::Debug for MemoryKey {
             Self::Char(_) => "Char(<redacted>)",
             Self::Paste(_) => "Paste(<redacted>)",
             Self::Edit(op) => return f.debug_tuple("Edit").field(op).finish(),
+            Self::Learned(key) => return f.debug_tuple("Learned").field(key).finish(),
         };
         f.write_str(name)
     }
@@ -285,6 +294,8 @@ pub struct MemoryView {
     pub editing: bool,
     pub secret_editor: Option<SecretEditorView>,
     pub footer: Vec<(String, String)>,
+    /// The Learned tab, while it is the one that is shown.
+    pub learned: Option<LearnedView>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Section<T> {

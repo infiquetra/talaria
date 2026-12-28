@@ -30,6 +30,35 @@ providers that both key methods read. The web routes have their own code for bot
 
 **Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
 
+## 2026-12-28 — Two memories about one subject read more alike than two versions of one
+
+**Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
+`crates/talaria-core/tests/integration/memory_learned.rs`. In round 994 an edited text was offered for a neighbour. The case is now
+`a_neighbour_that_moved_and_changed_is_not_taken_for_the_edited_entry`.
+
+**Mechanism.** The first rule for finding an edited memory again took a new entry in the old place if it shared at least half of the
+words. A review had removed the edited memory, and had removed its neighbour and added it again with new words, in the
+place where the edited one had been. Both were about the same machine, so the neighbour passed. The hand-written tests changed one entry
+at a time and never had two gone at once. The rule now also compares the new entry with every other one that is gone, and takes it only if
+the edited one is the closest.
+
+**Generalizable rule.** When a program decides that something is "the same one, changed", compare it with everything else that it could be,
+and let random changes look for the mistake.
+
+## 2026-12-28 — A part of a cell that takes the width of the screen loses a letter in each row
+
+**Evidence.** In the chat, "the applicable threshold" wrapped as "the a" and "plicable threshold": one letter of each full row
+of a diff was missing, at 61 and at 80 columns, also in the full view. The review view was right.
+`a_wrapped_diff_line_in_the_chat_keeps_every_letter` in
+[`tool_cells.rs`](../../crates/talaria-tui/tests/integration/tool_cells.rs) fails without the fix.
+
+**Mechanism.** A tool cell in the chat keeps one column free on the left. Every part of the cell wrapped to the width that is left,
+except the diff, which took the width of the options. At the end each row is cut to the room of the cell, so the row that was one
+column too wide lost its last letter instead of standing out.
+
+**Generalizable rule.** Test a text that wraps by joining its rows again and comparing the letters. A test that only asks whether
+each row fits passes when a cut hides the fault.
+
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 
 **Evidence.** Stock Hermes 1.1.1, `include: [find_book, "read_*"]` in `config.yaml` and `include: [add_book]` for the same server in
@@ -85,6 +114,20 @@ empty. The source is in the live `session.list`, and the refusal of a prompt has
 **Generalizable rule.** Record one real reply before a mock gets a new shape, and take a refusal as the signal when it is the only
 thing that every version sends.
 
+## 2026-12-28 — A turn that Hermes calls completed can have no answer
+
+**Evidence.** Stock Hermes v1.1.1 ran a Mixture of Agents preset whose aggregator sent an empty reply. `message.complete` came with status
+`complete` and outcome `completed`, a `failure_reason` of `empty_response`, and Hermes's own notice as the text. In another recording
+`moa.aggregating` named a model that then refused, `status.update` with kind `fallback` followed, and a different model wrote the answer.
+`council_whose_aggregator_failed_says_no_final_answer` and `council_answered_by_a_backup_model_does_not_name_the_aggregator` in
+[`council.rs`](../../crates/talaria-core/tests/integration/council.rs) hold both.
+
+**Mechanism.** The status says how the loop of the agent ended, not whether a model wrote something. The name in `moa.aggregating` is the
+model that Hermes is about to ask, and it is sent after an interrupt too.
+
+**Generalizable rule.** Before a row says that somebody did something, look for the frame that says it happened. A frame that announces it is
+not enough, and `completed` has to be read together with `failure_reason`.
+
 ## 2026-12-28 — An agent that is refused at a resume goes on in Hermes
 
 **Evidence.** A runner was killed with `kill -9` while its worker used 10,000 tokens a second, and stock Hermes v1.1.1 went on with the
@@ -99,6 +142,20 @@ Asking first made the refusal come before that. A call whose last line in the jo
 
 **Generalizable rule.** Before a limit refuses something, ask whether it runs already. What runs has to be stopped, because a refusal
 only keeps new work from starting.
+
+## 2026-12-28 — A command that ends with code 0 may have changed nothing
+
+**Evidence.** In stock Hermes 1.1.1, `hermes skills update lab-other` on a skill with a line of the person in it printed "Skipping:
+lab-other — you have local edits" and ended with code 0. With the hub skill `lab-two` in one category and a self-written
+`lab-two` in another, `hermes skills uninstall lab-two` printed "Uninstalled" with code 0, and the list still had a `lab-two`.
+The same command with the name that the list shows, `mine/lab-two`, ended with code 1 and "is not a hub-installed skill".
+`a_skill_is_updated_only_when_hermes_no_longer_reports_it` and `only_the_list_decides_how_a_removal_ended` in
+`crates/talaria-core/tests/integration/capabilities_manage.rs` hold the cases.
+
+**Mechanism.** The exit code says that the command ran, not what became of the one thing that was asked for. The names of the hub
+record and of the list also differ as soon as two skills share a name.
+
+**Generalizable rule.** After a change through a command, read the state again and report that. Use the exit code and the output only for the reason.
 
 ## 2026-12-28 — A program that a test names by its path can be missing on a Mac
 
