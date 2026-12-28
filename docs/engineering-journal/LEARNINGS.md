@@ -27,6 +27,18 @@ matched, so every hint passed through unchanged. With the default keys that look
 **Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
 from the input.
 
+## 2026-12-28 — Trying a method out is not a safe way to ask whether it exists
+
+**Evidence.** On a stock Hermes v1.1.1 gateway `groups.capabilities` names 21 methods. `groups.replica_state`, `replicate`,
+`promote` and `demote` are not among them, and reading `gateway/session_group_controls.py` suggested the answer `-32601`. They
+answered with 4117, 5116, 4118 and 5119. After the four calls the Hermes home had a second store, `shared-state.db`, with a copy
+of the profile's rooms. A name that nobody registered gives `-32601`. ([Study](../explorations/hermes-group-chats.md#refusals))
+
+**Mechanism.** The connection hands a method that its own table does not know to the older dispatcher
+(`tui_gateway/ws.py`, `_dispatch_authority`). That one still has these four and opens its own store before it refuses.
+
+**Generalizable rule.** Where Hermes lists what it can do, read the list. Use `-32601` only for a method that you would call anyway.
+
 ## 2026-12-27 — A reader that forgives cannot be the test of what it reads
 
 **Evidence.** `AcpConfig::parse` returns `Ok` for a recipe with `id = "Two"`, with a second use of an id and with
