@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A list of suggestions shows a command before it is typed
+
+**Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
+`/memory-settings` never opened. With 12 copies at once on four busy cores, 4 of 72 runs failed in the same way. The screen had
+the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+
+**Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
+suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then
+arrives behind fast letters, and the [paste detector](../../crates/talaria-tui/src/composer/paste_burst.rs) makes it a line.
+
+**Fix.** `Terminal::type_line` in the [test support](../../crates/talaria-cli/tests/support/mod.rs) waits until the draft itself
+shows the line, which it never does before its last letter was taken, and then for longer than the detector's 120 ms.
+
+**Generalizable rule.** Wait for a text at the one place where only your own input can put it, not anywhere on the screen.
+
 ## 2026-12-28 — Two memories about one subject read more alike than two versions of one
 
 **Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
