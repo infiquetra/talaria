@@ -280,6 +280,13 @@ fn the_rows_are_reached_with_tab_and_the_arrows() {
     seat.keys(&[Backspace, Backspace, Backspace, Backspace]);
     types(&mut seat, "u q");
     assert_eq!(field(&seat).filter, "u q");
+    // A whole line of the list finds itself.
+    seat.keys(&[Backspace, Backspace, Backspace]);
+    types(&mut seat, "minimax-m3.1-flash on ollama-cloud");
+    assert_eq!(
+        field(&seat).chosen().map(|known| &known.model[..]),
+        Some("minimax-m3.1-flash")
+    );
     seat.press(Esc);
     assert!(seat.state.model_field().is_none());
 }

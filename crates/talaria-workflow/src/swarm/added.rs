@@ -323,6 +323,9 @@ pub(crate) fn question(addition: &Addition, terms: &Terms) -> Vec<String> {
         Some(limits) => format!("The limits stay: {}, with {at_once}.", limits.words()),
         None => format!("The limits stay as they are, with {at_once}."),
     };
+    if limits.is_some_and(|limits| limits.usd.is_none()) {
+        stays.push_str(" There is no limit of money.");
+    }
     if let Some(most) = addition.provider_at_once {
         let agents = if most == 1 { "agent" } else { "agents" };
         stays.push_str(&format!(
@@ -488,7 +491,7 @@ mod tests {
     fn the_question_says_what_it_costs_and_what_stays() {
         let charter = charter(json!([[route("one", "a")], [route("two", "b")]]));
         let (prices, limits) = (prices(), limits());
-        let asks = |price, step, closed: Option<(String, Option<String>)>| {
+        let asks = |price, step, closed: Option<(String, Option<String>)>, limits| {
             let new = new("three", "c", Some(step));
             let addition = new.for_charter(&charter, price, Some(2)).unwrap();
             let terms = Terms {
@@ -500,7 +503,7 @@ mod tests {
             };
             question(&addition, &terms)
         };
-        let lines = asks(dear(), 1, None);
+        let lines = asks(dear(), 1, None, limits);
         assert_eq!(
             lines[0],
             "Let the workers on step 1 of 2 use three on c, effort high?"
@@ -518,14 +521,21 @@ mod tests {
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
-        assert!(!text.contains("right now"), "{text}");
+        for part in ["right now", "no limit of money"] {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
         let until = Some("2026-12-28 14:05 UTC".to_owned());
         let closed = Some(("its usage limit is reached".to_owned(), until));
-        let text = asks(None, 2, closed).join("\n");
+        let no_money = limits.map(|limits| Limits {
+            usd: None,
+            ..limits
+        });
+        let text = asks(None, 2, closed, no_money).join("\n");
         for part in [
             "two on b, effort low (no price is listed)",
             "No price is listed for it",
             "right now (its usage limit is reached, until 2026-12-28 14:05 UTC)",
+            "with 4 agents at once. There is no limit of money. At most 2 agents of c",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
