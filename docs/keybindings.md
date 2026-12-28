@@ -485,23 +485,6 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 | Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
 | Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
 
-## Scheduled jobs keys
-
-These keys work in the list of `/cron` and in the details of a job. In the form, Ctrl+Left and
-Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next field.
-
-| Action | Default keys | What it does | Config name |
-|---|---|---|---|
-| Cron new | Ctrl+N | Open the form for a new job. | `cron_new` |
-| Cron edit | Ctrl+G | Edit the selected job. | `cron_edit` |
-| Cron run now | Ctrl+T | Run the selected job now, after asking. | `cron_run_now` |
-| Cron stop run | Ctrl+X | Stop the running attempt of the selected job, after asking. | `cron_stop_run` |
-| Cron toggle pause | Ctrl+E | Pause or resume the selected job. | `cron_toggle_pause` |
-| Cron remove | Ctrl+D | Remove the selected job, after asking. | `cron_remove` |
-| Cron reload | Ctrl+R | Reload the list and the run history. | `cron_reload` |
-| Cron save | Ctrl+S | Save the form. | `cron_save` |
-| Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
-
 ## Turn failure card
 
 With an empty draft, press `Tab` to focus the current failure card. After the
@@ -519,10 +502,27 @@ While your answer is on its way to Hermes, the card shows `sending once…` and 
 
 ## Per-screen bindings
 
-The key sheet also lists the keys of capabilities, connectors, settings, model roles, the
-route picker, memory, configure and the model picker, each with what it does and the key it
-has now. See the [key settings](configuration.md#keys) for the action names and their
-default bindings.
+The key sheet also lists the keys of capabilities, scheduled jobs, connectors, settings,
+model roles, the route picker, memory, configure and the model picker, each with what it
+does and the key it has now. See the [key settings](configuration.md#keys) for the action
+names and their default bindings.
+
+### Scheduled jobs
+
+These keys work in the list of `/cron` and in the details of a job. In the form, Ctrl+Left and
+Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next field.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Cron new | Ctrl+N | Open the form for a new job. | `cron_new` |
+| Cron edit | Ctrl+G | Edit the selected job. | `cron_edit` |
+| Cron run now | Ctrl+T | Run the selected job now, after asking. | `cron_run_now` |
+| Cron stop run | Ctrl+X | Stop the running attempt of the selected job, after asking. | `cron_stop_run` |
+| Cron toggle pause | Ctrl+E | Pause or resume the selected job. | `cron_toggle_pause` |
+| Cron remove | Ctrl+D | Remove the selected job, after asking. | `cron_remove` |
+| Cron reload | Ctrl+R | Reload the list and the run history. | `cron_reload` |
+| Cron save | Ctrl+S | Save the form. | `cron_save` |
+| Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
 
 ## Keys that do not reach Talaria
 

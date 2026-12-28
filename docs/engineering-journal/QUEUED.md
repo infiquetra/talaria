@@ -174,15 +174,11 @@ kept: no release owns it
 
 kept: no release owns it
 
-### I-092. Edit an existing cron job in place
-
-kept: it needs a Hermes change that has not shipped
-
 ### I-093. OAuth (sign-in standard) for memory providers
 
 kept: no release owns it
 
-### I-099. Phase 4 configuration non-goals (raw YAML, key delete, autosave, undo, profile rename and delete, cron cancel, QR, webhooks and others)
+### I-099. Phase 4 configuration non-goals (raw YAML, key delete, autosave, undo, profile rename and delete, QR, webhooks and others)
 
 kept: no release owns it
 

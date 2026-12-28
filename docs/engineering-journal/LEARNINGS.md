@@ -2,6 +2,31 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — What a program shows is not always what it reads back
+
+**Evidence.** On Hermes 1.1.1, a job made with `in 40m` is shown as `once in 40m`, and one for a set time as
+`once at 2027-01-05 09:00`. `hermes cron edit <id> --schedule "once at 2027-01-05 09:00"` answers "Invalid schedule". It takes
+the stored `schedule.run_at`. `schedules_come_back_in_words_that_hermes_reads` in
+`crates/talaria-app/tests/integration/cron_service.rs` holds the cases.
+
+**Mechanism.** Hermes keeps a schedule twice: as data, and as words for people. Only some of these words are also words
+that its parser knows. A form filled with the words for people would refuse every small change by the person to a
+one-time job, with a message about text that the person never wrote.
+
+**Generalizable rule.** Fill an edit form from the stored data, and check for each kind that the other side reads back
+what the form shows.
+
+## 2026-12-28 — A match on displayed text needs a test with other text
+
+**Evidence.** The footer of `/cron` always showed the default keys, also with other ones under `[keys]`.
+`cron_footer_shows_the_bound_keys` in `crates/talaria-cli/src/run.rs` fails with the old comparison.
+
+**Mechanism.** The code that puts the bound keys into the hints looked for `ctrl+n`, while the hints say `Ctrl+N`. Nothing
+matched, so every hint passed through unchanged. With the default keys that looks right.
+
+**Generalizable rule.** When code replaces something by looking for its text, let the test ask for a result that differs
+from the input.
+
 ## 2026-12-27 — Whoever loses a race has to look at what won it
 
 **Evidence.** `a_stop_is_the_same_wherever_the_run_is_killed` in
