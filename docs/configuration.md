@@ -626,7 +626,8 @@ Mixture of Agents presets); see [Model roles](model-roles.md).
 The `settings_*` bindings above apply while browsing. `/` focuses the filter; Enter leaves
 it focused on the first matching setting. In an editor, arrows, Home, End, Backspace,
 Delete and Ctrl+U edit text; Enter accepts and Esc cancels. Ctrl+R reloads settings, `?`
-shows help, and Esc clears the filter before closing.
+shows help, and Esc clears the filter before closing. The [slash list](terminal-ui.md#settings-in-the-slash-list)
+finds these settings too: type `/bell`, go down to a setting and press Enter.
 
 A setting with a known set of values opens a chooser instead of a text box. Each row names
 a value and says in one line what it does; `(current)` marks the value in force and

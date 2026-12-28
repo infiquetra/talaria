@@ -4,6 +4,50 @@
 
 ## 2026-12-28
 
+### A skill inside a prompt is loaded by the first word of a second request
+
+**Decision.** A name that a person chose with Tab in the middle of a prompt is loaded in two steps. Talaria sends
+`slash.exec` with the names in front of the whole prompt (`humanizer rewrite this with /humanizer`) and gets the message that Hermes
+builds for a skill. It puts the person's own words back into that message, and sends it with `prompt.submit`, `session.steer` or an edit
+of the queued prompt ([`skill_message.rs`](../../crates/talaria-core/src/commands/skill_message.rs),
+[`prompt_skills.rs`](../../crates/talaria-app/src/app/prompt_skills.rs)). "Skill loaded: /humanizer" appears when the turn with that
+message has started. A name that nobody chose is plain text.
+
+**Rationale.** Stock Hermes v1.1.1 looks for a skill only in the first word of a prompt. A name in the middle reaches the model
+as plain text, and a completion alone would promise a skill that is not there. `prompt.submit` with the name in front loads
+it too, but Hermes writes a dash as two hyphens there, and the words of the person must arrive as they are.
+Loading every name that is typed would turn a path or a remark about a skill into a request.
+
+**Consequence.** Such a prompt needs one more answer from Hermes before it leaves, so later prompts wait for it. When Hermes
+refuses, the prompt comes back into the composer and nothing was sent; sent again it is plain text. Talaria reads the form of
+Hermes's message to show only the typed words in the conversation, the queue and `/rewind`. If a later Hermes changes that
+form, the prompt is not sent and Talaria says so.
+The list opens from the names that are in memory, so no key in a prompt asks Hermes anything. Hermes loads at most five skills at once.
+
+**Rejected.** Sending the names in front of the prompt as a command: the conversation would show words that nobody typed, and
+Hermes would drop a word that starts with `/` at the front of the prompt. Reading the file of the skill in Talaria: on a remote
+gateway it is not here, and Hermes also fills in the settings of a skill.
+
+**Revisit when.** Hermes loads skills that a prompt names anywhere, or gives a prompt a field for them.
+
+### The slash list finds the settings of Hermes, and says so
+
+**Decision.** A search in the slash list also shows the settings of `/config` that match, by key and description, below all commands
+and under their own heading. Each row has the tag "Hermes setting" and the whole key. The first row stays the
+command that it was, so Enter on `/theme` still runs it; a setting opens only after a person went down to it.
+The settings are read once, when somebody first types two letters, and kept until the profile or the host changes
+([`settings_search.rs`](../../crates/talaria-app/src/app/settings_search.rs)).
+
+**Rationale.** `/config` shows the settings of Hermes, not Talaria's. "theme" finds the look of Hermes's own command line and
+of its web dashboard, and "bell" its own bells. Without the tag a person would change those and wait for
+Talaria to look different. Talaria's `/theme` is what most people want, so it comes first.
+
+**Consequence.** `/config` opens on the row without a filter, so one Esc leads back to the conversation. Settings that `/config` cannot
+show are not in the list, because both read the same schema. When they cannot be read, one line under
+the commands says that they are missing, and the next time the list opens Talaria asks again.
+
+**Revisit when.** Talaria gets a screen for its own settings. They then belong in the same list, with their own tag.
+
 ### A flight recording holds whole screens, and a player interprets them
 
 **Decision.** The recorder composes the finished rows above the input area and the live rows into one screen
