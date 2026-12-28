@@ -2,6 +2,50 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Answers of the owner of 2026-12-28
+
+Questions that waited in QUEUED.md. What was approved and has to be built has an entry there now.
+
+### I-028. A dropped PDF stays an ordinary file
+
+Yes. The model reads its text, and nothing changes.
+
+### I-144. `!` commands longer than 30 seconds, with live output and a way to stop them
+
+No. Hermes refuses dangerous commands before it runs them. Talaria would skip that refusal for every command that it runs itself, not only for the long ones, because nobody knows beforehand how long one takes. Ctrl+Z leads to the person's own shell, which has no limit.
+
+### I-056. Background requests in Herdr's pane state
+
+No. `blocked` would make a free seat look taken, and `hc send` would refuse it.
+
+### I-110. The theme screens were never approved in writing
+
+Closed without that approval, which #487 had asked for. The screens of that time were replaced, all 15 themes were reviewed again on 2026-11-24, and tests check their contrast.
+
+### I-158. Four choices of #278, and a dropped connection in `talaria -p`
+
+The four stay as they are shipped: Hermes's names for the records with fields of Talaria's own; the first failed turn ends the run; a closed output ends the turn with 141; reasoning is left out. A turn ends when its connection drops, because one that went on would also outlive a stopped script and go on spending.
+
+### I-043. A built-in recorder and player
+
+No. The guide gets a recipe instead, which has an entry. Talaria adds no library for sound.
+
+### I-093. Sign-in for a memory provider
+
+No, until somebody uses a provider that has one. Keys can be entered in `/memory-settings`.
+
+### I-099. Telegram and WhatsApp set up by scanning a code
+
+No. Both ways exist outside Talaria, and a person does it once.
+
+### I-130. Sign-in tokens in the keychain of the system
+
+No. The file is readable for its owner only, a keychain works differently on each system, and servers often have none.
+
+### More turns for a swarm that is over
+
+No. It would open again what is closed. A new run can start from the swarm's branch.
+
 ## Outcomes of the sort of 2026-12-27
 
 Each entry of QUEUED.md was compared with `main` at faae74d3 and with stock Hermes v1.1.1. These left, whole or in part.
