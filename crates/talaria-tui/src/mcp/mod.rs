@@ -3,7 +3,7 @@ use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
-    style::{Color, Modifier, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph, Widget},
 };
@@ -13,6 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::history::sanitize;
 use crate::keys::{Action, KeyChord, KeyMap};
+use crate::status::{StatusPalette, Tone};
 
 /// The labels of the keys bound to the actions that the texts of `/mcp` name. A plain letter reads
 /// as it is typed.
@@ -336,14 +337,13 @@ fn draw_page(page: &PageView, area: Rect, buf: &mut Buffer, views: &ViewStyles) 
 const MARK_WIDTH: usize = 10;
 
 fn mark_style(mark: ToolMark, views: &ViewStyles) -> Style {
-    let plain = Style::default();
-    let (token, fallback) = match mark {
-        ToolMark::On => (t::BADGE_SUCCESS, plain.fg(Color::Green)),
-        ToolMark::Off | ToolMark::Unused => (t::BADGE_DISABLED, plain.add_modifier(Modifier::DIM)),
-        ToolMark::TurnsOff | ToolMark::TurnsOn => (t::BADGE_WARNING, plain.fg(Color::Yellow)),
-        ToolMark::Kept => (t::LIST_MUTED, plain),
+    let (token, tone) = match mark {
+        ToolMark::On => (t::BADGE_SUCCESS, Tone::Success),
+        ToolMark::Off | ToolMark::Unused => (t::BADGE_DISABLED, Tone::Muted),
+        ToolMark::TurnsOff | ToolMark::TurnsOn => (t::BADGE_WARNING, Tone::Warning),
+        ToolMark::Kept => (t::LIST_MUTED, Tone::Text),
     };
-    views.style(token, fallback)
+    views.style(token, StatusPalette::default().style(tone))
 }
 
 fn draw_card(
