@@ -16,8 +16,29 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [removals and updates in `/capabilities`](DECISIONS.md#only-the-list-read-afterwards-says-that-something-was-removed-or-updated), for
 [councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
-[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy) and for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save).
+[old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
+[theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge).
+
+### I-011, the rest. "More above" and "more below" in the session picker
+
+The session picker says [which rows are on the screen](../guide.md#your-first-session) when some are hidden, for Hermes, Claude Code and
+Codex. It counts sessions, not headings, and a `+` says that there are pages that are not loaded.
+
+### I-022. The saved model in the model picker
+
+Each row of [the model that new sessions start with](../terminal-ui.md#the-model-of-new-sessions) says `default`, and its details say
+it in a sentence.
+
+### I-013. A changed theme file shows by itself
+
+[The next key press shows it](../themes.md#when-the-file-changes). There is no watcher and no timer. A start with a disk that does not
+answer goes on after two seconds; before, the screen stayed empty.
+
+### Restyle the model-roles route picker with the shared frame
+
+[The picker in `/models`](../model-roles.md#keys) has the filter, the details, the scroll marks and the two lines of keys of the model picker.
+Esc now goes back from the models to the providers before it closes.
 
 ### #862. Old conversations of Claude Code and Codex
 

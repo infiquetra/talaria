@@ -4,6 +4,37 @@
 
 ## 2026-12-28
 
+### A key press looks at the theme file, and "default" is the one mark beside a badge
+
+**Decision.** This replaces "File watching remains deferred" from the decision about theme files, and it adds one exception to
+the rule that a row of the model picker has at most one badge.
+
+1. After a key press Talaria looks whether the selected theme file is another version
+   ([`watch.rs`](../../crates/talaria-app/src/theme_file/watch.rs)). It compares time, size, inode and change time for "different", not
+   for "newer", so an older copy counts. The text decides at the end: the same text draws nothing.
+2. A look has a thread of its own, one at a time. It is not in the queue of the `/theme` commands, and no key, command
+   or `/quit` waits for it. Its result is dropped when the selection changed meanwhile.
+3. A file that cannot be used is looked at again after 100 ms before anybody hears of it, because a program that saves can leave it empty or
+   away for a moment. After that there is one notice for this version. `/theme reload` always answers.
+4. The start waits at most two seconds for the theme files.
+5. `default` in the model picker is a tag. It stands after the badge and is the first to give way; then the details say "New sessions start
+   with this model." It stands only where a new session of this profile would take the saved model: the same check decides
+   both, and the file with the choices is read again when the picker opens.
+
+**Rationale.** A timer wakes an idle program, and a watcher needs another library for each system and says nothing on many network
+disks. Somebody who edits a theme comes back with a key press anyway. A runtime waits for its workers at the end, so a look at a dead disk
+on one of them would hold `/quit`; a thread of its own does not. A model can be the current one and the saved one at once, and with one
+badge the more frequent case would hide the other.
+
+**Consequence.** Each key press costs three `open` calls and one `fstat` while a theme file is selected, and nothing with a built-in theme. A file that was
+written less than two seconds before it was read is read again at the next key, because some disks keep whole seconds. A
+file with the name of a selected built-in theme needs `/theme reload`. The session picker counts sessions, and the shared frame
+counts its rows with the headings, as before.
+
+**Rejected.** The word "default" alone in details and notices: a profile can have that name.
+
+**Revisit when.** People keep a theme file open beside Talaria and want to see it without a key press.
+
 ### A tool filter is read before and after each save
 
 **Decision.** `PUT /api/mcp/servers/{name}/tools` replaces the whole filter of a server, so Talaria never sends one that it only
@@ -8511,7 +8542,8 @@ untrusted terminal defaults remain unknown; authored colours are never lifted.
 unknown-key acceptance, background painting in native scrollback and edits to Hermes files.
 They add ambiguity, security exposure or behaviour outside appearance. **Revisit when.** The
 catalogue needs a compatible schema extension, the picker names are finalized, or measured use
-justifies an offline import tool. File watching remains deferred.
+justifies an offline import tool. File watching was deferred here;
+[a key press looks at the file](#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge) since 2026-12-28.
 
 ### Work panel keeps the last finished goal
 
