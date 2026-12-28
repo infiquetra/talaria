@@ -2,6 +2,34 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A second round through `apply` costs most of a test's stack
+
+**Evidence.** After an effect handler in [`app.rs`](../../crates/talaria-app/src/app.rs) called `apply` again for a draft that came back,
+`late_steer_never_answers_after_focus_departure_or_identity_replacement` ended with a stack overflow. The smallest stack with which it passes
+went from 1,516 to 2,195 KiB; a test thread has 2,048. In a debug build one call of `apply` takes about 820 KiB. Without the second
+call the test needs 1,532 KiB. `quit_detaches_without_end_reason` needed 2,043 before any change of this kind.
+
+**Mechanism.** A debug build gives every value of every arm its own place on the stack, for each message, whichever arm runs. The futures of
+a session switch and of a new branch hold a copy of the state and took 40 KiB each, twice or more. Built in functions of their own,
+they leave `apply`, and `quit_detaches_without_end_reason` needs 1,829 KiB.
+
+**Generalizable rule.** Put the effects of a follow-up message at the front of the list that `apply` works through, and build a large future
+in its own `#[inline(never)]` function.
+
+## 2026-12-28 — The way into Hermes decides what happens to the words
+
+**Evidence.** A prompt with a dash and a skill, sent to stock Hermes 1.1.1, and the request that reached the model. `prompt.submit` of
+`/humanizer look — here` had `look -- here`. `slash.exec` of `humanizer look — here` gave back a message with the dash, and
+`humanizer /pdf look — here` one with both skills. `the_line_names_the_skills_in_front_of_the_whole_prompt` and `the_message_holds_the_skill_and_the_words_as_typed`
+in `crates/talaria-core/tests/integration/commands_prompt_skills.rs` hold the forms.
+
+**Mechanism.** The arguments of a line that starts with `/` go through `get_command_args` in `gateway/platforms/event.py`, which turns
+dashes back into hyphens, because phones write `--option` with a dash. `slash.exec` does not go there. It knows several skills by the
+`/` of each name after the first, and the same rule takes the first word of a prompt that begins with the name of a skill.
+
+**Generalizable rule.** Compare the text in the request to the model with what was typed, sign by sign, before a new way into Hermes
+is used for a person's words.
+
 ## 2026-12-28 — A test screen agrees with itself about how wide a sign is
 
 **Evidence.** The player showed `⚠️.` in tmux 3.4 where the recording has `⚠️`: a dot of the row that stood there before. All

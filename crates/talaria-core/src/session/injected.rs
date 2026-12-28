@@ -77,12 +77,14 @@ pub(crate) fn classify_user_row(
             None => UserRow::Skip,
         };
     }
-    // A prompt Hyper routed shows the request or approval without the agent instructions.
+    // A prompt Hyper routed shows the request or approval without the agent instructions, and a
+    // prompt that loads a skill shows what the person typed without the skill's text.
     if let Some(typed) = crate::hivecode::display_request(text) {
         return UserRow::Typed(typed.to_owned());
     }
     if kind == Some("skill_invocation")
         && let Some(request) = crate::hivecode::replayed_request(text)
+            .or_else(|| crate::commands::skill_message::replayed(text))
     {
         return UserRow::Typed(request.to_owned());
     }

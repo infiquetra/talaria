@@ -6,6 +6,7 @@ pub(crate) mod flow;
 mod intents;
 pub mod notices;
 pub mod reorder;
+mod skills;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -190,6 +191,10 @@ pub struct QueueState {
     pub(crate) steer_noted: BTreeSet<AdmissionId>,
     /// True when the gateway has held queued admissions until `prompt.resume_queue`.
     pub(crate) held: bool,
+    /// Prompts that load a skill, until the transcript has said so.
+    pub(crate) skills: Box<skills::SkillPrompts>,
+    /// Prompts that wait for the text of their skills before they are sent.
+    preparing: usize,
     waiting_since: BTreeMap<AdmissionId, WaitingSince>,
     now_ms: u64,
 }
@@ -452,9 +457,24 @@ impl QueueState {
                 .ledger
                 .values()
                 .filter(|entry| entry.awaiting_reconcile)
-                .count(),
+                .count()
+                + self.preparing,
             rows,
         }
+    }
+
+    /// The text that the row open for editing was sent with. It can hold the text of a skill,
+    /// which the person does not see.
+    #[must_use]
+    pub fn edited_text(&self) -> Option<&str> {
+        let edit = self.edit.as_ref()?;
+        self.row(&edit.admission_id).map(|row| row.text.as_str())
+    }
+
+    /// How many prompts the application keeps back until it has the text of their skills. The
+    /// composer shows them as being sent.
+    pub fn set_preparing(&mut self, count: usize) {
+        self.preparing = count;
     }
 
     /// Text the person should get back, oldest first. Emptied by the call.

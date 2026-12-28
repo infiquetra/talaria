@@ -315,7 +315,7 @@ pub(crate) fn submit(
         return Vec::new();
     }
     let placed = state.turn != TurnState::Running && state.submissions.is_empty();
-    let expanded_paste = expanded_paste(display, text);
+    let expanded_paste = expanded_paste(display, crate::hivecode::shown_text(text));
     if placed {
         state.user_with_paste(display.to_owned(), expanded_paste.clone());
     }

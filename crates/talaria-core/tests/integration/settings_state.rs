@@ -2223,3 +2223,35 @@ fn toolset_and_skill_keys_tick_names_from_the_fetched_lists() {
     assert_eq!(state.view().screen, Screen::Browsing);
     assert_eq!(state.view().rows[2].value, "[notes, example-own-skill]");
 }
+
+#[test]
+fn a_setting_opens_on_its_row_and_one_escape_leaves() {
+    let mut state = SettingsState::new(LINKS);
+    let mut loaded = snapshot(initial(), json!({}));
+    loaded
+        .schema
+        .fields
+        .push(field("agent.style", FieldKind::String, "agent"));
+    let at = |key: &str| SettingsInput::OpenAt {
+        profile: "fixture".into(),
+        key: key.into(),
+    };
+    assert_eq!(
+        state.update(at("agent.style")),
+        vec![SettingsEffect::Load {
+            profile: "fixture".into()
+        }]
+    );
+    state.update(SettingsInput::Loaded(loaded));
+    let view = state.view();
+    assert_eq!(view.rows[view.cursor].key, "agent.style");
+    // The page is open already: it goes to the row and reads nothing again.
+    assert!(state.update(at("display.animations")).is_empty());
+    let view = state.view();
+    assert_eq!(view.rows[view.cursor].key, "display.animations");
+    escape(&mut state);
+    assert_eq!(state.view().screen, Screen::Closed);
+    state.update(at("display.gone"));
+    state.update(SettingsInput::Loaded(snapshot(initial(), json!({}))));
+    assert!(state.view().banner.join(" ").contains("display.gone"));
+}

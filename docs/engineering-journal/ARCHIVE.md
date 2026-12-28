@@ -7,8 +7,18 @@
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [sign-out](DECISIONS.md#a-sign-out-asks-the-gateway-first-and-never-keeps-the-tokens-because-of-its-answer), for
 [scheduled jobs](DECISIONS.md#an-edit-of-a-scheduled-job-looks-at-the-job-again-and-sends-only-what-the-person-changed), for
-[the Inbox](DECISIONS.md#the-inbox-a-run-is-read-when-it-is-open-no-timer-and-a-question-before-the-first-reply) and for
-[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check).
+[the Inbox](DECISIONS.md#the-inbox-a-run-is-read-when-it-is-open-no-timer-and-a-question-before-the-first-reply), for
+[voice](DECISIONS.md#voice-one-statement-only-settings-that-work-and-no-100-ms-check), for
+[skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request) and for
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so).
+
+### I-130. A skill in the middle of a prompt
+
+[Tab puts the name in](../terminal-ui.md#a-skill-inside-a-prompt), and the prompt is sent with the text of the skill. Hermes loads nothing for a name in the middle, so Talaria asks for the text first. Two things stay as they were: the argument of a command or of a skill at the start of the line opens no such list, and bundles of skills work only at the start.
+
+### I-130. Settings in the command palette
+
+The search of the slash list [finds the settings of `/config`](../terminal-ui.md#settings-in-the-slash-list) too. They are Hermes's, and each row says so.
 
 ### #888. Read the results of scheduled jobs in Talaria
 

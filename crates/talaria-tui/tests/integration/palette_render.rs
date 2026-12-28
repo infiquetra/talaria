@@ -999,3 +999,78 @@ fn untrusted_description_rendered_literally() {
         }
     }
 }
+
+fn setting(key: &str, description: &str) -> PaletteRow {
+    PaletteRow {
+        kind: RowKind::Setting,
+        source: None,
+        ..command(key, description, CommandSource::Talaria, false)
+    }
+}
+
+fn theme_results(selected: usize) -> PaletteState {
+    let rows = vec![
+        command(
+            "/theme",
+            "Choose a color theme",
+            CommandSource::Talaria,
+            false,
+        ),
+        header("Hermes settings, in /config"),
+        setting("dashboard.theme", "Web dashboard visual theme"),
+        setting("display.bell_on_complete_of_a_background_task", "Ring"),
+    ];
+    state_with(rows, selected, 120)
+}
+
+#[test]
+fn settings_name_their_owner_and_their_whole_key_at_100_and_60_columns() {
+    let (text, buffer) = draw(&theme_results(0), 100, 8, 24);
+    let lines = list_lines(&text);
+    assert!(
+        lines[0].starts_with("  /theme  Choose a color theme"),
+        "{text}"
+    );
+    assert!(lines[2].contains("dashboard.theme"), "{text}");
+    assert!(lines[2].contains("Web dashboard visual"), "{text}");
+    assert!(lines[2].trim_end().ends_with("Hermes setting"), "{text}");
+    assert!(text.contains("Enter run"), "{text}");
+    assert!(text.contains("1 of 120 \u{b7} 2 settings"), "{text}");
+    assert_reversed(&buffer, 0);
+
+    let (text, buffer) = draw(&theme_results(2), 60, 8, 24);
+    let lines = list_lines(&text);
+    assert!(lines[2].trim_end().ends_with("Hermes setting"), "{text}");
+    assert!(
+        lines[3].contains("display.bell_on_complete_of_a_backgroun"),
+        "{text}"
+    );
+    assert!(lines[3].trim_end().ends_with("Hermes setting"), "{text}");
+    assert!(text.contains("Enter open"), "{text}");
+    assert!(
+        text.contains("1 of 120") && !text.contains("settings \n"),
+        "{text}"
+    );
+    assert_reversed(&buffer, 2);
+}
+
+#[test]
+fn the_list_inside_a_prompt_says_that_enter_sends() {
+    let mut state = state_with(
+        vec![command(
+            "/review",
+            "Reviews a change",
+            CommandSource::Skill {
+                origin: SkillOrigin::Local,
+            },
+            true,
+        )],
+        0,
+        5,
+    );
+    state.draft = "look with /rev".into();
+    state.stage = PaletteStage::Skill { word: 10..14 };
+    let (text, _) = draw(&state, 60, 6, 24);
+    assert!(text.contains("Tab put in \u{b7} Enter send"), "{text}");
+    assert!(text.contains("1 of 5"), "{text}");
+}

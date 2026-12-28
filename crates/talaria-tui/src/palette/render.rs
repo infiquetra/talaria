@@ -5,7 +5,8 @@
 //!
 //! The bare list, shown for a lone `/`, may take half the terminal and names each group in a
 //! heading. Typed results mix groups, so they stay within a third of the terminal and every
-//! row carries the tag of its source.
+//! row carries the tag of its source. Settings follow the commands with their whole key and a tag
+//! at every width, because the same word can name a setting of Hermes and a command of Talaria.
 
 use std::ops::Range;
 
@@ -32,11 +33,21 @@ const NAME_CAP: usize = 28;
 const TAG_MIN_WIDTH: u16 = 80;
 /// At or above this width the footer shows the key hints.
 const HINT_MIN_WIDTH: u16 = 60;
+/// Tag of a row that opens a setting in `/config`.
+const SETTING_TAG: &str = "Hermes setting";
+/// Below this width a setting has no room for its tag.
+const SETTING_TAG_MIN_WIDTH: u16 = 40;
 /// Tag of a row the connection refused.
 const REFUSED_TAG: &str = "not available here";
 /// Key hints at the left of the footer.
 const KEY_HINT: &str =
     "\u{2191}\u{2193} choose \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc close";
+/// Key hints while a setting is selected.
+const SETTING_HINT: &str =
+    "\u{2191}\u{2193} choose \u{b7} Tab complete \u{b7} Enter open \u{b7} Esc close";
+/// Key hints while the list offers skills for a word inside a prompt.
+const PROMPT_HINT: &str =
+    "\u{2191}\u{2193} choose \u{b7} Tab put in \u{b7} Enter send \u{b7} Esc close";
 
 /// The draw used by [`LiveSection::render`]. Issue #223.
 pub fn render_palette(section: &PaletteSection, area: Rect, buf: &mut Buffer) {
@@ -78,7 +89,7 @@ fn render_palette_inner(
         ..Limits::of(state, section.terminal_rows())
     };
     let window = window(&state.rows, state.selected, limits);
-    let name_column = name_column(&state.rows[window.clone()], area.width);
+    let name_column = Columns::of(&state.rows[window.clone()], area.width);
     let style = |token, fallback| views.map_or(fallback, |v| v.inline(token, fallback));
     let carried = carried_heading(&state.rows, &window, bare);
     for (offset, index) in window.take(list_lines).enumerate() {
@@ -90,7 +101,7 @@ fn render_palette_inner(
             continue;
         }
         let row = &state.rows[index];
-        if index == state.selected && row.kind == RowKind::Command {
+        if index == state.selected && row.kind.selectable() {
             let reverse = Style::new().add_modifier(Modifier::REVERSED);
             buf.set_style(
                 Rect::new(area.x, y, area.width, 1),
@@ -196,7 +207,7 @@ pub fn page_up(state: &PaletteState, terminal_rows: u16) -> usize {
 fn commands(rows: &[PaletteRow]) -> Vec<usize> {
     rows.iter()
         .enumerate()
-        .filter_map(|(index, row)| (row.kind == RowKind::Command).then_some(index))
+        .filter_map(|(index, row)| row.kind.selectable().then_some(index))
         .collect()
 }
 
@@ -213,7 +224,7 @@ fn drawn_commands(
     let hidden = usize::from(carried_heading(rows, &window, bare).is_some());
     let mut drawn = window
         .skip(hidden)
-        .filter(|&index| rows[index].kind == RowKind::Command);
+        .filter(|&index| rows[index].kind.selectable());
     let first = drawn.next().unwrap_or(selected);
     (first, drawn.next_back().unwrap_or(first))
 }
@@ -225,7 +236,7 @@ fn window(rows: &[PaletteRow], selected: usize, limits: Limits) -> Range<usize> 
     let mut selectable = 0;
     let mut end = 0;
     for row in rows.iter().take(max_lines) {
-        if row.kind == RowKind::Command {
+        if row.kind.selectable() {
             if selectable == limits.selectable {
                 break;
             }
@@ -238,13 +249,13 @@ fn window(rows: &[PaletteRow], selected: usize, limits: Limits) -> Range<usize> 
     }
 
     let mut start = selected + 1;
-    selectable = usize::from(rows[selected].kind == RowKind::Command);
+    selectable = usize::from(rows[selected].kind.selectable());
     while start > 0 && selected + 1 - start < max_lines {
-        let is_command = rows[start - 1].kind == RowKind::Command;
-        if is_command && selectable == limits.selectable {
+        let counts = rows[start - 1].kind.selectable();
+        if counts && selectable == limits.selectable {
             break;
         }
-        selectable += usize::from(is_command);
+        selectable += usize::from(counts);
         start -= 1;
     }
     start..selected + 1
@@ -278,15 +289,45 @@ fn carried_heading(rows: &[PaletteRow], window: &Range<usize>, bare: bool) -> Op
     })
 }
 
-/// Size the visible command names to at most two fifths of the pane.
-fn name_column(rows: &[PaletteRow], width: u16) -> usize {
-    let longest = rows
-        .iter()
-        .filter(|row| row.kind == RowKind::Command)
-        .map(|row| cell_width(&clean(&row.name)))
-        .max()
-        .unwrap_or(0);
-    longest.min(NAME_CAP).min(usize::from(width) * 2 / 5)
+/// The widths of the names in view.
+#[derive(Clone, Copy)]
+struct Columns {
+    /// Commands take at most two fifths of the pane.
+    commands: usize,
+    /// The key of a setting is what tells it from the next one, so it is cut only where the pane
+    /// ends or its tag starts.
+    settings: usize,
+}
+
+impl Columns {
+    fn of(rows: &[PaletteRow], width: u16) -> Self {
+        let longest = |kind| {
+            rows.iter()
+                .filter(|row| row.kind == kind)
+                .map(|row| cell_width(&clean(&row.name)))
+                .max()
+                .unwrap_or(0)
+        };
+        let tag = if width < SETTING_TAG_MIN_WIDTH {
+            0
+        } else {
+            cell_width(SETTING_TAG) + 3
+        };
+        Self {
+            commands: longest(RowKind::Command)
+                .min(NAME_CAP)
+                .min(usize::from(width) * 2 / 5),
+            settings: longest(RowKind::Setting).min(usize::from(width).saturating_sub(2 + tag)),
+        }
+    }
+
+    fn name(self, row: &PaletteRow) -> usize {
+        if row.kind == RowKind::Setting {
+            self.settings
+        } else {
+            self.commands
+        }
+    }
 }
 
 fn draw_row(
@@ -294,7 +335,7 @@ fn draw_row(
     area: Rect,
     y: u16,
     row: &PaletteRow,
-    name_column: usize,
+    name_column: Columns,
     views: Option<&ViewStyles>,
     bare: bool,
 ) {
@@ -316,7 +357,9 @@ fn draw_row(
             let text = fit(&clean(&row.name), text_width);
             buf.set_stringn(x, y, &text, text_width, style);
         }
-        RowKind::Command => draw_command(buf, area, y, row, name_column, views, bare),
+        RowKind::Command | RowKind::Setting => {
+            draw_command(buf, area, y, row, name_column.name(row), views, bare);
+        }
     }
 }
 
@@ -339,7 +382,12 @@ fn draw_command(
         Style::new().add_modifier(Modifier::BOLD),
     );
 
-    let tag = if area.width >= TAG_MIN_WIDTH {
+    let min_width = if row.kind == RowKind::Setting {
+        SETTING_TAG_MIN_WIDTH
+    } else {
+        TAG_MIN_WIDTH
+    };
+    let tag = if area.width >= min_width {
         tag_for(row, views, bare)
     } else {
         None
@@ -377,6 +425,9 @@ fn tag_for<'a>(
     if row.refused {
         return Some((REFUSED_TAG, style(t::BADGE_DISABLED)));
     }
+    if row.kind == RowKind::Setting {
+        return Some((SETTING_TAG, style(t::LIST_MUTED)));
+    }
     if bare {
         return None;
     }
@@ -413,15 +464,23 @@ fn draw_footer(buf: &mut Buffer, area: Rect, y: u16, state: &PaletteState, dim: 
         buf.set_stringn(area.x, y, text, width, dim);
         return;
     }
-    let count = format!("{shown} of {}", state.total);
+    let hint = match state.selected_row() {
+        _ if state.in_prompt() => PROMPT_HINT,
+        Some(row) if row.kind == RowKind::Setting => SETTING_HINT,
+        _ => KEY_HINT,
+    };
+    let mut count = format!("{shown} of {}", state.total);
+    let settings = state.rows.iter().filter(|row| row.kind == RowKind::Setting);
+    let settings = match settings.count() {
+        0 => String::new(),
+        1 => " \u{b7} 1 setting".to_owned(),
+        found => format!(" \u{b7} {found} settings"),
+    };
+    if cell_width(hint) + 1 + cell_width(&count) + cell_width(&settings) <= width {
+        count.push_str(&settings);
+    }
     let start = width.saturating_sub(cell_width(&count));
-    buf.set_stringn(
-        area.x,
-        y,
-        fit(KEY_HINT, start.saturating_sub(1)),
-        width,
-        dim,
-    );
+    buf.set_stringn(area.x, y, fit(hint, start.saturating_sub(1)), width, dim);
     let x = area.x + u16::try_from(start).unwrap_or(0);
     buf.set_stringn(x, y, &count, width - start, dim);
 }

@@ -37,11 +37,6 @@ Staging first; discarding second, because it can lose work. Opening the file at 
 
 Tab completes a folder. S to M.
 
-#### I-130. A skill in the middle of a prompt, and settings in the command palette
-
-The names of skills complete only when `/` is the first character. The search of the palette finds commands, not settings: a word such as
-"theme" should lead to that row of `/config`. S each.
-
 #### I-091. Open the instruction files of a session in your editor
 
 Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.

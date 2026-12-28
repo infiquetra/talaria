@@ -66,7 +66,9 @@ Press `/` to search. When the prompt mentions titles and identifiers, Hermes sea
 
 Use the [keybinding reference](keybindings.md) for composer editing, approvals and question cards. The transcript shows tool calls and diffs. Queue prompts behind a running turn, steer it when available, stop it by tapping Esc twice (holding it alone does nothing, and Ctrl+C stops it at once), and use rewind to return to an earlier checkpoint. Use the model picker for the current session, `@` mentions for files, `!` for shell commands, and the transcript pager to search earlier output. Inspect commands before confirming an approval. `/copy` copies the newest finished assistant reply, and `/copy N` copies the Nth newest, with 1 being the newest. `/copy link` copies the newest sign-in link and the newest sign-in code.
 
-Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it.
+Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it. A search such as `/bell` also finds [settings of Hermes](terminal-ui.md#settings-in-the-slash-list), below the commands.
+
+To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
 
 ### Rewind
 
