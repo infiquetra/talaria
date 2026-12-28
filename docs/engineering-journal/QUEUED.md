@@ -35,11 +35,7 @@ Staging first; discarding second, because it can lose work. Opening the file at 
 
 #### I-143. Folder names after `/cd`
 
-Tab completes a folder. `/cd -` has [an entry](#i-143-cd--). S to M.
-
-#### I-143. `/cd -`
-
-Back to the folder of the session before the last change, as in a shell. Finished and tested on a branch. S.
+Tab completes a folder. S to M.
 
 #### I-130. A skill in the middle of a prompt, and settings in the command palette
 

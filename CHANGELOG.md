@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- `/cd -` takes this session back to the folder it was in before its last move; running it again returns to the folder it just left. With no earlier folder it says so and moves nothing.
 - Workflow scripts can start a [swarm](docs/workflows/swarms.md) with `swarm()`: a coordinator cuts a question into pieces, hands them to workers it names, reads what comes back and decides what to do next, until it has an answer. It only investigates, unless its charter names files that it may change. Each turn works in its own copy of the project, and a copy that nobody changed is removed when the turn ends.
 - A workflow run with a swarm opens on a honeycomb: the coordinator and the goal in the middle, and a cell for each member with what it does now. New work and results travel between them, and `r` replays the rounds. Tab shows a map of the pieces that grows with each round. Enter opens a page that starts with the answer, a piece's result or what the coordinator said last, and `[` and `]` look at earlier rounds. A run that ended without an answer says why, and the page of the goal has the whole command that lets a stopped run go on ([guide](docs/workflows/swarms.md#watch-it)).
 - Run `talaria workflow join <run-id>` to see what a finished run's agents left: every commit once, in the order the agents finished, which commits come from agents that did not complete, and what each agent's folder still holds. Without further options it prints a plan and changes nothing. When Git cannot tell of all the work, the plan says that it is incomplete and why, and the command exits with 1.
@@ -44,6 +45,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - An assignment of a Hyper plan that depends on others now starts with their committed work in its folder. Before, it started from your checkout and had to fetch that work by itself. With several prerequisites, Talaria joins their work first. When some of it is missing, because it conflicts, was not finished or was not committed, the assignment is told so, and the end of the run names it. The approval, the chat review and the map say whose work an assignment starts from. In scripts of your own, `agent()` has the option `startFrom`. Run `/hyper reinstall` so that the lead no longer tells agents to fetch that work. An older Talaria cannot go on with such a run. See [Hyper workflows](docs/workflows/hyper.md#what-an-assignment-starts-from).
 - Talaria tells you in the conversation when your sign-in to a model provider has stopped working, and when it works again. Needs Hermes 1.1, which watches the sign-ins to OpenAI Codex, Anthropic and Nous. API keys are not watched.
+- [Setup recipes](docs/external-agents.md) for coding agents of other vendors in the fleet view: OpenCode, Claude, Codex, Antigravity, goose and Gemini CLI. The page says how to sign in, what each agent does without asking you, and what it cannot do in Talaria. The recipes come from the vendors' own pages and have not been tried with Talaria yet.
 
 ### Fixed
 

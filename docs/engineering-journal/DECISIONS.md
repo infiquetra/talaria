@@ -47,6 +47,22 @@ each run. A `!` command that Talaria ran itself would skip a refusal of dangerou
 
 ## 2026-12-27
 
+### A recipe for another vendor's agent says who checked it
+
+**Decision.** Every recipe in [`external-agents.md`](../external-agents.md) stands under one of two sentences: from the
+vendor's documentation and not checked by Talaria, with the page and the date, or checked with
+`talaria acp agents --probe`, with the date and the version. `external_agent_recipes_parse` in
+[`docs.rs`](../../crates/talaria-cli/tests/docs.rs) refuses a recipe without one, and one that gives the agent Talaria's
+files or terminal. An install command is there only when the vendor's page has it.
+
+**Rationale.** The page was written from the vendors' pages, without starting one of the programs, and these change often.
+A recipe that looks tested and is not costs a person more than one that says so.
+
+**Consequence.** Each recipe also says what the agent does without a question. Four of the six change files without one
+by default, and `allow_fs = false` does not prevent it, because these agents bring their own tools.
+
+**Revisit when.** Somebody runs the probe against the real programs. Then the sentence above a recipe changes, not the test.
+
 ### The queue is sorted by what each entry waits for
 
 **Decision.** [QUEUED.md](QUEUED.md) has four parts: can be built now, waits for the owner, waits for Hermes, deliberately not built. An

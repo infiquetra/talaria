@@ -811,8 +811,12 @@ ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A gateway st
 `/permissions off` affects every session of the profile, so it asks first: the same command within
 30 seconds sends it, and any other `/permissions`, the toggle, a session change or a reconnect
 cancels. `/cd` shows the session's folder; `/cd <folder>` moves the session and keeps the
-conversation. `~` is your home, `~name` is refused, and a relative path starts from the session's
-folder. Talaria checks the folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+conversation. `/cd -` moves the session back to the folder it was in before its last move, and
+running it again moves it back to the folder it just left, like `cd -` in a shell. If there is
+no earlier folder, `/cd -` says there is no previous folder and moves nothing. Like every
+`/cd`, it checks the folder exists and is refused while a turn runs. `~` is your home,
+`~name` is refused, and a relative path starts from the session's folder. Talaria checks the
+folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
 
 `/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
 through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with
@@ -1017,6 +1021,8 @@ set to Ctrl+S, or Esc stops interrupting. The repository file `./.talaria/config
 Talaria can start configured Agent Client Protocol (ACP) agents from the fleet view. Each agent
 runs as a subprocess of Talaria; Hermes sessions continue to use the Hermes gateway. Sessions
 started elsewhere and sessions from earlier Talaria runs are not reopened.
+[Other vendors' agents](external-agents.md) has recipes for OpenCode, Claude, Codex, Antigravity,
+goose and Gemini CLI.
 
 Add one table per agent to `~/.talaria/config.toml`:
 
@@ -1038,7 +1044,8 @@ executes the configured command directly and never installs it or invokes a shel
 put credentials in this configuration. An optional `auth_method` names an agent-advertised,
 agent-mediated method; the agent manages its own credentials.
 
-Filesystem and terminal capabilities are off unless enabled for that agent. File access is confined
+Filesystem and terminal capabilities are off unless enabled for that agent. They do not limit the
+tools that an agent [brings itself](external-agents.md#read-this-first). File access is confined
 to the selected session directory. Enabled terminal commands use that directory or a directory
 inside it, inherit only `PATH`, `HOME`, `TERM`, `LANG`, `LC_ALL`, and `TMPDIR` when present, and
 are stopped when the session ends. Agent permission requests appear in the fleet needs-you queue;
