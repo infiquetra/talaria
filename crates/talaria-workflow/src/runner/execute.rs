@@ -47,6 +47,7 @@ use super::{
     control::{self, PausingGate},
     files::{self, AgentNote, FailureView, LaunchFile, OutcomeFile, RunnerFile},
     joined_work::{self, JoinedWork, KEPT_FROM, Kept},
+    plan_starts,
     resolver::FilesystemResolver,
     runs::{self, Fold, LockProbe},
     services,
@@ -670,6 +671,21 @@ async fn prepare(
     session_yes: Option<&str>,
     output: &mut Output<'_>,
 ) -> Result<PreparedRun, i32> {
+    // A window that starts a plan under a person's yes keeps others apart itself.
+    let start = req.approved_plan.as_ref().filter(|_| session_yes.is_none());
+    let start = start.map(|plan| (plan, plan_starts::begin(&req.runs_dir)));
+    if let Some((plan, _)) = &start
+        && from.is_none()
+    {
+        let mut runs = plan_starts::plan_runs(&req.runs_dir, plan).into_iter();
+        if let Some(run) = runs.find(|run| run.is_under_yes && run.status.is_active()) {
+            let id = run.run_id;
+            output.diagnostic(format!(
+                "Talaria started this plan already, and it still runs: {id}"
+            ));
+            return Err(2);
+        }
+    }
     let (source, parsed, table, review_text) = if let Some(table) = review {
         let (source, text) = review_input(req, &table).map_err(|e| {
             output.diagnostic(e);
@@ -785,7 +801,8 @@ async fn prepare(
             json!({"revision": charter.revision, "tokens": charter.tokens, "commit": commit});
     }
     if let Some(revision) = session_yes {
-        approval_policy[SESSION_YES] = json!({"revision": revision, "tokens": preflight.budget.tokens});
+        approval_policy[SESSION_YES] =
+            json!({"revision": revision, "tokens": preflight.budget.tokens});
     }
     if let Some(text) = &review_text {
         approval_policy["second_opinion"] =

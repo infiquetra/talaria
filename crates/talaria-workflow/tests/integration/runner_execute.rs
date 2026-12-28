@@ -910,8 +910,16 @@ async fn only_the_window_with_the_yes_marks_a_run() {
     req.approved_plan = Some(Box::new(approved_hivecode_plan()));
     req.budget_tokens = Some(850_000);
     let given = || services(&h.wire, true);
-    let marked = prepare_under_session_yes(&req, "the-digest", Some(given()), &mut |_| {}).await;
     let plain = prepare_new_with_services(&req, given(), &mut |_| {}).await;
+    let marked = prepare_under_session_yes(&req, "the-digest", Some(given()), &mut |_| {}).await;
+    // The marked one is there now, so a command starts no second one beside it.
+    let second = prepare_new_with_services(&req, given(), &mut |_| {}).await;
+    let Err(exit) = second else {
+        panic!("a second run was started");
+    };
+    assert_eq!(exit.code, 2);
+    let why = exit.problems.join("\n");
+    assert!(why.contains("Talaria started this plan already"), "{why}");
     for (prepared, mark) in [
         (marked, json!({"revision": "the-digest", "tokens": 850_000})),
         (plain, Value::Null),
