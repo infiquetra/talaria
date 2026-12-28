@@ -7,12 +7,11 @@ use crate::support;
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use smoke::{ManualClock, SmokeConfig, SmokeReport, StepOutcome, run_smoke};
+use support::readiness::Readiness;
 use support::{
     Call, FailBuilder, FakeTerminal, Harness, PANIC_MESSAGE, Recorded, Scenario, Startup,
     write_executable,
@@ -154,40 +153,16 @@ fn explain(outcome: &support::Outcome) -> String {
     )
 }
 
-/// True once the process is gone or only waiting to be collected.
-fn has_ended(pid: u32) -> bool {
-    match Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-    {
-        Ok(output) => {
-            let stat = String::from_utf8_lossy(&output.stdout);
-            let stat = stat.trim();
-            stat.is_empty() || stat.starts_with('Z')
-        }
-        Err(_) => false,
-    }
-}
-
-/// Starts `smoke` against a fake whose panes never start a talaria process, waits (in real time)
-/// until the launch line was typed, sends the signal and returns what the process did.
+/// Starts `smoke` against a fake whose panes never start a talaria process, sends the signal while
+/// the fake still holds the call that types the launch line, and returns what the process did. The
+/// clock of the run is manual, so all polls of the step can be over before a test that only watches
+/// the log has sent its signal.
 fn run_and_signal(signal: &str) -> (Harness, support::Outcome) {
     let harness = Harness::plain();
-    let mut running = harness.cmd().step_scale(0.2).spawn();
-    let pid = running.pid();
-    let deadline = Instant::now() + Duration::from_secs(25);
-    let mut typed = false;
-    while Instant::now() < deadline {
-        if harness.fake.saw(&["pane", "run"]) {
-            typed = true;
-            break;
-        }
-        if has_ended(pid) {
-            break;
-        }
-        sleep(Duration::from_millis(20));
-    }
-    if !typed {
+    let ready = Readiness::new("line-typed");
+    let mut running = harness.cmd().step_scale(0.2).spawn_ready(ready);
+    if !running.wait_ready(Duration::from_secs(240)) {
+        running.release_ready();
         running.kill();
         let outcome = running.finish();
         panic!(
@@ -196,7 +171,9 @@ fn run_and_signal(signal: &str) -> (Harness, support::Outcome) {
             explain(&outcome)
         );
     }
+    assert!(harness.fake.saw(&["pane", "run"]));
     running.signal(signal);
+    running.release_ready();
     let outcome = running.finish();
     (harness, outcome)
 }

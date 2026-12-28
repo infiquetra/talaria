@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A test that signals a run with a manual clock has to hold the run first
+
+**Evidence.** `tab_closed_after_sigint` in [`cleanup.rs`](../../tools/smoke/tests/integration/cleanup.rs) failed once on a busy machine:
+the report named the startup limit and not the interruption. With a wait of ten seconds before the signal, six tests in five files failed,
+each because the run was over. With the same wait and the barrier they all pass.
+
+**Mechanism.** The sleeps of the run take no real time there, so the polls of a step with a limit of six seconds are over in about 0.2 s.
+The test watched the log of the fake for the launch line and sent the signal after it had seen it, which is a race with these polls. Now the fake
+holds its answer until the test has sent the signal (`Readiness` in `tools/smoke/tests/support/readiness.rs`).
+
+**Generalizable rule.** A limit in simulated time gives no real time to a test. What has to come in the middle of a step is sent while the
+other side is held, not after a line in a log.
+
 ## 2026-12-28 — A height that shares out rows once and a drawing that does it again disagree
 
 **Evidence.** The live block with what the advisor models said, three advisors of which one had failed, at 84x30. The two long texts were

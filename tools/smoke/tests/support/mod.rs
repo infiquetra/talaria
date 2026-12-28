@@ -1696,20 +1696,6 @@ impl FakeHerdr {
         !self.calls_starting(prefix).is_empty()
     }
 
-    /// Waits (real time) until a call with these first arguments is logged.
-    pub fn wait_for_call(&self, prefix: &[&str], timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if self.saw(prefix) {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
     pub fn cwd_at_run(&self) -> Option<CwdAtRun> {
         let text = fs::read_to_string(self.dir.path().join("cwd_at_run.txt")).ok()?;
         let mut lines = text.lines();
@@ -1953,10 +1939,6 @@ impl Running {
         if let Some(mut ready) = self.readiness.take() {
             ready.release();
         }
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.child.id()
     }
 
     /// Sends a signal with the `kill` command: `INT` or `TERM`.
