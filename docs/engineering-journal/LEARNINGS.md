@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A test screen agrees with itself about how wide a sign is
+
+**Evidence.** The player showed `⚠️.` in tmux 3.4 where the recording has `⚠️`: a dot of the row that stood there before. All
+tests on a drawn buffer passed. `a_sign_with_a_variation_selector_leaves_nothing_of_the_old_row` in
+`crates/talaria-tui/src/terminal/full_screen.rs` looks at the bytes and failed before the change.
+
+**Mechanism.** U+FE0F asks for the picture form, which counts as two columns. For such a sign tmux 3.4 moves on two columns but
+does not clear the second one. Ratatui writes a space behind the sign for terminals like that, without moving there first, so
+the space lands one column too far. From then on the buffer says that the column is empty, and no later change removes the dot.
+
+**Generalizable rule.** Before a sign with a variation selector is drawn, clear its columns, and move to whatever follows it.
+
 ## 2026-12-28 — A recording is right only when it is compared with the screen
 
 **Evidence.** `recorded_screens_equal_the_live_ones_with_finished_rows_and_a_new_size` in
