@@ -118,6 +118,8 @@ impl RunProgress {
         result.run.money_budget = budget["money_usd"].as_f64();
         result.budget = (result.run.token_budget, result.run.money_budget);
         result.prices = crate::staffing::PriceBook::from_snapshot(&manifest.roster);
+        let yes = &manifest.approval_policy[crate::runner::execute::SESSION_YES];
+        result.run.is_under_session_yes = yes.is_object();
         if manifest.approval_policy["hivecode_plan"] == true
             && let Some(value) = manifest.args.as_ref().and_then(|a| a.get("hivecode_plan"))
             && let Ok(plan) =

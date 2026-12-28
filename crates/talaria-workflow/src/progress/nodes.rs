@@ -140,6 +140,9 @@ pub struct RunNode {
     pub token_budget: Option<u64>,
     #[serde(skip)]
     pub money_budget: Option<f64>,
+    /// The run started without a question, under a person's yes for the whole session.
+    #[serde(skip)]
+    pub is_under_session_yes: bool,
 }
 impl RunNode {
     /// What the run is at, in the words of a view.

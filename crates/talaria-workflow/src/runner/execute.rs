@@ -55,6 +55,8 @@ use super::{
 
 /// How the line starts that says, before a run, what it may cost.
 pub const ESTIMATED_COST: &str = "Estimated cost: ";
+/// Where the manifest's `approval_policy` says that a yes for the whole session covered the run.
+pub(crate) const SESSION_YES: &str = "session_yes";
 /// What the manifest's `approval_policy.mode` of `finite-only` means, in plain words.
 const APPROVAL_POLICY_SOURCE: &str = "workflow agents' turns are sent as finite turns: a command \
      that needs approval is refused at once unless the Hermes profile allows it, and no approval \
@@ -665,6 +667,7 @@ async fn prepare(
     from: Option<FromNode<'_>>,
     services: Option<RunnerServices>,
     review: Option<StaffingTable>,
+    session_yes: Option<&str>,
     output: &mut Output<'_>,
 ) -> Result<PreparedRun, i32> {
     let (source, parsed, table, review_text) = if let Some(table) = review {
@@ -780,6 +783,9 @@ async fn prepare(
     if let Some(charter) = &req.approved_charter {
         approval_policy["charter"] =
             json!({"revision": charter.revision, "tokens": charter.tokens, "commit": commit});
+    }
+    if let Some(revision) = session_yes {
+        approval_policy[SESSION_YES] = json!({"revision": revision, "tokens": preflight.budget.tokens});
     }
     if let Some(text) = &review_text {
         approval_policy["second_opinion"] =
@@ -1053,7 +1059,7 @@ pub async fn prepare_new_from(
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> Result<PreparedRun, RunExit> {
     let mut output = Output::new(out);
-    prepare(req, args, from, None, None, &mut output)
+    prepare(req, args, from, None, None, None, &mut output)
         .await
         .map_err(|code| output.exit(code))
 }
@@ -1072,10 +1078,26 @@ pub async fn prepare_second_opinion(
         None,
         services,
         Some(table),
+        None,
         &mut output,
     )
     .await
     .map_err(|code| output.exit(code))
+}
+/// Prepare the run of an approved plan or charter that a person's yes for the whole session
+/// covers. Its own files say so. The window that holds the yes is the only caller: no option of
+/// a command, no variable and no script leads here.
+pub async fn prepare_under_session_yes(
+    req: &RunRequest,
+    revision: &str,
+    services: Option<RunnerServices>,
+    out: &mut dyn FnMut(&RunnerEvent),
+) -> Result<PreparedRun, RunExit> {
+    let mut output = Output::new(out);
+    let revision = Some(revision);
+    prepare(req, None, None, services, None, revision, &mut output)
+        .await
+        .map_err(|code| output.exit(code))
 }
 /// Prepare a new run with the given services, as [`prepare_new`] does with the real ones.
 pub async fn prepare_new_with_services(
@@ -1089,6 +1111,7 @@ pub async fn prepare_new_with_services(
         Some(req.args.clone()),
         None,
         Some(services),
+        None,
         None,
         &mut output,
     )
@@ -1130,7 +1153,7 @@ async fn run_new_with(
     services: Option<RunnerServices>,
     mut output: Output<'_>,
 ) -> RunExit {
-    match prepare(&req, args, from, services, None, &mut output).await {
+    match prepare(&req, args, from, services, None, None, &mut output).await {
         Ok(prepared) => {
             execute(
                 prepared,
