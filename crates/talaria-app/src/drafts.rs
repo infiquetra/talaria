@@ -5,6 +5,7 @@
 pub(crate) mod checklist;
 pub(crate) mod effort;
 pub(crate) mod folder;
+pub(crate) mod limit;
 pub(crate) mod route_picker;
 pub(crate) mod routes;
 pub(crate) mod text;

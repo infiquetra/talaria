@@ -1,10 +1,13 @@
 # Hyper workflows
 
 With Hyper on, a plain prompt goes to the `talaria-workflows` Hermes skill, and the agent
-proposes a workflow and asks before starting it. A prompt never starts a run by itself. The lead
-uses the roster to choose configured tiers or models, proposes a workflow, asks for an explicit
-yes for that run, then runs it with the Talaria workflow runner. Trivial requests can be answered
-directly. A previous yes never authorizes another run.
+proposes a workflow and asks before starting it. The lead uses the roster to choose configured
+tiers or models, proposes a workflow, asks for an explicit yes for that run, then runs it with the
+Talaria workflow runner. Trivial requests can be answered directly.
+
+For the lead, a yes counts for one revision of one plan, and an earlier yes never covers another
+run. You can still [say yes once for a whole session](session-yes.md): then Talaria itself starts the
+later plans that you asked for in this window, and asks about everything that is unclear.
 
 ## Review and run a plan
 
@@ -15,7 +18,8 @@ Independent assignments can run concurrently within the runner's staffing limits
 
 With a local gateway, Hyper prepares the assignments before the review choice opens.
 Select **Auto-plan in chat** to review the lead's proposal in the conversation and type
-`yes` to approve that revision. Press **G** to open the graphical branch map, or select
+`yes` to approve that revision for one run, or `yes for this session` for
+[the later ones too](session-yes.md). Press **G** to open the graphical branch map, or select
 **Open populated planner** to use the planner.
 
 The planner lists the plan overview and every assignment on the left, each with its route
@@ -53,7 +57,9 @@ left as it was and the planner says why.
 
 Ctrl+N adds an assignment and Ctrl+D removes one. Ctrl+S saves the draft, applying any
 text you are still typing first. Saving never approves a plan or starts a run: Ctrl+A
-followed by Enter approves the saved revision for one run. The key sheet (F3 by default)
+followed by Enter approves the saved revision for one run. **S** on that screen says
+[yes for this session](session-yes.md) instead: Talaria asks for a token limit and starts the plan
+itself. The key sheet (F3 by default)
 lists these keys while the planner is open.
 
 Chat, the planner and the branch map show estimated tokens and cost for each assignment
@@ -168,7 +174,8 @@ when it succeeds. Nothing is pushed or merged, and your checkout stays as it is.
 
 The check runs as you, on your computer, and runs code the agents wrote. It is part of the plan, so
 you approve it with the plan: the approval screen, the chat review and `talaria workflow check` all
-show the command, and nobody asks again when it runs. An approval without a check says **No check**.
+show the command, and nobody asks again when it runs. Under a [yes for this session](session-yes.md),
+a plan with a check that you have not approved in this session asks again. An approval without a check says **No check**.
 Characters other than plain ASCII are shown as codes such as `‹U+202E›`, so that nothing in the
 command can look like something else. When the approval screen is too small for the whole command,
 Enter does not approve: enlarge the window, or read it in the chat and approve there. To change the
@@ -265,7 +272,9 @@ The draft is a `.plan.json` file. To check a draft without starting any subagent
 `talaria workflow run <plan-path> --plan-revision <revision> --profile <profile>`.
 If anyone edits the file after review, check the updated draft and approve it again.
 The revision verifies the bytes, not who approved them. The lead must still wait for the
-operator's explicit approval for each run. Anyone who can run the local command can calculate
+operator's explicit approval for each run. Under a [yes for this session](session-yes.md) Talaria
+gives that approval for the person and starts the run itself; the lead still waits. While such a run
+works, the command starts no second one from the same plan. Anyone who can run the local command can calculate
 the digest, and a worktree separates edits but does not sandbox the assigned tools.
 
 Open the running workflow and select an assignment to inspect it before its agent starts.
@@ -443,7 +452,8 @@ interrupted routed turn leaves. A turn interrupted after it sent `talaria workfl
 Talaria found the run, says the workflow may still be running. A run that ended on its budget
 reads `… fix-parser stopped by its budget (5 agents).`, in the run notice's words. On a
 `--remote` session a turn that started a run ends with `Runs start on the gateway's machine and
-do not show in this window.` The agent proposes a workflow and asks before it starts one.
+do not show in this window.` The agent proposes a workflow and asks before it starts one, also
+while your [yes for this session](session-yes.md) stands: it does not know of it.
 While Hyper
 is on, a slash command that carries a prompt (`/goal`, `/bg`, `/queue`, `/steer`, `/btw` and
 `/plan`, with their aliases) still goes to Hermes as typed, after a one-line notice that names

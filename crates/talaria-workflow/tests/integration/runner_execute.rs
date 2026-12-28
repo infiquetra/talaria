@@ -26,7 +26,8 @@ use talaria_workflow::{
             GateError, StopExit, answer_parked, request_pause, request_stop, request_unpause,
         },
         execute::{
-            ResumeRequest, RunExit, RunRequest, RunnerEvent, RunnerServices, run_new_with_services,
+            ResumeRequest, RunExit, RunRequest, RunnerEvent, RunnerServices,
+            prepare_new_with_services, prepare_under_session_yes, run_new_with_services,
             run_resume_with_services,
         },
     },
@@ -898,6 +899,41 @@ fn hivecode_plan_shows_future_staffing_and_executes_the_approved_dependencies() 
         .map(|f| f.params["reasoning"].clone())
         .collect();
     assert_eq!(efforts, [json!("low"), json!("high")]);
+}
+
+/// A run says that a yes for the whole session covered it only when the window that holds the yes
+/// started it. The same request that comes from a command says nothing.
+#[tokio::test]
+async fn only_the_window_with_the_yes_marks_a_run() {
+    let h = Harness::new("throw new Error('must use approved assignments');");
+    let mut req = h.request();
+    req.approved_plan = Some(Box::new(approved_hivecode_plan()));
+    req.budget_tokens = Some(850_000);
+    let given = || services(&h.wire, true);
+    let plain = prepare_new_with_services(&req, given(), &mut |_| {}).await;
+    let marked = prepare_under_session_yes(&req, "the-digest", Some(given()), &mut |_| {}).await;
+    // The marked one is there now, so a command starts no second one beside it.
+    let second = prepare_new_with_services(&req, given(), &mut |_| {}).await;
+    let Err(exit) = second else {
+        panic!("a second run was started");
+    };
+    assert_eq!(exit.code, 2);
+    let why = exit.problems.join("\n");
+    assert!(why.contains("Talaria started this plan already"), "{why}");
+    for (prepared, mark) in [
+        (marked, json!({"revision": "the-digest", "tokens": 850_000})),
+        (plain, Value::Null),
+    ] {
+        let Ok(prepared) = prepared else {
+            panic!("the plan was refused");
+        };
+        let manifest = prepared.dir.manifest();
+        assert_eq!(manifest.approval_policy["session_yes"], mark);
+        assert_eq!(manifest.approval_policy["hivecode_plan"], true);
+        let progress = RunProgress::from_records(manifest, &[]);
+        assert_eq!(progress.run.is_under_session_yes, mark.is_object());
+        assert_eq!(progress.run.token_budget, Some(850_000));
+    }
 }
 
 #[test]

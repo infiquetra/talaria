@@ -353,6 +353,8 @@ mod session_replay;
 mod session_rules;
 #[path = "integration/session_snapshot.rs"]
 mod session_snapshot;
+#[path = "integration/session_yes.rs"]
+mod session_yes;
 #[path = "integration/settings_choices.rs"]
 mod settings_choices;
 #[path = "integration/settings_command.rs"]
@@ -395,6 +397,8 @@ mod text_sanitize;
 mod tool_generating;
 #[path = "integration/tool_view.rs"]
 mod tool_view;
+#[path = "integration/turn_author.rs"]
+mod turn_author;
 #[path = "integration/usage_limit_card.rs"]
 mod usage_limit_card;
 #[path = "integration/voice_barge_in.rs"]

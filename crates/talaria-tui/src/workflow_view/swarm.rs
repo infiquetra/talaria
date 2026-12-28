@@ -17,7 +17,7 @@ use super::{
     Keys, WorkflowTheme, clean,
     map::{Tone, run_mark},
     overview::run_elapsed,
-    put, workflow_block,
+    put, with_origin, workflow_block,
 };
 use crate::{
     keys::Action,
@@ -163,7 +163,8 @@ pub(super) fn render(
         title = format!("{title} · {}", state.progress.run.name);
     }
     let title = clean(&title, area.width.saturating_sub(4));
-    workflow_block(format!(" {title} "), theme, styles).render(area, buf);
+    let block = workflow_block(format!(" {title} "), theme, styles);
+    with_origin(block, state, theme).render(area, buf);
     let Some(facts) = Facts::new(state) else {
         return;
     };

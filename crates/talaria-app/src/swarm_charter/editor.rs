@@ -33,6 +33,7 @@ use crate::{
         checklist::{Checklist, toggle_toolset},
         effort::{clamp_effort, step_effort},
         folder::Snapshot,
+        limit::{LimitField, SessionKey},
         route_picker::{Chosen, RoutePicker, Scope},
         routes::{KnownRoutes, LoadedRoutes, effort_on_route},
         text::{TextEdit, clean_text},
@@ -169,6 +170,8 @@ pub enum Step {
     Look(String),
     /// Start a swarm from exactly this file, on this commit.
     Start(Snapshot, String),
+    /// The same, with a yes for the session: later plans start with at most this many tokens.
+    StartSession(Snapshot, String, u64),
     /// Open the screen of a run.
     Watch(PathBuf),
     /// Send this question to the model of the chat.
@@ -194,6 +197,17 @@ pub struct Editor {
     pub(super) has_run: bool,
     /// A swarm of this revision is not over.
     is_running: bool,
+    /// The approval was opened, and nobody has looked yet whether a yes for the session covers it.
+    is_new_approval: bool,
+    /// It is known whether the revision of the open approval has run.
+    has_seen_runs: bool,
+    /// Why the approval asks although a yes for the session stands.
+    pub(super) asks_because: Option<String>,
+    session_key: SessionKey,
+    /// The token limit that a yes for the session asks for, in place of the approval.
+    limit: Option<LimitField>,
+    /// What starts is covered by a yes for the session.
+    pub(super) is_under_session: bool,
     /// Why the last start came to nothing, until the draft changes.
     refused: Vec<Refusal>,
     at: Spot,
@@ -225,6 +239,12 @@ impl Editor {
             is_starting: false,
             has_run: false,
             is_running: false,
+            is_new_approval: false,
+            has_seen_runs: false,
+            asks_because: None,
+            session_key: SessionKey::default(),
+            limit: None,
+            is_under_session: false,
             refused: Vec::new(),
             at: Spot::Row(Setting::Goal),
             page: None,
@@ -397,7 +417,7 @@ impl Editor {
             (_, Some(Control::Remove), _) => ("Remove this model?".into(), true),
             (_, Some(Control::Ask), _) => ("Let a model write the goal?".into(), true),
             (_, Some(Control::Look(_)), _) => (self.ask_to_take().into(), true),
-            (_, Some(Control::Approve(..)), _) => (self.about_start().into(), false),
+            (_, Some(Control::Approve(..)), _) => (self.about_start(), self.asks_because.is_some()),
             _ if self.is_asked => ("Esc again throws this goal away.".into(), true),
             _ if self.is_in_role() => (String::new(), false),
             _ => match self.warning() {
@@ -1141,12 +1161,9 @@ impl Editor {
         let plain = |code| !key.ctrl && key.code == code;
         let was_asked = std::mem::take(&mut self.is_asked);
         if let Control::Approve(file, away) = &control
-            && plain(Enter)
-            && let Some(commit) = self.can_start()
+            && let Some(step) = self.approval_key(file, key)
         {
-            let step = Step::Start(file.clone(), commit.into());
             self.control = Some(Control::Approve(file.clone(), *away));
-            self.is_starting = true;
             return step;
         }
         let stays = match control {

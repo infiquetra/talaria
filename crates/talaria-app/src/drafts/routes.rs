@@ -31,6 +31,8 @@ pub(crate) struct KnownRoutes {
     /// Every `(provider, model)` the catalogue lists under a signed-in provider.
     pub(crate) listed: HashSet<(String, String)>,
     pub(crate) tiers: Vec<Tier>,
+    /// The token budget that staffing.toml gives every run.
+    pub(crate) budget: Option<u64>,
     /// The zone rate-limit clocks in the Route picker are printed in.
     pub(crate) zone: DisplayZone,
 }
@@ -41,6 +43,7 @@ impl KnownRoutes {
             catalog: None,
             listed: HashSet::new(),
             tiers: Vec::new(),
+            budget: None,
             zone: DisplayZone { minutes_east: 0 },
         }
     }
@@ -55,6 +58,7 @@ impl KnownRoutes {
             .map(|row| (row.provider_slug, row.model))
             .collect();
         self.catalog = catalog.filter(|_| !self.listed.is_empty());
+        self.budget = staffing.as_ref().and_then(|table| table.budget.tokens);
         self.tiers = staffing
             .into_iter()
             .flat_map(|table| table.tiers)

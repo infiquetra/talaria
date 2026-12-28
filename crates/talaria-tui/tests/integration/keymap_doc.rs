@@ -310,6 +310,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         // Issue #242 adds the subagent panel keys.
         Action::AgentsPanel => &["Alt+S"],
         Action::WorkflowView => &["Alt+W"],
+        Action::SessionYesOff => &["Alt+Y"],
         Action::AgentsOpenInPane => &["O"],
         Action::AgentsUp => &["Up", "K"],
         Action::AgentsDown => &["Down", "J"],

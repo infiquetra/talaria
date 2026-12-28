@@ -25,6 +25,7 @@ use talaria_core::{
     directory::rows::RowKey,
     review::parse_status_v2,
     rewind::text::relative_age,
+    session_yes::Check,
     side::{RequestId, SideCell},
     text::sanitize,
 };
@@ -71,6 +72,7 @@ const GIT: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(30);
 /// Said meanwhile, once the screen is gone.
 const WAITING: &str = "Waiting for the swarm to start. Ctrl+C stops waiting.";
+const WAITING_FOR_PLAN: &str = "Waiting for the plan to start. Ctrl+C stops waiting.";
 
 pub enum Input {
     Key(InputKey),
@@ -158,6 +160,25 @@ pub(crate) struct Charters {
     news: HashMap<RowKey, String>,
     /// What a draft asks the model of the chat in front. The app sends it.
     pub(crate) question: Option<String>,
+    /// What a person has just approved by hand. The app keeps it for the session.
+    pub(crate) approved: Option<Approved>,
+    /// The plans that Talaria starts right now, by their names. The end of the program waits for
+    /// them as for a swarm.
+    pub(crate) plans: Vec<String>,
+}
+
+/// An approval on the screen.
+pub(crate) struct Approved {
+    pub(crate) checks: Vec<Check>,
+    /// The token limit for each plan, if the person said yes for the whole session.
+    pub(crate) session: Option<u64>,
+}
+
+/// An open approval, for the question whether a yes for the session covers it.
+pub(crate) struct Asking {
+    pub(crate) checks: Vec<Check>,
+    pub(crate) has_run: bool,
+    pub(crate) is_running: bool,
 }
 
 struct Sheet {
@@ -182,6 +203,8 @@ pub struct Launch {
     pub profile: String,
     /// The full id of the commit that was approved with it.
     pub commit: String,
+    /// A yes for the whole session covers it.
+    pub is_under_session: bool,
 }
 
 /// What became of it, and what the person should know all the same.
@@ -216,8 +239,9 @@ enum Work {
     Start,
     /// Ask only Git, and look for runs of this revision.
     Commit(String),
-    /// Start a swarm from this file, on this commit.
-    Launch(Snapshot, String),
+    /// Start a swarm from this file, on this commit, and say whether a yes for the session
+    /// covers it.
+    Launch(Snapshot, String, bool),
 }
 
 enum FileWork {
@@ -276,10 +300,10 @@ impl NotStarted {
 }
 
 impl Finished {
-    /// Who has to hear of the run that was started, and when its start began.
-    pub(crate) fn started(&self) -> Option<(&RowKey, i64)> {
-        match self.result {
-            Ok(Outcome::Started(_, since_ms, _)) => Some((&self.owner, since_ms)),
+    /// Who has to hear of the run that was started, its folder, and when its start began.
+    pub(crate) fn started(&self) -> Option<(&RowKey, &Path, i64)> {
+        match &self.result {
+            Ok(Outcome::Started(run, since_ms, _)) => Some((&self.owner, run, *since_ms)),
             _ => None,
         }
     }
@@ -437,7 +461,12 @@ impl Charters {
             }
             Step::Look(revision) => effects.push(sheet.job(places, Work::Commit(revision))),
             Step::Start(file, commit) => {
-                effects.push(sheet.job(places, Work::Launch(file, commit)));
+                self.approved = sheet.approved(None);
+                effects.push(sheet.job(places, Work::Launch(file, commit, false)));
+            }
+            Step::StartSession(file, commit, tokens) => {
+                self.approved = sheet.approved(Some(tokens));
+                effects.push(sheet.job(places, Work::Launch(file, commit, true)));
             }
             Step::Watch(run) => {
                 sheet.is_open = false;
@@ -498,9 +527,12 @@ impl Charters {
                 editor.ran(&runs);
             }
             (Ok(Outcome::Started(run, _, warnings)), Some(Page::Draft(editor))) => {
+                told = match std::mem::take(&mut editor.is_under_session) {
+                    true => editor.news_of_start(&run, &warnings).text() + "\n",
+                    false => warned(&warnings),
+                };
                 editor.started();
                 sheet.started = sheet.last.clone().map(|draft| (draft, run.clone()));
-                told = warned(&warnings);
                 // Whoever went on with something else hears of it in the chat.
                 if sheet.is_open && is_here {
                     sheet.is_open = false;
@@ -556,6 +588,44 @@ impl Charters {
         effects
     }
 
+    /// Whether an approval was opened that nobody has looked at yet.
+    pub(crate) fn has_new_approval(&self) -> bool {
+        self.editors().any(Editor::is_new_approval)
+    }
+
+    /// The open approval of `owner`, once, when everything about it is known.
+    pub(crate) fn take_new_approval(&mut self, owner: &RowKey) -> Option<Asking> {
+        self.view(owner)?;
+        self.editor(owner)?.take_new_approval()
+    }
+
+    /// Why Talaria asks about it although a yes for the session stands.
+    pub(crate) fn asks_because(&mut self, owner: &RowKey, why: String) {
+        if let Some(editor) = self.editor(owner) {
+            editor.ask_because(why);
+        }
+    }
+
+    /// Start it without a question.
+    pub(crate) fn start_under_session(&mut self, owner: &RowKey) -> Option<AppEffect> {
+        let places = self.places.clone()?;
+        let sheet = self.sheets.get_mut(owner)?;
+        let Some(Page::Draft(editor)) = &mut sheet.page else {
+            return None;
+        };
+        let (file, commit) = editor.start_under_session()?;
+        Some(sheet.job(&places, Work::Launch(file, commit, true)))
+    }
+
+    /// Whether a swarm of `owner` starts right now under a yes for the session.
+    pub(crate) fn is_starting_under_session(&self, owner: &RowKey) -> bool {
+        let sheet = self.sheets.get(owner);
+        sheet.is_some_and(|sheet| {
+            matches!(&sheet.page, Some(Page::Draft(editor))
+                if editor.is_starting() && editor.is_under_session)
+        })
+    }
+
     fn editor(&mut self, owner: &RowKey) -> Option<&mut Editor> {
         match self.sheets.get_mut(owner)?.page.as_mut()? {
             Page::Draft(editor) => Some(editor),
@@ -609,9 +679,14 @@ impl Charters {
         Some(notice_lines(news.trim_end()))
     }
 
+    /// Whether a swarm or a plan starts right now.
+    fn is_starting(&self) -> bool {
+        !self.plans.is_empty() || self.editors().any(Editor::is_starting)
+    }
+
     /// How long the end of the program waits for [`Self::settle`].
     fn settle_limit(&self) -> Duration {
-        match self.editors().any(Editor::is_starting) {
+        match self.is_starting() {
             true => START_LIMIT,
             false => QUIT_WAIT,
         }
@@ -626,8 +701,12 @@ impl Charters {
         others: &mut Vec<AppMessage>,
     ) {
         let limit = self.settle_limit();
-        if self.editors().any(Editor::is_starting) {
-            let _ = writeln!(io::stderr(), "{WAITING}");
+        if self.is_starting() {
+            let text = match self.plans.is_empty() {
+                true => WAITING,
+                false => WAITING_FOR_PLAN,
+            };
+            let _ = writeln!(io::stderr(), "{text}");
         }
         let signal = std::future::poll_fn(|cx| {
             let is_here = signals
@@ -664,12 +743,14 @@ impl Charters {
                 // They are all about files.
                 let no_start = |_| std::future::ready(Launched::refused(""));
                 job.run(None, PathBuf::new(), no_start).await
-            } else if self
-                .editors()
-                .any(|editor| editor.is_saving() || editor.is_starting())
-            {
+            } else if self.is_starting() || self.editors().any(Editor::is_saving) {
                 match messages.recv().await {
                     Some(AppMessage::SwarmCharter(finished)) => finished,
+                    Some(AppMessage::PlanStarted(started)) => {
+                        self.plans.retain(|name| *name != started.launch.plan.name);
+                        self.last_words += &started.last_word();
+                        continue;
+                    }
                     Some(other) => {
                         others.push(other);
                         continue;
@@ -729,6 +810,13 @@ impl Charters {
                  with `talaria workflow list` before you start it again.\n"
             );
         }
+        for name in &self.plans {
+            told += &format!(
+                "It is not known whether the plan {} was started. Look for it with \
+                 `talaria workflow list` before you start it again.\n",
+                sanitize(name)
+            );
+        }
         for (draft, why) in self.editors().filter_map(Editor::unsaved) {
             let (name, text) = (stem(draft), draft.text());
             let put = |folder: &PathBuf| -> io::Result<PathBuf> {
@@ -777,6 +865,15 @@ impl Sheet {
             places: places.clone(),
             work,
         })
+    }
+
+    /// What a person approves with the draft that is open.
+    fn approved(&self, session: Option<u64>) -> Option<Approved> {
+        let Some(Page::Draft(editor)) = &self.page else {
+            return None;
+        };
+        let checks = editor.checks();
+        Some(Approved { checks, session })
     }
 
     /// One save at a time. What changes meanwhile is saved after it.
@@ -843,10 +940,11 @@ impl Job {
                 let (runs, works_on) = tokio::join!(runs, works_on(&session.folder));
                 Ok(Outcome::Commit(works_on, runs.unwrap_or_default()))
             }
-            Work::Launch(file, commit) => {
+            Work::Launch(file, commit, is_under_session) => {
                 let began = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
                 let since_ms = began.unwrap_or_default().as_millis() as i64;
-                let started = start(&session, places, file, &commit, launch).await;
+                let started =
+                    start(&session, places, file, (&commit, is_under_session), launch).await;
                 Ok(match started {
                     Ok((run, warnings)) => Outcome::Started(run, since_ms, warnings),
                     Err(not) => Outcome::NotStarted(not),
@@ -886,7 +984,7 @@ async fn start<L>(
     session: &Session,
     places: Places,
     file: Snapshot,
-    commit: &str,
+    (commit, is_under_session): (&str, bool),
     launch: impl FnOnce(Launch) -> L,
 ) -> Result<(PathBuf, Vec<String>), NotStarted>
 where
@@ -943,6 +1041,7 @@ where
         folder: session.folder.clone(),
         profile: session.owner.profile.clone(),
         commit: commit.into(),
+        is_under_session,
     });
     let Launched { run, mut warnings } = launch.await;
     // The approval said what it may cost.

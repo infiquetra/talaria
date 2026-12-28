@@ -1,6 +1,7 @@
 //! The screen is driven as a person does it: a command, keys, and the files that come of them.
 mod files;
 mod goal;
+mod session_yes;
 mod steps;
 
 use super::*;

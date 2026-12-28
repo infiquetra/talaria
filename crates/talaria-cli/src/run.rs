@@ -1306,6 +1306,12 @@ fn approval_of<'a>(view: &View<'a>) -> Option<&'a swarm_charter::Editor> {
     }
 }
 
+/// The keys of an approval that say yes: to this one, and to the whole session.
+fn approves(key: &crossterm::event::KeyEvent) -> bool {
+    use crossterm::event::KeyCode::{Char, Enter};
+    matches!(key.code, Enter | Char('s' | 'S'))
+}
+
 /// Whether Enter would start the swarm or ask the model, and `area` has no row below it.
 fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
     let is_ready = |editor: &swarm_charter::Editor| {
@@ -2231,6 +2237,7 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
             u32::try_from(state.notices().warning_count()).unwrap_or(u32::MAX)
         }),
         hivecode: view.hivecode,
+        session_yes: view.session_yes,
         profile: view
             .connected_display_name
             .map(str::trim)
@@ -4515,6 +4522,16 @@ impl<W: io::Write> TuiScreen<W> {
         if matches!(event, Event::FocusLost) {
             self.prompts.blur_failure();
         }
+        // A yes can be taken back wherever its sign is on the screen or under it.
+        if view.session_yes
+            && let Event::Key(raw) = &event
+            && raw.kind == crossterm::event::KeyEventKind::Press
+            && !self.terminal.is_released()
+            && self.keymap.resolve(&Key::from(*raw), KeyContext::Composer)
+                == Some(Action::SessionYesOff)
+        {
+            return vec![UserAction::SessionYesOff];
+        }
         if let Some(hosts) = view.hosts
             && !matches!(event, Event::Resize(..))
         {
@@ -4610,7 +4627,7 @@ impl<W: io::Write> TuiScreen<W> {
             let input = match event {
                 // Nobody approves a command that is not on the screen.
                 Event::Key(raw)
-                    if raw.code == crossterm::event::KeyCode::Enter
+                    if approves(&raw)
                         && plan.is_some_and(|plan| {
                             talaria_tui::hivecode_plan::check_is_cut(plan, area)
                         }) =>
@@ -4621,12 +4638,11 @@ impl<W: io::Write> TuiScreen<W> {
                 Event::Key(raw)
                     if let Some(PlanSurface::Charter(page)) = plan
                         && let Some(below) = talaria_tui::swarm_charter::rows_below(page, area)
-                        && raw.code
-                            == if below > 0 {
-                                crossterm::event::KeyCode::Enter
-                            } else {
-                                crossterm::event::KeyCode::Down
-                            } =>
+                        && if below > 0 {
+                            approves(&raw)
+                        } else {
+                            raw.code == crossterm::event::KeyCode::Down
+                        } =>
                 {
                     None
                 }
@@ -6820,6 +6836,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         launch: swarm_charter::Launch,
     ) -> impl std::future::Future<Output = swarm_charter::Launched> + Send + 'static {
         crate::workflow::launch_swarm(launch)
+    }
+
+    fn launch_plan(
+        launch: talaria_app::session_yes::PlanLaunch,
+    ) -> impl std::future::Future<Output = talaria_app::session_yes::PlanRun> + Send + 'static {
+        crate::workflow::launch_plan(launch)
     }
 
     fn can_offer_review(&self) -> bool {

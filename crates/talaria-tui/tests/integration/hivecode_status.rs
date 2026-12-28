@@ -114,3 +114,32 @@ fn tracked_run_segment_survives_narrow_width() {
         "{narrow:?}"
     );
 }
+
+/// Whoever looks at the window sees that nothing asks: on a narrow screen, with Hyper off and
+/// beside everything else that the line has to say.
+#[test]
+fn a_yes_for_the_session_stays_in_sight() {
+    let mut input = StatusInputs {
+        hivecode: false,
+        session_yes: true,
+        workflow_run: Some("3/10 agents".into()),
+        model: Some("fixture-model-with-extra-detail".into()),
+        working_dir: Some("fixture/project/component".into()),
+        branch: Some("feature".into()),
+        context_percent: Some(34),
+        ..StatusInputs::default()
+    };
+    for width in [120, 80, 60, 40] {
+        let rows = shown(&input, width);
+        let is_there = rows.iter().any(|row| row.contains("session yes"));
+        assert!(is_there, "{width}: {rows:#?}");
+    }
+    let line = plan(&input, None, 60);
+    let yes = |(kind, _, tone): &(Segment, String, Tone)| {
+        *kind == Segment::SessionYes && *tone == Tone::Warning
+    };
+    assert!(line.pieces.iter().any(yes));
+    input.session_yes = false;
+    let rows = shown(&input, 120);
+    assert!(rows.iter().all(|row| !row.contains("session yes")));
+}

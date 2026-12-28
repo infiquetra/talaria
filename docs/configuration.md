@@ -158,6 +158,7 @@ fleet_new = ["n"]
 fleet_new_worktree = ["w"]
 attention_next = ["alt+a"]
 workflow_view = ["alt+w"]
+session_yes_off = ["alt+y"]
 fleet_review = ["v"]
 review_up = ["up", "k"]
 review_down = ["down", "j"]
@@ -1072,7 +1073,7 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 393 action names. The default block holds 359 of them: 358 set to their default
+`[keys]` accepts 394 action names. The default block holds 360 of them: 359 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 143 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
@@ -1081,9 +1082,9 @@ The block leaves out the other 34:
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
 - 25 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 241 names, with what each one does. It leaves out the model
+[Keybindings](keybindings.md) lists 242 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for a table of the scheduled jobs screen, so the two
-pages together cover all 393.
+pages together cover all 394.
 
 ### `editor`
 

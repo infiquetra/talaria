@@ -63,6 +63,29 @@ const PLAN_INSTRUCTION_START: &str = "[Talaria Hyper planner]";
 const PLAN_INSTRUCTION_END: &str = "[/Talaria Hyper planner]";
 pub const PLAN_APPROVAL: &str = "Yes, I approve this Hyper workflow for this run.";
 const LEGACY_APPROVAL: &str = "Yes, I approve this Hivecode workflow for this run.";
+/// What the conversation shows for [`plan_started`].
+pub const PLAN_STARTED: &str = "Talaria started this Hyper workflow with my yes.";
+const PLAN_STARTED_END: &str = "Then read the result and report it to me.";
+/// What a person reads when Hermes did not take [`plan_started`]. The run is there all the same,
+/// so the message does not come back for the composer.
+pub const PLAN_STARTED_LOST: &str = "Hermes did not take the message about that run, so the agent \
+                                     may not know of it. /workflows opens the run.";
+
+/// Tell the lead about a run that Talaria started. The person's yes can stand for the whole
+/// session, but the lead must take it for this one revision: whether the next plan needs a
+/// question is not the lead's to know. `path` is a JSON string.
+pub fn plan_started(path: &str, revision: &str, run: &str, tokens: u64) -> String {
+    let tokens = crate::text::grouped(tokens);
+    format!(
+        "{PLAN_STARTED}\nApproved plan path: {path}\nApproved SHA-256 revision: {revision}\n\
+         Run: {run}\n\
+         I approved it under my yes for this session, for this revision only. The next plan needs \
+         its own approval: publish it, end your turn and wait, as before. Do not start this plan \
+         yourself, and do not start it again. The run stops when it has used {tokens} tokens.\n\
+         To hear of its end, run `talaria workflow result --json --wait {run}` in a background \
+         terminal with a completion notification, and end your turn. {PLAN_STARTED_END}"
+    )
+}
 
 /// Add the interactive planner's handoff while keeping the session model line last.
 pub fn with_plan_instruction(text: &str, instruction: &str) -> String {
@@ -144,6 +167,13 @@ pub(crate) fn display_request(text: &str) -> Option<&str> {
                 && rest.ends_with(", with the agreed profile and budget.")))
     {
         return Some(PLAN_APPROVAL);
+    }
+    if text.strip_prefix(PLAN_STARTED).is_some_and(|rest| {
+        rest.trim_start().starts_with("Approved plan path: ")
+            && rest.contains("Approved SHA-256 revision: ")
+            && rest.ends_with(PLAN_STARTED_END)
+    }) {
+        return Some(PLAN_STARTED);
     }
     typed_text(text).or_else(|| crate::commands::skill_message::typed(text))
 }

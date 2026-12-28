@@ -8,6 +8,7 @@ pub use crate::drafts::{
     MAX_BYTES,
     checklist::{Checklist, ChecklistRow, TOOLSETS},
     effort::EffortSelector,
+    limit::LimitField,
 };
 pub use editor::{BatchScope, Confirmation, Decision, Editor, EditorHandoff, Field};
 pub use graph::PlanGraph;
@@ -24,6 +25,7 @@ use talaria_core::{
     directory::rows::RowKey,
     hivecode::with_plan_instruction,
     models::{Catalog, DisplayZone},
+    session_yes::Proposal,
 };
 use talaria_workflow::hivecode_plan::{HivecodePlan, PlanDocument, PlanNode, revision};
 use talaria_workflow::staffing::{PriceBook, StaffingTable};
@@ -123,6 +125,10 @@ pub(crate) struct Planner {
     dir: Option<PathBuf>,
     /// The staffing table beside the drafts folder. Load jobs read its tiers.
     staffing: Option<PathBuf>,
+    /// The session that was in front last, once its turn was over.
+    front: Option<RowKey>,
+    /// A turn ran in it when this was asked last.
+    is_running: bool,
     drafts: HashMap<RowKey, Draft>,
     price_book: Option<Arc<PriceBook>>,
 }
@@ -136,10 +142,105 @@ struct Binding {
 struct Draft {
     binding: Binding,
     submission_id: Option<String>,
+    /// The prompt whose turn published the plan.
+    answered: Option<String>,
+    asked: Asked,
+    /// A new revision came, and nobody has looked yet whether a yes for the session covers it.
+    is_fresh: bool,
     review: Option<Review>,
     busy: bool,
+    purpose: Purpose,
     approved: Option<String>,
+    /// The start of the approved plan has no answer yet.
+    is_starting: bool,
+    /// The revision that the lead wrote after the approved one, once a person was told of it.
+    told: Option<String>,
     rejected: bool,
+}
+
+/// Where the prompt for a plan comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// A person typed it in this window.
+    Typed,
+    #[default]
+    Unknown,
+    /// A model wrote it, and a person sent it.
+    Suggested,
+    /// The plan comes from a file, also when the chat revised it since.
+    File,
+}
+
+/// What the approval that runs is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Purpose {
+    #[default]
+    OneRun,
+    /// A person gives the yes for the session with this plan.
+    GiveSession(u64),
+    /// The yes for the session stands and covers this plan.
+    UnderSession(u64),
+    /// The yes was taken back while this was on its way.
+    Withdrawn,
+}
+
+/// A new revision, for the question whether a yes for the session covers it.
+pub(crate) struct Fresh {
+    pub(crate) asked: Asked,
+    /// The prompt whose turn published it.
+    pub(crate) answered: Option<String>,
+    pub(crate) check: Option<String>,
+    /// The upper end of its estimate.
+    pub(crate) tokens: u64,
+}
+
+/// A verified plan that Talaria itself starts.
+pub(crate) struct PlanStart {
+    pub(crate) plan: HivecodePlan,
+    pub(crate) file: Snapshot,
+    pub(crate) tokens: u64,
+    /// A person gave the yes for the session with it.
+    pub(crate) gives: bool,
+}
+
+/// What became of the plan that was about to start when the yes was taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Withdrawal {
+    Nothing,
+    Stopped,
+    TooLate,
+}
+
+/// What a person answers in the chat to a plan.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatAnswer {
+    OneRun,
+    /// With the token limit for each plan, if the person named one.
+    Session(Option<u64>),
+    Unclear,
+}
+
+const NO_PLAN: &str = "This session has no Hyper plan to open.";
+
+const CHAT_USAGE: &str =
+    "Type yes for this session, or with another token limit: yes for this session 900000.";
+
+fn chat_answer(text: &str) -> Option<ChatAnswer> {
+    let text = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    if text == "yes" {
+        return Some(ChatAnswer::OneRun);
+    }
+    let rest = text.strip_prefix("yes")?.trim_start_matches(',').trim();
+    let rest = rest.strip_prefix("for this session")?;
+    match rest.trim() {
+        "" => Some(ChatAnswer::Session(None)),
+        _ if !rest.starts_with([' ', ',']) => None,
+        number if number.contains(char::is_whitespace) => None,
+        number => Some(match talaria_core::session_yes::limit(number) {
+            Some(tokens) => ChatAnswer::Session(Some(tokens)),
+            None => ChatAnswer::Unclear,
+        }),
+    }
 }
 
 struct Review {
@@ -168,6 +269,8 @@ enum Operation {
         reopen: bool,
         previous: bool,
     },
+    /// See whether the lead wrote another plan than the approved one.
+    LookAgain,
     Save {
         source: Snapshot,
         plan: HivecodePlan,
@@ -191,6 +294,11 @@ enum Outcome {
         reopen: bool,
     },
     Absent,
+    /// The plan `name` is there.
+    Written {
+        name: String,
+        revision: String,
+    },
     ImportRefused(String),
     MarkdownForLead(String),
     ReopenPrevious(Option<String>),
@@ -209,6 +317,7 @@ pub(crate) enum Reply {
         path: PathBuf,
         digest: String,
     },
+    Start(Box<PlanStart>),
     /// Hand the terminal to the external editor for one field.
     OpenEditor {
         request: EditorRequest,
@@ -326,6 +435,9 @@ impl Planner {
         };
         self.discard(owner);
         self.route(owner, &mut actions);
+        if let Some(draft) = self.drafts.get_mut(owner) {
+            draft.asked = Asked::File;
+        }
         actions
     }
 
@@ -340,11 +452,11 @@ impl Planner {
         };
         let path = PLAN.new_path(dir);
         let revision_request = self.is_revision(owner);
-        let mut previous = self
-            .drafts
-            .remove(owner)
-            .and_then(|draft| draft.review)
-            .filter(|_| revision_request);
+        let previous = self.drafts.remove(owner).filter(|_| revision_request);
+        let is_from_file = previous
+            .as_ref()
+            .is_some_and(|draft| draft.asked == Asked::File);
+        let mut previous = previous.and_then(|draft| draft.review);
         if let Some(review) = previous.as_mut() {
             review.chat_presented = false;
         }
@@ -361,16 +473,127 @@ impl Planner {
             "{mode} Publish the plan only to {target} with top-level session_id {session_id} alongside name, description, and nodes, and check when one shell command can test the joined work in a fresh checkout. Leave check out when there is none. Write the complete JSON to a temporary file in the same directory and rename it to the target before ending the turn. In chat, summarize the assignments, dependencies, staffing and estimated cost. Wait for the operator's explicit approval of a path and SHA-256 revision before using workflow run <plan-path> --plan-revision <sha256>."
         );
         *text = with_plan_instruction(text, &instruction);
-        self.drafts.insert(
-            owner.clone(),
-            Draft::new(
-                Binding {
-                    owner: owner.clone(),
-                    path,
-                },
-                previous,
-            ),
+        let mut draft = Draft::new(
+            Binding {
+                owner: owner.clone(),
+                path,
+            },
+            previous,
         );
+        if is_from_file {
+            draft.asked = Asked::File;
+        }
+        self.drafts.insert(owner.clone(), draft);
+        self.front = Some(owner.clone());
+    }
+
+    /// Where the prompt comes from that was routed just now.
+    pub(crate) fn asked_by(&mut self, owner: &RowKey, asked: Asked) {
+        if let Some(draft) = self.drafts.get_mut(owner)
+            && draft.asked != Asked::File
+        {
+            draft.asked = asked;
+        }
+    }
+
+    pub(crate) fn has_fresh(&self) -> bool {
+        self.drafts.values().any(|draft| draft.is_fresh)
+    }
+
+    /// The new revision of `owner`, once.
+    pub(crate) fn take_fresh(&mut self, owner: &RowKey) -> Option<Fresh> {
+        let draft = self.drafts.get_mut(owner)?;
+        let is_ready = !draft.busy && draft.approved.is_none();
+        let review = draft.review.as_ref().filter(|_| is_ready)?;
+        std::mem::take(&mut draft.is_fresh).then(|| Fresh {
+            asked: draft.asked,
+            answered: draft.answered.clone(),
+            check: review.editor.plan().check.clone(),
+            tokens: review.editor.size().tokens,
+        })
+    }
+
+    /// Start the revision that a yes for the session covers, after a last look at its file.
+    pub(crate) fn start_under_session(&mut self, owner: &RowKey, tokens: u64) -> Reply {
+        let staffing = self.staffing.clone();
+        let Some(draft) = self.drafts.get_mut(owner) else {
+            return Reply::None;
+        };
+        let Some(review) = draft.review.as_mut() else {
+            return Reply::None;
+        };
+        review.open = false;
+        let operation = review.approval();
+        draft.approve(operation, Purpose::UnderSession(tokens), staffing)
+    }
+
+    /// Bring the review of `owner` to the screen, so that a person decides.
+    pub(crate) fn show(&mut self, owner: &RowKey) {
+        if let Some(draft) = self.drafts.get_mut(owner)
+            && let Some(review) = draft.review.as_mut()
+        {
+            review.open = true;
+        }
+    }
+
+    /// The limit that the plan in front suggests for each plan of its session.
+    pub(crate) fn proposal(&self, owner: &RowKey) -> Option<Proposal> {
+        let draft = self.drafts.get(owner)?;
+        draft.review.as_ref().map(|review| review.editor.proposal())
+    }
+
+    /// The check of the plan that `owner` has open.
+    pub(crate) fn check(&self, owner: &RowKey) -> Option<String> {
+        let review = self.drafts.get(owner)?.review.as_ref()?;
+        review.editor.plan().check.clone()
+    }
+
+    /// Whether a plan waits for a person's approval.
+    pub(crate) fn is_waiting(&self, owner: &RowKey) -> bool {
+        self.drafts.get(owner).is_some_and(|draft| {
+            draft.approved.is_none() && draft.review.is_some() && draft.purpose == Purpose::OneRun
+        })
+    }
+
+    /// The yes for the session was taken back.
+    pub(crate) fn withdraw(&mut self, owner: &RowKey) -> Withdrawal {
+        let Some(draft) = self.drafts.get_mut(owner) else {
+            return Withdrawal::Nothing;
+        };
+        match draft.purpose {
+            _ if draft.is_starting => Withdrawal::TooLate,
+            Purpose::GiveSession(_) | Purpose::UnderSession(_) if draft.busy => {
+                draft.purpose = Purpose::Withdrawn;
+                Withdrawal::Stopped
+            }
+            _ => Withdrawal::Nothing,
+        }
+    }
+
+    /// The approved plan is on its way to a run.
+    pub(crate) fn starting(&mut self, owner: &RowKey, revision: &str) {
+        self.approved(owner, format!("session yes {revision}"));
+        if let Some(draft) = self.drafts.get_mut(owner) {
+            draft.is_starting = true;
+        }
+    }
+
+    /// What became of it. A plan that was not started waits for a person again.
+    pub(crate) fn started(&mut self, owner: &RowKey, revision: &str, is_started: bool) {
+        let Some(draft) = self.drafts.get_mut(owner).filter(|draft| draft.is_starting) else {
+            return;
+        };
+        let Some(review) = draft.review.as_mut() else {
+            return;
+        };
+        if review.saved.revision != revision {
+            return;
+        }
+        draft.is_starting = false;
+        if !is_started {
+            draft.approved = None;
+            review.open = true;
+        }
     }
 
     /// Match the original handoff, not a later draft submitted while this one resolves.
@@ -399,7 +622,7 @@ impl Planner {
         else {
             return Reply::None;
         };
-        draft.submission_id = None;
+        draft.answered = draft.submission_id.take();
         if !completed {
             draft.rejected = true;
             return Reply::None;
@@ -407,14 +630,54 @@ impl Planner {
         self.load(owner, false)
     }
 
+    /// Whether `front` came to the front since this was asked last.
+    pub(crate) fn comes_back(&mut self, front: Option<&RowKey>) -> bool {
+        let is_new = self.front.as_ref() != front;
+        if is_new {
+            self.front = front.cloned();
+        }
+        is_new && front.is_some()
+    }
+
+    /// Whether a turn ended since this was asked last.
+    pub(crate) fn turn_over(&mut self, is_running: bool) -> bool {
+        std::mem::replace(&mut self.is_running, is_running) && !is_running
+    }
+
+    /// The lead knows where its approved plan came from, and it can write the next one there in a
+    /// turn that nobody asked for one. Nothing starts such a plan. A person is told of it.
+    pub(crate) fn look_again(&mut self, owner: &RowKey) -> Reply {
+        let is_done = |draft: &&mut Draft| {
+            draft.approved.is_some() && !draft.is_starting && !draft.busy && draft.review.is_some()
+        };
+        let Some(draft) = self.drafts.get_mut(owner).filter(is_done) else {
+            return Reply::None;
+        };
+        draft.start(Operation::LookAgain, None)
+    }
+
+    /// The plan that is waited for can be there, although no turn of its own prompt was seen to
+    /// end: Hermes joined the prompt into the turn of another one, `joined`, or this window was in
+    /// another session. A person looks at such a plan.
+    pub(crate) fn may_be_ready(&mut self, owner: &RowKey, joined: Option<&str>) -> Reply {
+        let waits = |draft: &&mut Draft| draft.submission_id.is_some() && !draft.busy;
+        let Some(draft) = self.drafts.get_mut(owner).filter(waits) else {
+            return Reply::None;
+        };
+        draft.answered = joined
+            .map(str::to_owned)
+            .or_else(|| draft.submission_id.clone());
+        self.load(owner, false)
+    }
+
     pub(crate) fn load(&mut self, owner: &RowKey, reopen: bool) -> Reply {
-        let Some(draft) = self
-            .drafts
-            .get_mut(owner)
-            .filter(|draft| draft.approved.is_none())
-        else {
+        // The approved plan itself is done, but another one can stand at its place.
+        let is_open = |draft: &&mut Draft| {
+            draft.approved.is_none() || reopen && !draft.is_starting && draft.review.is_some()
+        };
+        let Some(draft) = self.drafts.get_mut(owner).filter(is_open) else {
             return if reopen {
-                Reply::Notice("This session has no Hyper plan to open.".into())
+                Reply::Notice(NO_PLAN.into())
             } else {
                 Reply::None
             };
@@ -438,7 +701,7 @@ impl Planner {
         draft.start(
             Operation::Load {
                 reopen,
-                previous: draft.review.is_some(),
+                previous: draft.review.is_some() && draft.approved.is_none(),
             },
             self.staffing.clone(),
         )
@@ -529,25 +792,27 @@ impl Planner {
                 plan: review.editor.plan.clone(),
             },
             Decision::Approve => review.approval(),
+            Decision::ApproveSession(tokens) => {
+                review.editor.status = None;
+                let operation = review.approval();
+                let staffing = self.staffing.clone();
+                return draft.approve(operation, Purpose::GiveSession(tokens), staffing);
+            }
         };
         review.editor.status = None;
         draft.start(operation, self.staffing.clone())
     }
 
-    /// A bare yes approves the revision Talaria showed in chat.
+    /// A bare yes approves the revision Talaria showed in chat, for one run. A yes for the
+    /// session counts only when `is_typed`: a person typed these words in this window.
     pub(crate) fn chat_approval(
         &mut self,
         owner: &RowKey,
         text: &str,
         ready: bool,
+        is_typed: bool,
     ) -> Option<Reply> {
-        if !text
-            .trim()
-            .trim_end_matches(['.', '!'])
-            .eq_ignore_ascii_case("yes")
-        {
-            return None;
-        }
+        let answer = chat_answer(text)?;
         let draft = self
             .drafts
             .get_mut(owner)
@@ -566,8 +831,21 @@ impl Planner {
                 "Use /hyper plan and Ctrl+S to save your edits before approving.".into(),
             ));
         }
+        let purpose = match answer {
+            ChatAnswer::OneRun => Purpose::OneRun,
+            ChatAnswer::Session(_) if !is_typed => {
+                return Some(Reply::Notice(
+                    talaria_core::session_yes::NOT_TYPED.to_owned(),
+                ));
+            }
+            ChatAnswer::Session(tokens) => {
+                let proposal = review.editor.proposal();
+                Purpose::GiveSession(tokens.unwrap_or(proposal.tokens))
+            }
+            ChatAnswer::Unclear => return Some(Reply::Notice(CHAT_USAGE.into())),
+        };
         let operation = review.approval();
-        Some(draft.start(operation, self.staffing.clone()))
+        Some(draft.approve(operation, purpose, self.staffing.clone()))
     }
 
     pub(crate) fn finish(&mut self, foreground: Option<&RowKey>, finished: Finished) -> Reply {
@@ -585,6 +863,15 @@ impl Planner {
             return Reply::None;
         };
         draft.busy = false;
+        let purpose = std::mem::take(&mut draft.purpose);
+        if purpose != Purpose::OneRun
+            && !matches!(finished.result, Ok(Outcome::Approved(_)))
+            && let Some(review) = draft.review.as_mut()
+        {
+            // Why it did not start stands on the screen that asks.
+            review.open = current;
+            review.mode = Some(Mode::Editor);
+        }
         match finished.result {
             Ok(Outcome::ImportRefused(reason)) => {
                 if current {
@@ -601,6 +888,20 @@ impl Planner {
                 }
             }
             Ok(Outcome::Absent) => Reply::None,
+            Ok(Outcome::Written { name, revision }) => {
+                let is_known = draft.told.as_ref() == Some(&revision)
+                    || draft
+                        .review
+                        .as_ref()
+                        .is_none_or(|review| review.source.revision == revision);
+                if is_known || !current {
+                    return Reply::None;
+                }
+                draft.told = Some(revision);
+                Reply::Notice(format!(
+                    "The agent wrote another plan after the one you approved: {name}. Nothing starts it by itself. /hyper plan opens it."
+                ))
+            }
             Ok(Outcome::ReopenPrevious(error)) => {
                 if let Some(review) = draft.review.as_mut().filter(|_| current) {
                     review.reopen_previous(error)
@@ -619,8 +920,19 @@ impl Planner {
                     draft.binding.path.clone_from(&source.path);
                     draft.review = None;
                     draft.submission_id = None;
+                    draft.answered = None;
+                    draft.asked = Asked::File;
                     draft.approved = None;
                     draft.rejected = false;
+                }
+                if draft.approved.is_some() {
+                    let review = draft.review.as_ref();
+                    if review.is_some_and(|review| review.source.revision == source.revision) {
+                        return Reply::Notice(NO_PLAN.into());
+                    }
+                    draft.approved = None;
+                    draft.answered = None;
+                    draft.asked = Asked::Unknown;
                 }
                 let profile = &finished.binding.owner.profile;
                 if let Some(review) = draft.review.as_mut() {
@@ -643,6 +955,7 @@ impl Planner {
                             Reply::None
                         };
                     }
+                    draft.is_fresh = !reopen;
                     review.source = source.clone();
                     review.saved = source;
                     review.editor.refresh(plan);
@@ -664,6 +977,7 @@ impl Planner {
                         Some("Set each assignment's route, then save the draft.".into());
                 }
                 draft.review = Some(review);
+                draft.is_fresh = !reopen;
                 if current { Reply::Redraw } else { Reply::None }
             }
             Ok(Outcome::Saved(saved)) => {
@@ -675,11 +989,35 @@ impl Planner {
                 }
                 if current { Reply::Redraw } else { Reply::None }
             }
-            Ok(Outcome::Approved(saved)) if current => Reply::Approve {
-                path: saved.path,
-                digest: saved.revision,
+            Ok(Outcome::Approved(saved)) => match purpose {
+                Purpose::Withdrawn => {
+                    if let Some(review) = draft.review.as_mut() {
+                        review.open = current;
+                    }
+                    if current { Reply::Redraw } else { Reply::None }
+                }
+                // It is looked at again once the session is in front.
+                Purpose::UnderSession(_) if !current => {
+                    draft.is_fresh = true;
+                    Reply::None
+                }
+                _ if !current => Reply::None,
+                Purpose::OneRun => Reply::Approve {
+                    path: saved.path,
+                    digest: saved.revision,
+                },
+                Purpose::GiveSession(tokens) | Purpose::UnderSession(tokens) => {
+                    let Some(review) = draft.review.as_ref() else {
+                        return Reply::None;
+                    };
+                    Reply::Start(Box::new(PlanStart {
+                        plan: review.editor.plan().clone(),
+                        file: saved,
+                        tokens,
+                        gives: matches!(purpose, Purpose::GiveSession(_)),
+                    }))
+                }
             },
-            Ok(Outcome::Approved(_)) => Reply::None,
             Err(error) => {
                 if let Some(review) = draft.review.as_mut().filter(|review| review.open) {
                     review.editor.status = Some(error);
@@ -789,8 +1127,14 @@ impl Review {
         let saved = format!("Saved plan revision (SHA-256) {}", self.saved.revision);
         let hint = if self.editor.dirty {
             "Describe changes to revise the saved plan. Use /hyper plan to reopen and save your edits."
+                .to_owned()
         } else {
-            "Type yes to approve this revision or describe changes to revise it. Use /hyper plan to inspect the full prompts and expected results."
+            let proposal = self.editor.proposal();
+            format!(
+                "Type yes to approve this revision for one run or describe changes to revise it. Use /hyper plan to inspect the full prompts and expected results.\nType yes for this session to start later plans without a question too, each with at most {} tokens ({}). For another limit: yes for this session 900000",
+                talaria_core::text::grouped(proposal.tokens),
+                proposal.why,
+            )
         };
         let mut lines = vec![title];
         if self.editor.dirty {
@@ -811,7 +1155,8 @@ impl Review {
             ));
         }
         lines.extend(plan.check_notice(false).lines());
-        lines.extend([saved, hint.to_owned()]);
+        lines.push(saved);
+        lines.extend(hint.lines().map(str::to_owned));
         Reply::Chat(lines)
     }
 }
@@ -821,11 +1166,27 @@ impl Draft {
         Self {
             binding,
             submission_id: None,
+            answered: None,
+            asked: Asked::default(),
+            is_fresh: false,
             review,
             busy: false,
+            purpose: Purpose::default(),
             approved: None,
+            is_starting: false,
+            told: None,
             rejected: false,
         }
+    }
+
+    fn approve(
+        &mut self,
+        operation: Operation,
+        purpose: Purpose,
+        staffing: Option<PathBuf>,
+    ) -> Reply {
+        self.purpose = purpose;
+        self.start(operation, staffing)
     }
 
     fn start(&mut self, operation: Operation, staffing: Option<PathBuf>) -> Reply {
@@ -939,6 +1300,14 @@ impl Job {
                     },
                     reopen,
                 })
+            }
+            Operation::LookAgain => {
+                let plan = folder.read(path).ok().and_then(|bytes| {
+                    let name = decode(&bytes, session).ok()?.name;
+                    let revision = revision(&bytes);
+                    Some(Outcome::Written { name, revision })
+                });
+                Ok(plan.unwrap_or(Outcome::Absent))
             }
             Operation::Save { source, plan } => {
                 verify_source(&folder, &source)?;

@@ -483,7 +483,10 @@ impl QueueState {
     /// application loads the first one into an empty composer.
     #[must_use]
     pub fn take_returned(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.returned)
+        let mut returned = std::mem::take(&mut self.returned);
+        // Nobody typed the message about a run that Talaria started.
+        returned.retain(|text| text != crate::hivecode::PLAN_STARTED);
+        returned
     }
 
     /// True when a prompt that carried the whole workflow skill was removed, refused or never

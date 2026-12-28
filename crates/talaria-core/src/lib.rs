@@ -41,6 +41,7 @@ pub mod rewind;
 pub mod round_map;
 pub mod seat_status;
 pub mod session;
+pub mod session_yes;
 pub mod settings;
 pub mod side;
 pub mod subagents;

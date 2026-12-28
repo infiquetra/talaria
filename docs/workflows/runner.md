@@ -9,7 +9,8 @@ Use the arrow keys and Enter to open a run. Escape closes only the viewer; reope
 the picker refreshes discovery. With no runs it shows
 `no runs yet — talaria workflow run starts one`, then says that with Hyper on a plain
 prompt goes to the talaria-workflows skill, and the agent proposes a workflow and asks before
-starting it. Alt+W (`workflow_view`) opens, from the composer, the latest run that this
+starting it. A run that Talaria started under your [yes for this session](session-yes.md) says so on
+the frame of its view. Alt+W (`workflow_view`) opens, from the composer, the latest run that this
 Talaria window saw start after a Hyper-routed prompt in the foreground session, and the
 run list otherwise.
 
@@ -63,6 +64,9 @@ Each run folder holds:
 The manifest also records `talaria_commit`, the short commit of the Talaria build that wrote the
 run, and `talaria_tree` (`clean` or `modified`), both `unknown` for a build made without git and
 in older manifests; `approval_policy.source` describes the finite-only policy in plain words.
+`approval_policy.session_yes` is there only when Talaria started the run under a person's
+[yes for the session](session-yes.md). It holds the `revision` that was covered and the limit in
+`tokens`. No option of `talaria workflow run` sets it.
 
 Runner-owned JSON files are written through a synced temporary file and atomic replacement.
 The journal remains the authority for execution status. A stale process-id file does not make

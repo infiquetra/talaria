@@ -1197,7 +1197,8 @@ impl Composer {
             | Action::MenuOpen | Action::MenuActivate | Action::MenuNext | Action::MenuPrev | Action::MenuClose
             | Action::WorkflowAgentBack
             | Action::VoiceRecord
-            | Action::FlightMark => {}
+            | Action::FlightMark
+            | Action::SessionYesOff => {}
         }
         false
     }

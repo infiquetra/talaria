@@ -102,6 +102,8 @@ mod remote_cli;
 mod reply_scrollback;
 #[path = "integration/second_opinion.rs"]
 mod second_opinion;
+#[path = "integration/session_yes.rs"]
+mod session_yes;
 #[path = "integration/stream_args.rs"]
 mod stream_args;
 #[path = "integration/stream_process.rs"]
