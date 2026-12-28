@@ -310,14 +310,14 @@ pub(crate) fn recovered(
     // A snapshot draws system rows, the notices of turns Hermes wrote (those carry a body) and
     // safety refusals; every other notice was this client's own and has no snapshot
     // counterpart. A settled question or approval has none either: the stored tool row of its
-    // call stands for it.
+    // call stands for it. Hermes does not store what advisor models said.
     let canonical = |cell: &&Cell| {
         !matches!(cell, Cell::Notice(notice)
             if notice.kind != NoticeKind::System
                 && notice.body.is_none()
                 && !notice.refusal
                 && notice.text != talaria_core::side::SIDE_UNKNOWN_NOTICE)
-            && !matches!(cell, Cell::Prompt(_))
+            && !matches!(cell, Cell::Prompt(_) | Cell::Council(_))
     };
     let count = old.state.cells()[..shown].iter().filter(canonical).count();
     let canonical_cells: Vec<_> = old.state.cells().iter().filter(canonical).collect();

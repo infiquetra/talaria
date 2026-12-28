@@ -346,6 +346,7 @@ impl LiveSection for ActivityLine<'_> {
 /// The words for one step of the running turn. Hermes's own lines are shown as it wrote them.
 pub fn step_label(step: &TurnStep) -> Cow<'_, str> {
     match step {
+        TurnStep::Advisors(progress) => Cow::Owned(crate::council::waiting_label(progress)),
         TurnStep::Status(text) | TurnStep::Activity(text) => Cow::Borrowed(text),
         TurnStep::RunningTool(title) => Cow::Owned(format!("Running {title}")),
         TurnStep::WaitingForModel => Cow::Borrowed("Waiting for the model"),

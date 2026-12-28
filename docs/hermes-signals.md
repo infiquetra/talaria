@@ -191,7 +191,23 @@ On a local-viewer turn the progress callback calls `publish_progress`. That func
 
 The older server emits the same four names with `_emit`. Those copies do not reach Talaria.
 
-Talaria decodes all four as known notifications (`crates/hermes-contract/src/events.rs:210`). The reducer has no arm for them, so a frame that arrives is ignored (`reducer.rs:523`).
+Talaria decodes all four as known notifications and keeps them in `Council` (`crates/talaria-core/src/session/council.rs`), which the reducer feeds in `note_council` and turns into one receipt when the turn ends. [The guide](terminal-ui.md#a-turn-that-asks-advisor-models-first) says what a person sees.
+
+Recorded from stock Hermes v1.1.1 on 2026-12-28 with three advisors:
+
+| Situation | What arrives |
+| --- | --- |
+| One round | `moa.progress` once per advisor with `refs_done` 1, 2, 3 of `refs_total` 3, in bursts about every five seconds; `moa.reference` with `index` 1, 2, 3 of `count` 3; `moa.phase`; `moa.aggregating`; then the answer |
+| An advisor that failed | Counted in `refs_done`. Its `moa.reference` text starts with `[failed: ` |
+| Esc while the advisors work | `moa.reference` for all of them, the unfinished ones with `[skipped: interrupted by user]`, then `moa.phase` and `moa.aggregating` with the aggregator's name although it is never asked, then `message.complete` with status `interrupted` |
+| The aggregator refuses | `message.complete` with status `error` |
+| The aggregator sends nothing | `message.complete` with status `complete`, outcome `completed` and `failure_reason: "empty_response"`. The text is Hermes's own notice |
+| A fallback model takes over | `status.update` with kind `fallback` after `moa.aggregating`. No second `moa.aggregating` names the new model |
+| Two advisors with one name | The same `label`. Only `index` tells them apart |
+| The advisors are asked again after a tool | A new round with the same four events. No field numbers the rounds, and the texts can be the same as before |
+| `/reasoning hide` | None of the four |
+
+No frame says which model wrote when Hermes's own call to the aggregator went to another route. A client cannot see that.
 
 ### Tool-output risk
 
@@ -236,7 +252,7 @@ For a matching session, the reducer withdraws approvals named in `request_ids`. 
 | `open_requests` | Canonical replies from Hermes v0.22.6 on | Restores outstanding requests from the snapshot, skipping `clarify` and duplicate prompt ids (`crates/talaria-core/src/session/snapshot.rs:175`) |
 | `session.replay_gap` | Yes, session stream, on overflow | Marks the session as needing resume |
 | `voice.interrupted` | Yes, after `voice.record` on this socket | Voice handler takes it |
-| MoA progress | Yes, when reasoning display is on | Ignores the known name |
+| MoA progress | Yes, when reasoning display is on | Counts the finished advisors, shows what they said and keeps one receipt (`crates/talaria-core/src/session/council.rs`) |
 | `tool.output_risk` | No | Nothing arrives |
 | `session.reclaimed` | Yes, as an empty-id broadcast | Dropped before the reducer |
 | `approval.cancelled` | Yes, as an empty-id broadcast | Routes by payload session id and withdraws approvals in that session (`crates/talaria-app/src/app.rs:11750`, `crates/talaria-core/src/session/prompts.rs:137`) |
@@ -285,11 +301,10 @@ Talaria's session stays in memory while a viewer is attached. Idle unload refuse
 
 These points were not settled by reading, or were not observed on a live gateway.
 
-- No live gateway was run. A zero count in the recorded frame logs does not prove a signal never arrives. The checked logs have no `notification.show`, `notification.clear`, `session.reclaimed`, `approval.cancelled`, `request.cancel`, `tool.output_risk`, `voice.interrupted`, or `moa.reference` / `moa.progress` / `moa.phase` / `moa.aggregating` line. They do contain `approval.request`, `approval.settled`, and one `clarify.request` (`fixtures/frames/approval.jsonl`, `fixtures/frames/clarification.jsonl`).
+- No live gateway was run. A zero count in the recorded frame logs does not prove a signal never arrives. The checked logs have no `notification.show`, `notification.clear`, `session.reclaimed`, `approval.cancelled`, `request.cancel`, `tool.output_risk` or `voice.interrupted` line. They do contain `approval.request`, `approval.settled`, and one `clarify.request` (`fixtures/frames/approval.jsonl`, `fixtures/frames/clarification.jsonl`).
 - One reading of `ConnectionService::open` treated the handshake `runtime.describe` as a second call. The source does not. The handshake calls it once. Only `open_with_dial` calls it again (`crates/talaria-app/src/connection.rs:160` and `connection.rs:182`).
 - At the installed tip, `gateway/plugin_command_choice.py` also calls `ask_viewer_result`. The body of that call was not read. Whether it sends another `clarify` server request, and on which sessions, is not settled.
 - Whether a second client, using the older `session.resume` with a `local-...` id, could make `stored_session_id` on `session.reclaimed` equal an id Talaria also holds was read as a possible argument to that old method. It was not executed. Talaria itself never inserts the older row.
-- Reasoning display defaults to on for policy source `tui` when the session flag is unset. A live session that has stored the flag as off was not observed. In that case MoA events are not published.
 - The exact text of each credit notice depends on account state in the credit tracker. The keys, levels, and kinds above are what the source builds. A live account was not queried.
 - `session.replay_gap` is what the fan-out writes on overflow. A live overflow was not captured. The reducer marks the session as needing resume and returns. What the screen shows after that was not traced past that return.
 
