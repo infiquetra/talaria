@@ -12,7 +12,8 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the yes for a session](DECISIONS.md#a-yes-for-the-session-starts-plans-and-swarms-from-talaria-itself), for
 [the final answer of a swarm](DECISIONS.md#a-swarm-stops-its-workers-when-only-the-share-for-the-final-answer-is-left), for
 [skills inside a prompt](DECISIONS.md#a-skill-inside-a-prompt-is-loaded-by-the-first-word-of-a-second-request), for
-[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so) and for
+[settings in the slash list](DECISIONS.md#the-slash-list-finds-the-settings-of-hermes-and-says-so), for
+[councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn) and for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect).
 
 ### A recording is seen and can be ended in every view
@@ -42,6 +43,10 @@ The search of the slash list [finds the settings of `/config`](../terminal-ui.md
 ### #888. Read the results of scheduled jobs in Talaria
 
 [The Inbox in `/cron`](../terminal-ui.md#finished-runs-in-the-inbox) lists the finished runs that Hermes keeps, with what is unread, opens them, and offers itself as a delivery target. The first message to a run asks before it turns the run into a chat.
+
+### #852. See what the advisor models said
+
+[A turn that asks advisor models first](../terminal-ui.md#a-turn-that-asks-advisor-models-first) counts them while they work, shows the first lines of each text and keeps one row. Ctrl+O has every text in full for as long as Talaria holds the session. Which model wrote after a fallback, and the advisors of subagents, are not known to a client.
 
 ### Signing out of a remote gateway, and a sign-in that ended on the server
 

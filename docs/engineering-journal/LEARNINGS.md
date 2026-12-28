@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A turn that Hermes calls completed can have no answer
+
+**Evidence.** Stock Hermes v1.1.1 ran a Mixture of Agents preset whose aggregator sent an empty reply. `message.complete` came with status
+`complete` and outcome `completed`, a `failure_reason` of `empty_response`, and Hermes's own notice as the text. In another recording
+`moa.aggregating` named a model that then refused, `status.update` with kind `fallback` followed, and a different model wrote the answer.
+`council_whose_aggregator_failed_says_no_final_answer` and `council_answered_by_a_backup_model_does_not_name_the_aggregator` in
+[`council.rs`](../../crates/talaria-core/tests/integration/council.rs) hold both.
+
+**Mechanism.** The status says how the loop of the agent ended, not whether a model wrote something. The name in `moa.aggregating` is the
+model that Hermes is about to ask, and it is sent after an interrupt too.
+
+**Generalizable rule.** Before a row says that somebody did something, look for the frame that says it happened. A frame that announces it is
+not enough, and `completed` has to be read together with `failure_reason`.
+
 ## 2026-12-28 — An agent that is refused at a resume goes on in Hermes
 
 **Evidence.** A runner was killed with `kill -9` while its worker used 10,000 tokens a second, and stock Hermes v1.1.1 went on with the
