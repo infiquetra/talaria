@@ -7909,10 +7909,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         if let Some(roles) = &view.model_roles {
+            let mut roles = std::borrow::Cow::Borrowed(roles);
+            if let Some(picker) = &roles.picker {
+                let hints = self.keymap.route_picker_hints(picker.provider().is_some());
+                roles.to_mut().footer = hints;
+            }
             self.open_overlay(Overlay::ModelRoles);
             let _ = self.terminal.draw_overlay(|area, buf| {
                 talaria_tui::model_roles::draw_model_roles_with_theme(
-                    roles,
+                    &roles,
                     area,
                     buf,
                     &self.theme.views,

@@ -333,8 +333,11 @@ impl ModelRolesState {
             }
             RolesInput::CatalogLoaded(catalog) => {
                 self.catalog = CatalogState::Ready(catalog);
-                if let Mode::Picker(picker) = &mut self.mode {
+                if let Mode::Picker(mut picker) = self.mode.clone() {
                     picker.refreshing = false;
+                    let last = self.picker_entries(&picker).len().saturating_sub(1);
+                    picker.cursor = picker.cursor.min(last);
+                    self.mode = Mode::Picker(picker);
                 }
                 Vec::new()
             }

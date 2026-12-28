@@ -8,6 +8,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
+use talaria_core::model_roles::{CURRENT_ROUTE, NOT_IN_LIST, NOT_SET_UP_MARK};
 use talaria_core::models::{NEW_SESSIONS_MARK, PickerRow, PickerView, RowKey};
 
 use super::{cut, paint, selection, style, width};
@@ -435,9 +436,11 @@ pub(super) fn draw(
 
 fn badge_token(badge: &str) -> crate::theme::surfaces::Token {
     match badge {
-        "current" | "listed ready" => t::PICKER_BADGE_CURRENT,
+        "current" | "listed ready" | CURRENT_ROUTE => t::PICKER_BADGE_CURRENT,
         "unavailable" => t::PICKER_BADGE_UNAVAILABLE,
-        "unknown" | "checking" | "needs setup" | "not listed" => t::PICKER_BADGE_UNKNOWN,
+        "unknown" | "checking" | "needs setup" | "not listed" | NOT_SET_UP_MARK | NOT_IN_LIST => {
+            t::PICKER_BADGE_UNKNOWN
+        }
         text if text.starts_with("rate-limited") => t::PICKER_BADGE_UNKNOWN,
         _ => t::PICKER_BADGE,
     }
