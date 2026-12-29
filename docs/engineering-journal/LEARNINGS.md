@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A short silence does not show that nothing was asked
+
+**Evidence.** `with_the_hermes_of_this_computer_every_page_asks_it_as_before` in
+[`remote_pages_tests.rs`](../../crates/talaria-app/src/app/remote_pages_tests.rs) failed once on the macOS runner with "/config never
+asked", and passed 48 of 48 times on a busy Linux machine. The test took 150 ms without a message for the end of the work. With the
+request held for 300 ms it fails every time with the same words.
+
+**Mechanism.** The first page finds the control socket, connects and names itself before it asks. All of that is one task that sends no
+message, so to the test a pause of the machine in there looks like a finished page.
+
+**Generalizable rule.** When a test says that something happens, wait for that thing with a long limit. Use a silence only for what must
+not happen, and hold the answer back to see that the test is right.
+
 ## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another
