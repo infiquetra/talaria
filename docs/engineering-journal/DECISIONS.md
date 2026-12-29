@@ -30,8 +30,7 @@ newest to the oldest. The two replies share no name for a message.
 7. **The older cells stay beside the session and not in it.** Scrollback, `/copy`, `/export` and prompts read the session, so they can't
    pick one up. The view gets both through one list that joins them ([`view.rs`](../../crates/talaria-core/src/session/older/view.rs)).
 
-**Where Talaria attaches without the history.** With `omit_messages`: the agents of a workflow when it attaches to them or looks after them,
-the second read of `talaria -p`, and what comes after an answer that was too large, which is a second try for a peek and for the first read
+**Where Talaria attaches without the history.** With `omit_messages`: the agents of a workflow, by its page and by the runner itself, the second read of `talaria -p`, and what comes after an answer that was too large, which is a second try for a peek and for the first read
 of `talaria -p`. When the link of such a session breaks, it is attached again in the same way, or the large answer would break the next one
 too. A peek then reads the last page of the stored transcript, up to three times if messages arrive meanwhile. Opening, resuming, rewinding
 and the first try of a peek ask for everything, since they show it. If Hermes sends the messages although nobody asked, they are used.

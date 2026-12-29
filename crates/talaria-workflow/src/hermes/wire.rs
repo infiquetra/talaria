@@ -172,7 +172,7 @@ impl LinkWire {
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    command=commands.recv()=>match command {Some(Control::Track(s,c))=>link.track(&s,c),Some(Control::Untrack(s))=>link.untrack(&s),Some(Control::Resync(s,c))=>link.resync(&s,c),Some(Control::Close)|None=>break},
+                    command=commands.recv()=>match command {Some(Control::Track(s,c))=>link.track_without_history(&s,c),Some(Control::Untrack(s))=>link.untrack(&s),Some(Control::Resync(s,c))=>link.resync(&s,c),Some(Control::Close)|None=>break},
                     event=inbound.recv()=>{
                         let Some(event)=event else{break;};
                         let mapped=match event {
