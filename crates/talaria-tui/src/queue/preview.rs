@@ -195,7 +195,7 @@ fn dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)
 }
 
-struct PreviewStyles {
+pub(super) struct PreviewStyles {
     label: Style,
     text: Style,
     selected: Style,
@@ -205,7 +205,7 @@ struct PreviewStyles {
 }
 
 impl PreviewStyles {
-    fn new(theme: &ViewStyles) -> Self {
+    pub(super) fn new(theme: &ViewStyles) -> Self {
         Self {
             label: theme.inline(t::QUEUE_LABEL, dim()),
             text: theme.inline(t::QUEUE_TEXT, dim()),
@@ -214,6 +214,10 @@ impl PreviewStyles {
             action: theme.inline(t::QUEUE_ACTION, dim()),
             overflow: theme.inline(t::QUEUE_OVERFLOW, dim()),
         }
+    }
+
+    pub(super) fn text(&self) -> Style {
+        self.text
     }
 
     fn row(&self, row: &QueuedRow) -> Style {
@@ -423,7 +427,6 @@ fn sender_text(name: &str, room: usize) -> String {
     }
 }
 
-/// The first line of a row's text with controls and direction marks made visible.
 fn first_line(row: &QueuedRow) -> String {
     first_words(&row.text)
 }
@@ -435,7 +438,7 @@ pub(super) fn first_words(text: &str) -> String {
 
 /// `prefix`, `text` and `suffix` in one line. The text gives way with `…` when they do not
 /// fit, and the suffix stays whole. The line leaves room for a label at the end of the line.
-fn body_line(
+pub(super) fn body_line(
     prefix: &str,
     text: &str,
     suffix: &str,

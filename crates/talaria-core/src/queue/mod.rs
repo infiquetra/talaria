@@ -7,6 +7,7 @@ mod intents;
 pub mod notices;
 pub mod reorder;
 mod skills;
+pub mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;

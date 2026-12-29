@@ -1251,3 +1251,45 @@ fn a_row_names_the_program_that_sent_it() {
     desk.list(&[]);
     assert!(desk.state.queue.view(true).sent_by.is_empty());
 }
+
+fn typed_cells(state: &SessionState, text: &str) -> usize {
+    let is_it = |cell: &&Cell| matches!(cell, Cell::User(user) if user.text == text);
+    state.cells().iter().filter(is_it).count()
+}
+
+/// A prompt that the person took back is forgotten, and what stands on the screen stays there.
+#[test]
+fn a_prompt_that_was_taken_back_is_forgotten_without_a_word() {
+    let mut state = SessionState::empty(SessionId::new(SESSION));
+    let submit = |id: &str| Event::Submit {
+        text: "hello".into(),
+        display: "hello".into(),
+        submission_id: id.into(),
+        attachments: Vec::new(),
+    };
+    update(&mut state, submit("s1"));
+    let cells = state.cells().len();
+    let dropped = Event::SubmitDropped {
+        submission_id: "s1".into(),
+    };
+    assert!(update(&mut state, dropped).is_empty());
+    assert_eq!(state.cells().len(), cells);
+    assert!(state.queue.ledger.is_empty());
+    // A turn that starts now is not taken for that prompt.
+    update(&mut state, ev(1, "message.start", json!({})));
+    assert_eq!(typed_cells(&state, "hello"), 1);
+}
+
+/// A session read again from Hermes learns of a prompt whose cell the screen already shows.
+#[test]
+fn a_prompt_on_the_screen_is_carried_into_a_session_read_again() {
+    let mut fresh = SessionState::empty(SessionId::new(SESSION));
+    talaria_core::session::reducer::restore_submit(&mut fresh, "hello", "hello", "s1", &[]);
+    assert_eq!(typed_cells(&fresh, "hello"), 1);
+    assert!(fresh.queue.ledger.contains_key(&SubmissionId("s1".into())));
+    let admitted = Event::SubmitDropped {
+        submission_id: "s1".into(),
+    };
+    update(&mut fresh, admitted);
+    assert_eq!(typed_cells(&fresh, "hello"), 1);
+}

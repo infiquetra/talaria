@@ -3471,7 +3471,7 @@ async fn refused_or_unknown_submit_tells_the_reducer_and_is_not_resent() {
         AppMessage::SubmitDone {
             submission_id: sends[0].1.clone(),
             outcome: ExecuteOutcome::Refused {
-                reason: "runtime_draining".to_string(),
+                reason: "invalid_params".to_string(),
             },
         },
     );
@@ -3479,7 +3479,7 @@ async fn refused_or_unknown_submit_tells_the_reducer_and_is_not_resent() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("Hermes refused the prompt (runtime_draining)."))
+            .any(|line| line.contains("Hermes refused the prompt (invalid_params)."))
     );
     assert!(!lines.iter().any(|line| line.contains("it will reconnect")));
 }
