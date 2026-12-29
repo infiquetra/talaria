@@ -13,6 +13,7 @@ mod fleet_steer;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
+mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
@@ -1316,6 +1317,8 @@ pub struct AppState {
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
+    /// Which ends of background work an alert has told.
+    end_alerts: Box<work_ends::Told>,
     /// The counters the status line shows.
     status_counts: StatusCounts,
     /// The foreground session's open requests.
@@ -1789,6 +1792,7 @@ impl AppState {
                 },
             ),
             attention_at: Instant::now(),
+            end_alerts: Box::default(),
             hub: AttentionHub::new(
                 FleetAttentionConfig {
                     bell: vec![
@@ -7140,17 +7144,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.session_id.clone());
     if previous_session.as_ref().map(|(id, _)| id) != foreground.as_ref() {
+        effects.extend(work_ends::leave(state));
         effects.extend(mcp_input(
             state,
             talaria_core::mcp::McpInput::Foreground(foreground),
         ));
     }
+    effects.extend(work_ends::alerts(state));
     for activity in crate::comforts::activities_between(
         &snapshot,
         &attention_snapshot(state),
         restored,
         state.attention_at,
     ) {
+        let is_end = work_ends::is_turn_end(&activity);
         let out = state.attention.observe(activity);
         if let Some(pane) = out.pane {
             effects.push(AppEffect::ReportPane(pane));
@@ -7163,11 +7170,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         if let Some(alert) = out.alert
             // A foreground alert shares the gate with the background ones, so two
             // sources never ring twice in a burst.
-            && let Some(alert) = state.hub.on_foreground_alert(alert, state.attention_at)
+            && let Some(alert) = work_ends::of_activity(state, is_end, alert)
         {
-            state
-                .attention
-                .record_admitted(state.attention_at, alert.kind);
             effects.push(AppEffect::Alert(alert));
         }
     }

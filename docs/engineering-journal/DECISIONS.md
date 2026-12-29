@@ -52,6 +52,29 @@ because no form of `session.list` has it. [`cost.rs`](../../crates/talaria-core/
 
 **Revisit when** `session.list` or an event has the cost.
 
+### One end of background work gives one alert
+
+**Decision.** A process that ends is seen twice: in the list that Talaria reads every five seconds, and in the turn that Hermes starts
+to report it. The alert for the process wins, because it says what happened.
+[`ends.rs`](../../crates/talaria-core/src/background/ends.rs) holds the rules.
+
+- **List first.** The process alerts, and the end of the turn that names it does not.
+- **Turn first.** Its alert waits for the list. The process then alerts for both. If its end earns no alert, for example because
+  `failed` is in no list, the waiting one goes out.
+- **The turn asks something.** That always alerts.
+- **An alert that the shared limit drops** was no alert, so the turn still gives one.
+
+**What is news.** An end that is seen while the list is read, or one of the last minute after a gap. The first list of a session only
+says what was over before. A process that the person or anyone else stopped is never news.
+
+**The text** has the program and one plain word after it. A command line can hold keys, addresses and names, and a desktop notification
+is readable for everybody who sees the screen.
+
+**Known gap.** Hermes names the process in the turn, and the fleet doesn't see that text. Who leaves the session between the two can
+get both alerts.
+
+**Revisit when** Hermes sends the end of a process as an event.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first

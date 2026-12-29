@@ -6,12 +6,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::side::RequestId;
 
 mod bg;
+mod ends;
 mod output;
 mod process;
 mod schedule;
 mod text;
 mod workflow;
 
+pub use ends::{EndAlerts, WorkEnd, program_of, reported_ends};
 pub use workflow::{
     RunIdentity, RunLink, WorkflowCommand, WorkflowProcess, WorkflowVerb, last_whole_line,
     started_run, summarize_event_line, workflow_command, workflow_process,
@@ -317,6 +319,12 @@ pub struct BackgroundWork {
     last_frame_ms: u64,
     wall_s: f64,
     overlay_output_dirty: bool,
+    /// Processes that the person asked to stop.
+    stopped: HashSet<ProcessId>,
+    /// When the last list was read.
+    listed_ms: Option<u64>,
+    /// Work that ended by itself, for the alerts.
+    ends: Vec<WorkEnd>,
 }
 
 impl BackgroundWork {

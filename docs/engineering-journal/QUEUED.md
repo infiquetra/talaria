@@ -61,10 +61,6 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-056. Alerts for background work
-
-- An alert when a background process or a `/bg` task ends. The signal exists and is dropped. S.
-
 #### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
 
 Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.

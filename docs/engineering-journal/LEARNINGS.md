@@ -32,6 +32,19 @@ with `cost_status: "unknown"`. A plan has `0.0`, `included` and the source `none
 **Generalizable rule.** Read a number together with the field that says how it came about. Without that field, a zero is not a
 measurement.
 
+## 2026-12-29 — The end of a process and the turn that reports it come in either order
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A process that ended was in `process.list` after 0.02 to 0.06 s. With
+`notify_on_complete`, a turn that reports it began about 3.3 s later. Talaria reads the list every 5 s, so it can see the whole turn before the end.
+A stopped process has `completion_reason: "killed"`, no turn, and no word of who stopped it. A `/bg` task that the provider refused
+comes back as an ordinary answer.
+`one_end_gives_one_alert_in_either_order` in
+[`background_ends.rs`](../../crates/talaria-core/tests/integration/background_ends.rs) and the tests of
+[`work_ends.rs`](../../crates/talaria-app/src/app/work_ends/tests.rs) hold both orders.
+
+**Generalizable rule.** When two sources tell of one event, decide which one speaks and let the other wait for it. Don't rely on
+the order that the clock usually gives.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right

@@ -51,6 +51,8 @@ mod automation_snapshot;
 mod background_bg;
 #[path = "integration/background_clock.rs"]
 mod background_clock;
+#[path = "integration/background_ends.rs"]
+mod background_ends;
 #[path = "integration/background_model.rs"]
 mod background_model;
 #[path = "integration/background_output.rs"]

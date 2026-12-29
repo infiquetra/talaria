@@ -540,6 +540,12 @@ after the fleet link comes up stay quiet while the fleet lists its rows, so a re
 window skipped. One rate limit covers every alert, foreground and background: two alerts less than two seconds apart pass only when the second one is more urgent (needs
 you, then failed, then done), and a dropped alert is not repeated later.
 
+Background work of a session that you have open alerts by the same lists and the same limit. A background process or a `/bg` task that ends well is `done`, if it ran at
+least `done_after_seconds`; one that fails is `failed` at once. The alert says only the program, for example "cargo test ended with 1", and never an option, a value, an address or a
+path. Hermes doesn't tell whether a `/bg` task succeeded, so it "ended". There is no alert for a process that was stopped, for one that was over when you opened the
+session, and none for an end older than a minute that Talaria only learns of after a reconnect. When Hermes starts a turn to report the end,
+that turn does not alert a second time. Talaria reads the processes of the session in front only; those of others alert when you go back within a minute.
+
 `[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
 or `off`; auto prefers Herdr. `direction` is `auto`, `right`, or `down`; auto splits right
 when the pane is at least 120 columns and twice as wide as it is tall, otherwise down.

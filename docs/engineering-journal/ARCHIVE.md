@@ -28,6 +28,11 @@ also those of the composer's own steer.
 [A column of the fleet view](../terminal-ui.md#what-the-sessions-have-cost), filled from
 [the list of the dashboard](DECISIONS.md#a-cost-in-the-fleet-is-shown-only-when-hermes-stands-by-it).
 
+### The rest of I-056. An alert when background work ends
+
+[By the lists of `[notifications]`](../configuration.md#notifications). The signal was there and nobody took it. The work was in
+[one alert for one end](DECISIONS.md#one-end-of-background-work-gives-one-alert).
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
