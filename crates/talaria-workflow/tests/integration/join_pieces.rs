@@ -99,6 +99,7 @@ impl Fixture {
             check: check.map(str::to_owned),
             branch: "joined/one".into(),
             find_failing: false,
+            merges: Vec::new(),
         }
     }
     pub(crate) fn records(&self) -> PathBuf {

@@ -165,11 +165,6 @@ names the bound keys. S.
 `worktrees prune` keeps such a folder, although it knows that all files in it have landed. It could remove it once that commit is in
 `HEAD`. It deletes files, so the last look has to be right before that. S.
 
-#### The work an assignment starts from
-
-A conflict can name an agent that never touched the file, when that agent stands on Talaria's merge of others (`join/pieces.rs`,
-`own_changes`). S.
-
 #### The joined work of a swarm after `git gc --prune=now`
 
 If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`

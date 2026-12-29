@@ -24,6 +24,7 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 ### Small gaps of swarms and workflows
 
 - The hints and questions below the [agents of a run](../workflows/progress-view.md) name the bound keys at every width.
+- A conflict names [who changed the file](../workflows/joining.md#join-the-work), and not who only stands on Talaria's merge of it.
 
 ### #854. See, correct and remove what Hermes has learned
 
