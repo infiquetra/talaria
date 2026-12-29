@@ -90,7 +90,7 @@ fn each_hook_has_one_line_or_three() {
         row.ends_with("not allowed yet, no executable file found"),
         "{text}"
     );
-    assert!(text.contains(NO_FILE), "{text}");
+    assert!(text.contains(NO_FILE_IN_LIST), "{text}");
     assert!(text.contains(NOT_SHOWN), "{text}");
     assert!(wide[22].contains("Ctrl+N add"), "{text}");
     assert_eq!(wide[23], "", "the voice row is free");

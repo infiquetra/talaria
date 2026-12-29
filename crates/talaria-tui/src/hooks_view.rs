@@ -9,8 +9,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Widget};
 use talaria_core::hooks::{
-    Choice, Draft, Edit, HALF_A_MINUTE, Held, Hook, HooksInput, HooksKey, HooksState, NO_FILE,
-    NOT_SHOWN, Part, Phase, Question, event_text, seconds, takes_tools, visible,
+    Choice, Draft, Edit, HALF_A_MINUTE, Held, Hook, HooksInput, HooksKey, HooksState,
+    NO_FILE_IN_LIST, NOT_SHOWN, Part, Phase, Question, event_text, seconds, takes_tools, visible,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -543,7 +543,7 @@ fn list(state: &HooksState, width: u16, room: usize, styles: &Styles<'_>, keymap
     }
     let mut below = vec![Line::default()];
     if hooks.iter().any(|hook| !hook.has_file) {
-        below.extend(prose(NO_FILE, width, styles.muted()));
+        below.extend(prose(NO_FILE_IN_LIST, width, styles.muted()));
     }
     below.extend(prose(HALF_A_MINUTE, width, styles.muted()));
     below.extend(prose(NOT_SHOWN, width, styles.muted()));
