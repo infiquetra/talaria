@@ -60,7 +60,11 @@ talaria --resume <id>
 
 Type `/resume` in Talaria to open the session picker. When Hermes supports folder filtering, the picker starts in this folder. Press Right to see all folders and Left to return. The list shows each session's folder, branch and last activity when available. Select a session to see its first prompt and last reply. When the list is longer than the window, a line below it says which rows you see, such as `Rows 5–20 of 63 · More above · More below`.
 
-Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing. On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
+Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing.
+
+When you stop typing, Hermes also looks through what was said. Below the titles, under "In messages, in all folders", you see the conversations that have your words in a message, each with the line they were found in. Enter opens one like any other row. [Find a conversation by what was said in it](terminal-ui.md#find-a-conversation-by-what-was-said-in-it) says what counts as a hit.
+
+On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
 
 Press `s` in the picker to see the conversations of Claude Code, and `s` again for those of Codex. You can read the end of one and [go on with a copy of it in Hermes](coming-from-other-agents.md#go-on-with-an-old-conversation).
 

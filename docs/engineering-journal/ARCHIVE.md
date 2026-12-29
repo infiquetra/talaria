@@ -10,7 +10,8 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
-[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none) and for
+[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### I-088. Choose the provider of a toolset and enter its key
@@ -19,6 +20,11 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
+
+### I-131. Find a session by words in its messages
+
+The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
+stand below the titles, each with the line that it was found in. What is left of I-131 stays in [QUEUED.md](QUEUED.md#can-be-built-now).
 
 ### I-029. Stage or discard one hunk in `/changes`
 

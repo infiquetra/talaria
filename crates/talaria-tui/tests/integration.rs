@@ -279,6 +279,8 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+#[path = "integration/session_picker_found.rs"]
+mod session_picker_found;
 
 #[path = "integration/session_picker_foreign.rs"]
 mod session_picker_foreign;

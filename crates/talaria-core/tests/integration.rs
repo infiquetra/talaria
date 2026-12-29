@@ -299,6 +299,8 @@ mod permissions_saved_rules;
 mod permissions_state;
 #[path = "integration/picker_state.rs"]
 mod picker_state;
+#[path = "integration/picker_words.rs"]
+mod picker_words;
 #[path = "integration/pin_literals.rs"]
 mod pin_literals;
 #[path = "integration/presence.rs"]

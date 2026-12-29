@@ -768,6 +768,11 @@ mod tests {
             assert!(!route.contains(['?', '%']) && route.starts_with("/api/learning/"));
             assert!(!flight_route(&format!("/api/learning/{query}")).1);
         }
+        // What a person looks for, and what was said about it.
+        assert_eq!(
+            flight_route("/api/sessions/search?q=zebra%20deploy&limit=100"),
+            ("/api/sessions/*", false)
+        );
         // A neighbouring route that nobody registered stays hidden whole.
         assert_eq!(flight_route("/api/analytics/other"), ("/[redacted]", false));
     }

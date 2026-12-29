@@ -215,6 +215,24 @@ the exact text, including anything secret in it. The new session is an ordinary 
 you open it, its history is recorded like that of any other session. So is a read-only import that you open.
 To remove them, delete both sessions in Hermes.
 
+### What you search for
+
+A search in the [session picker](terminal-ui.md#find-a-conversation-by-what-was-said-in-it) goes to your
+Hermes gateway and nowhere else. Hermes looks through the stored messages of your profiles. Talaria keeps the
+lines that it finds only while the picker is open. The request for them is recorded with its name, without
+your words and without the answer.
+
+A flight recording with `mode = "full"` keeps what you type and what is on the screen. So your words are in
+it, also in the request for the titles, and the lines you saw can be in its screen playback and images, as
+titles are. Set `cast = false` and `snapshots = false` to leave the playback and the images out.
+
+A line can come from any message, also from a web page that a tool read. Talaria shows control characters
+as stand-ins and hides what looks like a credential. It can't know every secret: a password in an ordinary
+sentence is shown.
+
+Hermes writes a warning into its own log when a search takes longer than a second, and that line has your
+words.
+
 ## Before you share anything
 
 A clip from `talaria flight clip` is a recording of your screen. Only credentials are removed from it. Prompts, replies, tool

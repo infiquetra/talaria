@@ -7,6 +7,7 @@
 
 mod approval_news;
 pub mod choice;
+mod find_words;
 mod fleet_costs;
 pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
@@ -3743,6 +3744,8 @@ pub enum AppEffect {
         generation: u64,
         profiles: Vec<String>,
     },
+    /// The next step of the search in the messages.
+    FindWords(talaria_core::directory::words::WordsEffect),
     /// Read or copy a conversation of another program for this picker.
     OldConversation {
         picker: u64,
@@ -13630,6 +13633,7 @@ fn picker_effects(
                     profiles: picker.served_profiles().to_vec(),
                 });
             }
+            PickerEffect::Words(effect) => effects.push(AppEffect::FindWords(effect)),
             PickerEffect::PutAway(order) => {
                 let (sent, effect) = put_away::send(state, *order);
                 let sent = PickerInput::PutAway(Box::new(sent));
@@ -20706,6 +20710,7 @@ struct Executor {
     /// Whether the side connection is open.
     side_open: Arc<AtomicBool>,
     old_conversations: crate::foreign_sessions::ForeignService,
+    searches: find_words::Searches,
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
@@ -20843,6 +20848,7 @@ impl Executor {
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
             old_conversations: crate::foreign_sessions::ForeignService::default(),
+            searches: find_words::Searches::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
             folder_looks: crate::cd_folders::FolderLooks::default(),
@@ -24353,6 +24359,7 @@ fn apply<S: Screen>(
                 generation,
                 profiles,
             } => put_away::spawn_list(executor, state, generation, profiles),
+            AppEffect::FindWords(effect) => find_words::spawn(executor, state, effect),
             AppEffect::OldConversation { picker, effect } => {
                 spawn_old_conversation(executor, state, picker, *effect);
             }

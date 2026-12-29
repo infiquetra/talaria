@@ -1422,6 +1422,42 @@ The dry-run command presents the same review without making changes. Selecting a
 opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
 on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
+## Find a conversation by what was said in it
+
+Press `/` in `/resume` and type a word or two that you remember. The titles are filtered with each
+key, as before. When you stop typing for a moment and there are at least three letters or digits,
+Hermes searches the messages too, and what it finds comes below the titles:
+
+```text
+ In messages, in all folders (2)
+     Pipeline trouble                                          1d
+     You: …the marmalade zebra stopped the deploy on Friday…
+     Old rollout · archived                                    4w
+     Hermes: The deploy of zebra is finished, all four hosts answer.
+```
+
+- **The line below a title** is from the message that has your words, and they stand out in it. It
+  says who wrote it: you, Hermes, or a tool. When the line does not fit, it is cut around the words.
+- **"Not all words"** before a line means that not every word you typed is in the line that Hermes
+  sent. If no message has all your words, Hermes answers with messages that have some of them. If a
+  message is long and the words are far apart, it shows only one of the places.
+- **A word finds everything that begins with it**: `deploy` finds `deployment`. Put words in double
+  quotes to find them side by side.
+- **In all folders.** The titles can be those of this folder only. Hermes does not say in which folder
+  a message was found, so this part always covers all folders. The profile filter works for both.
+- **No conversation is listed twice.** One that is among the titles stays there. Archived
+  conversations are found too and say so. Runs of scheduled jobs, of other agents and of programs are
+  left out, as they are in no list of conversations. In the list of archived conversations, `/`
+  searches the titles only.
+- **There can be more.** Hermes gives the best 100 for a profile. The heading then says "there may be
+  more"; type another word to narrow it.
+
+The titles never wait for the messages, and the row that you selected stays selected when others come
+in. If a profile has more titles than are loaded, Down loads them first and goes on into this part
+then. A gateway without this search gets one line, "Messages not searched", and all else works as
+before. A [remote gateway](remote-gateways.md) searches its own conversations in the same way.
+[Privacy](privacy.md#what-you-search-for) says where your words go.
+
 ## End or archive a session
 
 A session stays open in Hermes when you leave it, so that it can go on working. Two things take it

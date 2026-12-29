@@ -412,6 +412,28 @@ pub async fn archived_sessions(
     .await
 }
 
+/// The conversations of a profile with these words in their messages, titles or ids.
+pub async fn search_sessions(
+    cfg: &RemoteConfig,
+    store: &TokenStore,
+    profile: &str,
+    words: &str,
+) -> Result<Value, RemoteError> {
+    request_authenticated(
+        cfg,
+        store,
+        "GET",
+        &crate::search_api::path(words),
+        None,
+        http::Limits {
+            max_body: crate::search_api::MAX_BODY,
+            deadline: crate::search_api::DEADLINE,
+            profile: Some(profile),
+        },
+    )
+    .await
+}
+
 pub(crate) async fn request_authenticated(
     cfg: &RemoteConfig,
     store: &TokenStore,

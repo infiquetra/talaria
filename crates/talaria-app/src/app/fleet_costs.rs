@@ -86,7 +86,12 @@ pub(super) fn look(state: &mut AppState) -> Vec<AppEffect> {
                 now.uncounted = !now.runs && !counted;
                 return !now.runs;
             }
-            // A short turn shows only in the number of messages.
+            // A short turn shows only in the number of messages. One more is the prompt of a turn
+            // that begins; it counts as soon as the answer is there as well.
+            if !before.uncounted && now.messages == before.messages + 1 {
+                now.messages = before.messages;
+                return false;
+            }
             now.uncounted = before.uncounted && !counted;
             !now.runs && counted && !before.uncounted
         });
