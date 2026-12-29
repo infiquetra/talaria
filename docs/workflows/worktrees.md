@@ -573,6 +573,12 @@ To remove it, Talaria moves the folder aside, looks at every file again, puts it
 them, and lets Git remove it without `--force`. So Git looks once more, too. If something has changed by then, the
 branch and the index go back to what they were, and the folder to its place.
 
+When the last folder of a run goes, the branches with the joined work of its swarms go too, and what Talaria had
+[held for them](swarms.md#when-a-swarm-changes-files). A branch stays, and the output says why, if `HEAD` does not
+contain it, a folder has it checked out, or somebody has moved it. That is so with `--force` as well. Joined work that no
+branch has, because somebody deleted it, stays held without `--force`. With it, the output names the commit and the
+command that brings it back. A branch that stayed is yours: Talaria does not delete it later, also when you have merged it.
+
 ### Commits and branches
 
 A commit that the agent took back, for example with `git reset` or `git commit --amend`, does not keep
@@ -651,8 +657,9 @@ A worktree is removed only when all of this holds:
   and commits on no branch go with the folder and are named in the output. A folder that is gone
   keeps its worktree when only Git's data for it still names a commit or a staged file.
 - The folder still has the branch the run made for it checked out. A folder an agent switched
-  to another branch, or to no branch, is kept, so the only branch prune ever deletes is the
-  worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>`, with `git branch -d`.
+  to another branch, or to no branch, is kept, so the only branches prune ever deletes are the
+  worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>` and, with the last folder of a run, those with the
+  joined work of its swarms, which `HEAD` then has.
 - No saved branch exists for it (`…-saved`, `…-saved-2` and so on), except one with exactly the files that have
   landed. Saved branches are never deleted or moved. The output names the ones that stay.
 

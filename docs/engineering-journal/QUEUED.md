@@ -160,11 +160,6 @@ One comment review, after a preview and a yes. Applying fixes is covered by `/se
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
 names the bound keys. S.
 
-#### The joined work of a swarm after `git gc --prune=now`
-
-If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`
-could hold the newest joined commit. S, last in the order.
-
 ### Records and tests
 
 #### I-169. Status command input: cache and context, version 3

@@ -512,8 +512,10 @@ mod tests {
                 let saved = format!("branch {}-saved kept: ", Story::branch(at + 1));
                 assert!(entries[at].kept_branches[0].starts_with(&saved));
             }
+            // With the last folder nothing needs the joined line any more.
+            let joined = story.play.branch.clone().unwrap();
             assert_eq!(entries[0].deleted_branches, [Story::branch(1)]);
-            assert_eq!(entries[1].deleted_branches, [Story::branch(2)]);
+            assert_eq!(entries[1].deleted_branches, [Story::branch(2), joined]);
 
             let removed = story.removes(rule, false);
             for (removed, entry) in removed.iter().zip(&entries) {
@@ -529,10 +531,7 @@ mod tests {
             let saved = [1, 2].map(|number| format!("refs/heads/{}-saved", Story::branch(number)));
             assert_eq!(
                 story.refs(),
-                format!(
-                    "refs/heads/main\nrefs/heads/talaria/swarm/run1-1\n{}\n{}",
-                    saved[0], saved[1]
-                )
+                format!("refs/heads/main\n{}\n{}", saved[0], saved[1])
             );
             for (saved, piece) in saved.iter().zip(&story.landed.pieces) {
                 assert_eq!(git(&story.play.repo, &["rev-parse", saved]), piece.all);
@@ -647,6 +646,11 @@ mod tests {
                 assert!(told.contains(why), "{what}: {told}");
                 assert_eq!(before, story.seen(0), "{what}");
             }
+            // The joined work is held as long as one folder is there.
+            assert!(
+                story.refs().contains("refs/talaria/swarm/run1/1/"),
+                "{what}"
+            );
         }
         let story = Story::before_the_merge();
         let commit = story.commit(0).to_owned();
@@ -837,6 +841,138 @@ mod tests {
                 fs::remove_file(first.join("docs/z.txt")).unwrap();
                 assert_eq!(before, story.seen(0), "{what}");
             }
+        }
+    }
+
+    #[test]
+    fn work_goes_on_from_what_was_joined_without_its_branch() {
+        let mut play = play();
+        let start = play.tip.clone();
+        for number in 1..4 {
+            write(
+                &begins(&play, number),
+                ["a", "b", "ui/c"][number - 1],
+                "new\n",
+            );
+        }
+        let clean_up = |play: &Play| {
+            git(
+                &play.repo,
+                &["branch", "-q", "-D", play.branch.as_ref().unwrap()],
+            );
+            git(&play.repo, &["gc", "-q", "--prune=now"]);
+        };
+        for number in 1..4 {
+            let work = ends(&play, number, &start);
+            play.lands(vec![work]);
+            clean_up(&play);
+        }
+        let files = ["a", "b", "ui/c", "other"];
+        let there = files.map(|file| git(&play.repo, &["show", &format!("{}:{file}", play.tip)]));
+        assert_eq!(there, ["new", "new", "new", "start"]);
+        // Only the newest is held. It has the others.
+        let refs = git(
+            &play.repo,
+            &["for-each-ref", "--format=%(refname)", "refs/talaria"],
+        );
+        assert_eq!(refs, format!("refs/talaria/swarm/run1/1/{}", play.tip));
+    }
+
+    /// An older version held joined work by the branch alone.
+    #[test]
+    fn a_run_that_goes_on_holds_what_was_joined_before() {
+        let story = Story::before_the_merge();
+        let tip = &story.landed.tip;
+        let name = format!("refs/talaria/swarm/run1/1/{tip}");
+        git(&story.play.repo, &["update-ref", "-d", &name]);
+        story.provider().hold_joined().unwrap();
+        assert!(story.refs().contains(&name));
+        // One without a swarm has nothing to hold.
+        fs::remove_file(story.play.run.join(crate::swarm::board::FILE)).unwrap();
+        git(&story.play.repo, &["update-ref", "-d", &name]);
+        story.provider().hold_joined().unwrap();
+        assert!(!story.refs().contains(&name));
+    }
+
+    #[test]
+    fn joined_work_that_head_does_not_have_outlives_the_folders() {
+        let joined = "talaria/swarm/run1-1";
+        for rule in [Rule::Force, Rule::Safe] {
+            // Nobody has merged it.
+            let story = Story::before_the_merge();
+            if rule == Rule::Safe {
+                story.removes(Rule::Force, false);
+            }
+            let kept = format!("branch {joined} kept: 2 commits not contained in");
+            for dry_run in [true, false] {
+                if let Some(entry) = story.removes(rule, dry_run).last() {
+                    let told = entry.kept_branches.join("; ");
+                    assert!(told.contains(&kept), "{told}");
+                    assert!(!entry.deleted_branches.iter().any(|name| name == joined));
+                }
+            }
+            assert!(story.refs().contains(&format!("refs/heads/{joined}")));
+            assert!(!story.refs().contains("refs/talaria/"));
+            // There is no folder any more whose line could say that the branch goes.
+            story.merge();
+            assert!(story.removes(rule, false).is_empty());
+            assert!(story.refs().contains(&format!("refs/heads/{joined}")));
+        }
+
+        // The branch is gone, and only the ref of the run has it.
+        let story = Story::before_the_merge();
+        git(&story.play.repo, &["branch", "-q", "-D", joined]);
+        let entries = story.removes(Rule::Force, false);
+        let told = entries[1].discarded.join("; ");
+        let restores = format!("(git branch <name> {} restores it)", story.landed.tip);
+        assert!(told.contains(&restores), "{told}");
+        assert!(!story.refs().contains("talaria/swarm"));
+
+        // Without a folder nobody would hear of it. It stays until `HEAD` has it.
+        let held = format!("refs/talaria/swarm/run1/1/{}", story.landed.tip);
+        git(&story.play.repo, &["update-ref", &held, &story.landed.tip]);
+        assert!(story.removes(Rule::Force, false).is_empty());
+        assert!(story.refs().contains(&held));
+        story.merge();
+        assert!(story.removes(Rule::Safe, false).is_empty());
+        assert!(!story.refs().contains(&held));
+    }
+
+    #[test]
+    fn a_joined_branch_that_somebody_uses_outlives_the_folders() {
+        for (what, change, why) in [
+            (
+                "checked out",
+                &["checkout", "-q", "talaria/swarm/run1-1"] as &[&str],
+                "a folder has it checked out",
+            ),
+            (
+                "moved",
+                &["branch", "-q", "-f", "talaria/swarm/run1-1", "HEAD~1"],
+                "somebody has moved it",
+            ),
+        ] {
+            let story = Story::new();
+            // Of another run, or of a person who has thought of the same name.
+            let others = [
+                "talaria/swarm/run1-x",
+                "talaria/swarm/run1-1-x",
+                "talaria/swarm/run2-1",
+            ];
+            for name in others {
+                git(&story.play.repo, &["branch", "-q", name]);
+            }
+            git(&story.play.repo, change);
+            let entries = story.removes(Rule::Safe, false);
+            let told = entries[1].kept_branches.join("; ");
+            assert!(told.contains(why), "{what}: {told}");
+            for name in ["talaria/swarm/run1-1"].iter().chain(&others) {
+                assert!(
+                    story.refs().contains(&format!("refs/heads/{name}\n")),
+                    "{name}"
+                );
+            }
+            assert!(!story.refs().contains("refs/talaria/"));
         }
     }
 }

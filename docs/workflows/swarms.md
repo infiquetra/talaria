@@ -447,9 +447,10 @@ checkout and your branches stay as they are, and nothing is pushed.
 - **If you check that branch out, commit on it, or rebase or bisect it** while the swarm works, it stays as it is. The
   next work goes to a new branch with `-2` behind the name, which has everything that was joined before. The result
   names the one that counts.
-- **If you delete it,** nothing is lost, unless you also clean up Git's store with `git gc --prune=now`: the next work
-  that is joined makes it again with everything. If nothing more is joined, `git branch <name> <commit>` with the
-  `commit` of the result brings it back.
+- **If you delete it,** nothing is lost, also when you clean up Git's store with `git gc --prune=now` afterwards: Talaria
+  holds the newest joined commit with a ref of its own, under `refs/talaria/swarm/<run-id>/`. The next work that is joined
+  makes the branch again with everything. If nothing more is joined, `git branch <name> <commit>` with the `commit` of the
+  result brings it back.
 
 Without [checks](#checks-on-the-joined-work), nothing tests the joined work, and the result says so. Look at the branch and
 run your tests before you merge it.
@@ -467,8 +468,8 @@ cargo run -p talaria-workflow --features fake-gateway --example swarm_files
 ```
 
 When you have merged the branch, [`talaria workflow worktrees prune`](worktrees.md#uncommitted-files-that-have-landed)
-removes the folders whose work is in it, also those with uncommitted files, unless somebody changed one since. The
-branches with saved work stay.
+removes the folders whose work is in it, also those with uncommitted files, unless somebody changed one since. With the
+last folder the branch goes too, and the ref that held its commit. The branches with saved work stay.
 [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone
 and names its branch.
 

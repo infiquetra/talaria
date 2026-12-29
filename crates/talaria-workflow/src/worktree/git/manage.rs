@@ -732,7 +732,7 @@ fn goes_too(folder: &Path, build_output: usize) -> Vec<String> {
     lines
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(super) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
@@ -979,7 +979,7 @@ pub(super) fn head_of(folder: &Path) -> Result<String, String> {
 
 /// Commits reachable from `tips` that the source checkout's HEAD does not contain, without the
 /// `merges` Talaria made.
-fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, String> {
+pub(super) fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, String> {
     let args = [&["rev-list"], tips, &["--not", "HEAD"]].concat();
     let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
     let commits = text(repo, &args)?;
@@ -991,7 +991,7 @@ fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, Stri
 
 /// Delete `branch` when HEAD has the work on it. Git's safe form also refuses one that ends in a
 /// merge Talaria made, whose work can be in HEAD without that merge.
-fn delete_merged(repo: &Path, branch: &str, merges: &[String]) -> Result<(), String> {
+pub(super) fn delete_merged(repo: &Path, branch: &str, merges: &[String]) -> Result<(), String> {
     let tip = branch_tip(repo, branch)?.unwrap_or_default();
     let only_ours = merges.contains(&tip) && unmerged(repo, &[&tip], merges)? == 0;
     let flag = if only_ours { "-D" } else { "-d" };
@@ -1713,7 +1713,7 @@ impl GitWorktrees {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
-        let entries: Vec<CleanupEntry> = (self.owned(&repo).into_iter())
+        let mut entries: Vec<CleanupEntry> = (self.owned(&repo).into_iter())
             .map(|(file, side)| {
                 let mut reasons = veto(&repo, &side.branch);
                 let folder = root.join(side.call());
@@ -1735,12 +1735,20 @@ impl GitWorktrees {
                 }
             })
             .collect();
-        if !dry_run
-            && entries
-                .iter()
-                .all(|entry| entry.action == CleanupAction::Removed)
-        {
-            self.holds_nothing(&repo)?;
+        let goes = [CleanupAction::Removed, CleanupAction::WouldRemove];
+        if entries.iter().all(|entry| goes.contains(&entry.action)) {
+            let is_told = !entries.is_empty();
+            let rest = self.without_folders(&repo, rule == Rule::Force, dry_run, is_told);
+            match (rest, entries.last_mut()) {
+                (Ok(rest), Some(last)) => {
+                    last.deleted_branches.extend(rest.deleted);
+                    last.kept_branches.extend(rest.kept);
+                    last.discarded.extend(rest.discarded);
+                }
+                (Err(why), Some(last)) => (last.kept_branches)
+                    .push(format!("cannot tell what is left of joined work: {why}")),
+                (rest, None) => drop(rest?),
+            }
         }
         Ok(entries)
     }

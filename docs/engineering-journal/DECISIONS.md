@@ -27,6 +27,17 @@ landed files says nothing new. The branch stays either way, and the output names
 
 **Revisit when.** People report folders that stay although everything in them has landed.
 
+### A ref holds the newest joined commit of a swarm
+
+**Decision.** The branch of a swarm belongs to the person, who may delete it while the swarm works. The newest joined commit now also
+has a ref under `refs/talaria/swarm/<run>/`, like the commits of a failed check. A resume sets it for a run that an older version began.
+So `git gc --prune=now` takes nothing that the next piece needs.
+
+**What is left afterwards.** With the last folder of a run, these refs go, and so do the branches of its joined work if `HEAD` has
+them, no folder has them checked out and nobody has moved them. In every other case they stay, with `--force` too, and the output
+says why. Joined work that no branch has keeps its ref. Only `--force` lets go of it, and names the commit. So only `…-saved` branches
+are left of a run whose work was merged.
+
 ## 2026-12-28
 
 ### An edit of a memory finds its own entry again, or none
