@@ -67,6 +67,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- `/changes` opens the worktree that the session works in: after `talaria -w`, where it said that Hermes had not reported a folder, and after a `/cd` into a worktree, where it showed the main checkout. When it may not open the folder, it now names it and says why.
 - `approvals: …` in the status line is true again within seconds when the mode of the profile is [changed somewhere else](docs/terminal-ui.md#when-approvals-change-somewhere-else): in another window, in Hermes Desktop, with `hermes config set` or by hand. Before, it could say `smart` or `manual` until the end of the next turn while Hermes no longer asked. A change to `off` from outside also gives one line in the conversation, and `/permissions log` names each such change.
 - When your administrator manages the approval mode, `/permissions` says so. Before, it said that the connection may not change settings.
 

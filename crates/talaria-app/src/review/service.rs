@@ -226,6 +226,7 @@ impl ReviewService {
                 let generation = client.generation();
                 let roots = roots.clone();
                 tokio::spawn(async move {
+                    let roots = locate::with_their_repositories(&git, &roots).await;
                     let params = session_worktrees::Params {
                         session_id: row.session_id,
                         profile: None,
@@ -259,6 +260,7 @@ impl ReviewService {
                 };
                 let roots = roots.clone();
                 tokio::spawn(async move {
+                    let roots = locate::with_their_repositories(&git, &roots).await;
                     let target = locate::open_checkout(&git, &roots, row, &checkout).await;
                     tx.send(ReviewInput::CheckoutOpened(target));
                 });

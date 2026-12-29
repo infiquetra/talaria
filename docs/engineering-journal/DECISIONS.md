@@ -4,6 +4,20 @@
 
 ## 2026-12-29
 
+### `/changes` follows the folder that the session works in, inside the repositories of the launch folder
+
+**Decision.** `/changes` opens the folder of the last `/cd`, and else the one that the session was opened with. A record of a worktree
+counts only while the session works in that worktree. The repositories that may be reviewed are those of the launch folder: its checkout
+and, when it is a linked worktree, the main checkout ([`locate.rs`](../../crates/talaria-app/src/review/locate.rs)).
+
+**Why the main checkout as well.** `talaria -w` starts in a worktree, so the launch folder and its checkout were not in the list of
+repositories, and nothing opened. Git has to name the two as each other's, so a `.git` file that points into a strange repository opens
+nothing. A folder that Hermes reports and that is in none of them stays closed, and `/changes` says which folder that is.
+
+**Rejected.** Trusting the folder that Hermes reports; it can be any folder, and Git runs what a repository's configuration names.
+
+**Revisit when.** A session can work in several repositories at once.
+
 ### A folder goes without `--force` when all its files have landed
 
 **Decision.** `worktrees prune`, and `worktrees remove` without `--force`, take a folder with uncommitted files when each of them is
