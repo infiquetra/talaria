@@ -19,11 +19,6 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
-#### Load the older part of a long session
-
-The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
-pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria uses it for subagents already. M.
-
 #### The prompt of a turn that began in the moment of the attach
 
 After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
@@ -34,11 +29,6 @@ when no message has its `input_id`. S.
 #### I-036. Mark what finished while Talaria was closed
 
 Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
-
-#### I-077. Attach without loading the whole history
-
-Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
-where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
 #### I-071. Models of delegated tasks
 

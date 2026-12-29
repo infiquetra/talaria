@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — The id of a row does not say which message it is
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, one session, read with `session.transcript` after 60 and again after 400 turns. Of 120 messages
+that had a `row_id` in the first reading, 13 had another one in the second, with the same role, time and text. At 400 turns
+`session.resume` showed 680 messages, and 62 of them, all rows of tools, had no id at all. By role, time and tool call all 680 were found
+among the 895 rows of the transcript, and no such name occurred twice.
+`rows_on_both_sides_of_one_seam_are_never_put_in_an_order` and its neighbours in
+[`older_history.rs`](../../crates/talaria-core/tests/integration/older_history.rs) hold the cases in which two such lists don't meet.
+
+**Mechanism.** The id belongs to a row of the database and not to the message. A compaction writes the messages that it keeps anew.
+
+**Generalizable rule.** Before you join two lists of another program by an id, count the rows without one, and read the lists again after
+some time to see whether it stays.
+
 ## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,

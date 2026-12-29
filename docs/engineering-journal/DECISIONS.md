@@ -4,6 +4,56 @@
 
 ## 2026-12-29
 
+### Older history is put in only where both parts are known to meet
+
+Hermes leaves the oldest messages out of the reply that opens a long session. `session.transcript` has all of them, in pages from the
+newest to the oldest. The two replies share no name for a message.
+
+**Decision.** Going up at the top of the transcript view loads what is missing and puts it in its place
+([`older`](../../crates/talaria-core/src/session/older/mod.rs)).
+
+1. **A message is known by its role, its stored time and its tool call** ([`seam.rs`](../../crates/talaria-core/src/session/older/seam.rs)).
+   The id of its row does not serve: the rows of tools have none, and a compaction gives new ones. A row with neither a time nor a call is
+   compared by its words.
+2. **What the pages have between two common messages is what was missing there.** So the hole can also be in the middle, which is where it
+   is after a single compaction, since Hermes keeps the first messages.
+3. **If the order is not certain, the loaded part goes.** That is when both sides have something of their own between the same two common
+   messages, when the common messages stand in another order, when a page repeats or overtakes a loaded one, when Hermes says that the
+   place is no longer valid, and when the session was read again and no longer meets the pages. One line says so, and the next step starts
+   anew. Nothing is repaired by guess.
+4. **Every loaded row is kept, also those that the session shows.** After a compaction or a break in the connection the session begins
+   elsewhere, and then the loaded part is compared again instead of loaded again.
+5. **Nothing loads by itself.** The only thing that is asked without a step is whether this Hermes has the read, when the view opens on a
+   session that Hermes says it has cut. A page that holds only what is on the screen is followed by the next one, because the step has
+   brought nothing yet. Leaving the view stops the request.
+6. **At most 20,000 older rows or 32 MiB.** They are freed with the session.
+7. **The older cells stay beside the session and not in it.** Scrollback, `/copy`, `/export` and prompts read the session, so they can't
+   pick one up. The view gets both through one list that joins them ([`view.rs`](../../crates/talaria-core/src/session/older/view.rs)).
+
+**Where Talaria attaches without the history.** With `omit_messages`: the agents of a workflow when it attaches to them or looks after them,
+the second read of `talaria -p`, and what comes after an answer that was too large, which is a second try for a peek and for the first read
+of `talaria -p`. When the link of such a session breaks, it is attached again in the same way, or the large answer would break the next one
+too. A peek then reads the last page of the stored transcript, up to three times if messages arrive meanwhile. Opening, resuming, rewinding
+and the first try of a peek ask for everything, since they show it. If Hermes sends the messages although nobody asked, they are used.
+
+**Measured.** Stock Hermes v1.1.1 with a scripted model. A session of 961 turns opened with the turns from 592 on. Four steps up led to
+the first prompt, while 60 turns with compactions ran, the gateway was killed and started again, and one more turn ran. A walk from the top
+to the end found each of the 961 prompts once, in order and with a time. So it did after a rewind, after a single compaction with the hole
+in the middle, and with `sessions.max_resume_messages` lowered to 500. The `pager` benchmark, an unoptimised build on a busy machine, two rounds:
+a key with its frame took 5.7 and 6.6 ms (median) below 20,000 older messages, 5.4 and 5.5 ms without them. Putting in a page of 500 rows
+above 20,000 took at most 37 and 45 ms.
+
+**Rejected.** The id of the row as the seam, for the reason above. Loading the rest in the background, or for a search: a session can have
+hundreds of megabytes, and nobody asked. Putting the older cells into the session: everything that counts, copies or commits cells would
+have to know them. A small page for the first try of a peek: every other session would need a second request.
+
+**Known limits.** Above `sessions.max_resume_messages` (20,000 rows) Hermes sends only the live messages and does not say that it cut
+anything. The banner then comes only after the first step up. If Hermes also continued such a session under a new id after a compaction, the
+transcript has only the messages since then, and Hermes doesn't say that either. The older part is not kept when another session comes to
+the front.
+
+**Revisit when.** Hermes gives each message one name in every reply, or says in the reply of `session.resume` where its messages begin.
+
 ### A message shows a time that is true, or none
 
 Hermes stores a time with each message and sends none with a live event. Talaria dropped the stored one, and a stored time of the wrong
@@ -4732,7 +4782,10 @@ pane reusable. Two viewers of the same Hermes session are normal; an existing pe
 
 **Operator decisions.** Issue #240's question 1 asks the operator to accept this third connection and the ignore rule; it is open as of this entry, and the design above is the specification's, not an operator's choice.
 
-**Revisit when** the foreground link can route events by session, Hermes honours `omit_messages` on attach, or the operator answers question 1 differently.
+A session whose history is too large for one message is attached a second time without it, since 2026-12-29
+([why](#older-history-is-put-in-only-where-both-parts-are-known-to-meet)).
+
+**Revisit when** the foreground link can route events by session, or the operator answers question 1 differently.
 
 ### Status line subagent counts come from the session's own tree
 
@@ -4752,11 +4805,11 @@ Keeping that value after hydration would present other sessions' work as this se
 
 **Decision.** The fleet registry (issue #239) learns about sessions nobody in this Talaria is attached to only through reads with no side effect on a live session: `session.list` (membership and labels), `session.active_list` (liveness), `approval.pending` (what a waiting session asks) and `session.events.since` (how a turn that just ended finished). Sessions this Talaria is attached to (today the foreground session) are reported by their owner as a `SubscribedView` built from its `SessionState`. Two architecture rules are adapted for unattached sessions: a `snapshot_required` reply means the outcome is `Unknown`, never a `session.resume`; replies from a replaced connection are still dropped, by link generation, in the service.
 
-**Rationale.** At Hermes v0.22.4 every attach returns the whole history (the session authority ignores `omit_messages`), cancels a pending close and re-reads the profile's settings, so attaching every session would move megabytes per refresh and change Hermes's own housekeeping. Unattached state is coarser (a sudo or secret prompt reads `working`; polled approvals carry no execution generation), so such items are never answered as they stand.
+**Rationale.** Every attach cancels a pending close and re-reads the profile's settings, so attaching every session would change Hermes's own housekeeping. (Corrected on 2026-12-29: this entry also said that every attach returns the whole history. Hermes honours `omit_messages` since v0.23.0, and the rest of the reason stands.) Unattached state is coarser (a sudo or secret prompt reads `working`; polled approvals carry no execution generation), so such items are never answered as they stand.
 
 **Rejected alternatives.** Attaching every session (cost and side effects above). Polling only, without `sessions.changed` (new sessions and finished turns would wait for a timer).
 
-**Revisit when** Hermes honours `omit_messages` on the session authority or publishes a "session started waiting" signal.
+**Revisit when** Hermes has an attach that leaves a pending close and the settings alone, or publishes a "session started waiting" signal.
 
 ### A long-lived host-scoped fleet connection
 
