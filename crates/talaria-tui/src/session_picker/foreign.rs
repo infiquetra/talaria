@@ -12,7 +12,8 @@ use talaria_core::directory::foreign::{
 use talaria_core::directory::rows::format_age;
 use talaria_core::text::grouped;
 
-use super::draw::{PickerTheme, columns, cut, detail_rows, draw_hints, pad_left};
+use super::draw::{PickerTheme, columns, cut, detail_rows, draw_hints, draw_mark, pad_left};
+use super::window::{Lines, Window};
 use crate::chrome;
 use crate::history::{sanitize, word_wrapped};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
@@ -103,8 +104,14 @@ pub(super) fn draw(
     views: Option<&ViewStyles>,
 ) {
     let frame = Frame { area, theme, views };
+    let notice = foreign.notice().filter(|_| !is_opening).map(|notice| {
+        let width = area.width.saturating_sub(2);
+        detail_rows(notice, width, notice_rows(foreign, area))
+    });
+    // The rows of the notice, or of "Opening…".
+    let taken = notice.as_ref().map_or(usize::from(is_opening), Vec::len) as u16;
     let mut footer = match foreign.page() {
-        Page::List => draw_list(&frame, foreign, buf, now),
+        Page::List => draw_list(&frame, foreign, taken, buf, now),
         Page::Preview(page) => draw_preview(&frame, foreign.source(), page, buf, now),
         Page::Question(_) | Page::TooLarge(_) => draw_question(&frame, foreign.page(), buf),
         page => draw_step(&frame, page, buf),
@@ -112,12 +119,7 @@ pub(super) fn draw(
     if is_opening {
         frame.line(buf, frame.notice_row(), "Opening…", theme.notice);
         footer = "";
-    } else if let Some(notice) = foreign.notice() {
-        let rows = detail_rows(
-            notice,
-            area.width.saturating_sub(2),
-            notice_rows(foreign, area),
-        );
+    } else if let Some(rows) = notice {
         let top = frame.notice_row() + 1 - rows.len() as u16;
         for (y, row) in (top..).zip(&rows) {
             buf.set_string(area.x, y, " ".repeat(usize::from(area.width)), theme.notice);
@@ -137,9 +139,11 @@ fn notice_rows(foreign: &ForeignState, area: Rect) -> usize {
     (1 + room.saturating_sub(rows)).min(3)
 }
 
+/// Draw the list above the `taken` rows of a notice.
 fn draw_list(
     frame: &Frame<'_>,
     foreign: &ForeignState,
+    taken: u16,
     buf: &mut Buffer,
     now: f64,
 ) -> &'static str {
@@ -194,6 +198,7 @@ fn draw_list(
         y += 1;
     }
     let mut body = frame.body(y);
+    body.height = body.height.saturating_sub(taken.saturating_sub(1));
     // The whole folder of the selected row, because the column shows its end only.
     let selected = list.selected();
     if let Some(row) = selected
@@ -224,13 +229,20 @@ fn draw_list(
         _ if list.has_more() => Some("   Press ↓ on the last row to load more.".to_owned()),
         _ => None,
     };
-    let height = usize::from(body.height);
-    let is_last = list.cursor() + 1 >= rows.len();
-    let last_line = list.cursor() + usize::from(is_last && more.is_some());
-    let offset = (last_line + 1).saturating_sub(height);
-    for index in 0..height {
+    let lines = Lines {
+        are_sessions: &vec![true; rows.len()],
+        cursor: Some(list.cursor()),
+        has_tail: more.is_some() && list.cursor() + 1 >= rows.len(),
+        has_more: list.has_more(),
+    };
+    let window = Window::new(&lines, body.height, taken == 0);
+    if let Some((text, y)) = window.mark(body, frame.notice_row()) {
+        let row = Rect::new(body.x, y, body.width, 1);
+        draw_mark(&text, row, buf, theme, frame.views);
+    }
+    for index in 0..window.height {
         let y = body.y + u16::try_from(index).unwrap_or(0);
-        let at = offset + index;
+        let at = window.offset + index;
         if let Some(row) = rows.get(at) {
             let is_selected = at == list.cursor();
             let area = Rect::new(body.x, y, body.width, 1);

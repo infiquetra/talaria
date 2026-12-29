@@ -74,6 +74,14 @@ impl ModelService {
         }
     }
 
+    /// The saved choices as they are in the file now.
+    pub async fn read_saved(&self) -> Result<SavedModels, String> {
+        let path = self.models_path.clone();
+        tokio::task::spawn_blocking(move || SavedModels::read(&path))
+            .await
+            .unwrap_or_else(|_| Err("the file reader stopped".into()))
+    }
+
     pub async fn execute(&self, effect: ModelsEffect) -> Vec<ModelsInput> {
         let input = match effect {
             ModelsEffect::LoadOptions {

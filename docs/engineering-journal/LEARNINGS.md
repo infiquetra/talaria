@@ -17,6 +17,129 @@ differs from the commit, compared with what a checkout would write (`git cat-fil
 
 **Generalizable rule.** "Git says it is the same" is enough to join work, and not enough to delete a file.
 
+## 2026-12-29 — A short silence does not show that nothing was asked
+
+**Evidence.** `with_the_hermes_of_this_computer_every_page_asks_it_as_before` in
+[`remote_pages_tests.rs`](../../crates/talaria-app/src/app/remote_pages_tests.rs) failed once on the macOS runner with "/config never
+asked", and passed 48 of 48 times on a busy Linux machine. The test took 150 ms without a message for the end of the work. With the
+request held for 300 ms it fails every time with the same words.
+
+**Mechanism.** The first page finds the control socket, connects and names itself before it asks. All of that is one task that sends no
+message, so to the test a pause of the machine in there looks like a finished page.
+
+**Generalizable rule.** When a test says that something happens, wait for that thing with a long limit. Use a silence only for what must
+not happen, and hold the answer back to see that the test is right.
+
+## 2026-12-28 — A test that signals a run with a manual clock has to hold the run first
+
+**Evidence.** `tab_closed_after_sigint` in [`cleanup.rs`](../../tools/smoke/tests/integration/cleanup.rs) failed once on a busy machine:
+the report named the startup limit and not the interruption. With a wait of ten seconds before the signal, six tests in five files failed,
+each because the run was over. With the same wait and the barrier they all pass.
+
+**Mechanism.** The sleeps of the run take no real time there, so the polls of a step with a limit of six seconds are over in about 0.2 s.
+The test watched the log of the fake for the launch line and sent the signal after it had seen it, which is a race with these polls. Now the fake
+holds its answer until the test has sent the signal (`Readiness` in `tools/smoke/tests/support/readiness.rs`).
+
+**Generalizable rule.** A limit in simulated time gives no real time to a test. What has to come in the middle of a step is sent while the
+other side is held, not after a line in a log.
+
+## 2026-12-28 — A height that shares out rows once and a drawing that does it again disagree
+
+**Evidence.** The live block with what the advisor models said, three advisors of which one had failed, at 84x30. The two long texts were
+cut to one row each and blank rows stood below the block. `council_live_block_fills_every_row_that_it_asks_for` in
+[`council.rs`](../../crates/talaria-tui/tests/integration/council.rs) draws more than 250 mixes of texts at several sizes, and fails without
+the fix at the first mix of a short and a long text.
+
+**Mechanism.** The height was counted with up to two rows for each advisor: the heading, two texts with two rows and the failed one
+with one, six in all. The drawing got these six rows and divided the five below the heading by three advisors, which left one row
+for each. The rule was the same, but it was used on its own result. Now a text takes a second row while there are rows left, so the
+height and the drawing give the same lines.
+
+**Generalizable rule.** What a block draws into its own height has to be the whole block. Test that for many contents: draw into exactly
+the height that it asked for, and look for blank rows.
+
+## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another
+terminal. The status line said `off` two seconds later, as it should. After the command was denied, its receipt said "You denied this
+command" and below it "Approvals off (profile)", and `/permissions log` listed it as run with approvals off. The case is now
+`a_command_that_began_before_approvals_went_off_does_not_name_them` in `crates/talaria-core/tests/integration/safety_log.rs`.
+
+**Mechanism.** The [reducer](../../crates/talaria-core/src/session/reducer.rs) makes that note when a command ends, from the mode that
+is confirmed at that moment. The mode was only read at the end of a turn before, so it was nearly always the one the command had
+begun with, and nobody had to say so.
+
+**Fix.** A command that began while approvals were confirmed to be on keeps that, and gets no such note at its end.
+
+**Generalizable rule.** When a value starts to change in the middle of something, look at everything that reads it at the end and
+means the beginning.
+
+## 2026-12-28 — The cost in a turn's receipt is the cost of all turns so far
+
+**Evidence.** Three turns against stock Hermes v1.1.1 with a scripted model of a known price. They cost 0.106, 0.318 and 0.105 US dollars.
+The receipts said 0.106, 0.424 and 0.529, and `talaria -p` with a stream of two equal turns prints 0.212 for the second.
+`each_finished_turn_shows_its_own_cost` in `crates/talaria-app/tests/integration/turn_receipts.rs` has three such turns.
+
+**Mechanism.** A receipt has two counts side by side. `usage` belongs to the turn. The tokens and the cost in `result` are read from the agent,
+which adds up since it was built. Both are right in the first turn, so a test with one turn can't tell them apart. After a model
+change or a restart the total starts again, and a difference of two totals is then as wrong as the total.
+
+**Generalizable rule.** Test a figure that a service gives "for this turn" with three turns of different size. Two equal ones can hide a
+total, and one always does.
+
+## 2026-12-28 — A new message draws the screen even when it changed nothing
+
+**Evidence.** A look at the theme file after a key press found the same text and changed nothing. The screen was drawn once more
+all the same: 11 draws where `a_changed_file_shows_after_the_next_key_and_not_before` in
+[`theme_file_watch.rs`](../../crates/talaria-app/tests/integration/theme_file_watch.rs) allows 10. The state was right, so only
+the count of the draws showed it.
+
+**Mechanism.** `update_message` in [`app.rs`](../../crates/talaria-app/src/app.rs) begins with a list of the messages that do not
+draw. Every message that is not in it draws, whatever its handler returns.
+
+**Generalizable rule.** Put a message that can end without a change into that list, return `Redraw` where something did change, and
+count the draws in its test.
+
+## 2026-12-28 — What works on a remote may work only because it asks this computer
+
+**Evidence.** Two stock Hermes v1.1.1 in one room, the second as a saved remote, and a listener before the first. Opening every page
+on the remote sent the first one 50 requests, among them `PUT /api/skills/toggle`, `PUT …/enabled` for a tool server that
+only the second one has, and `POST /api/providers/validate` with a key typed for the second. Closing that way showed what had
+leaned on it: `/providers` could no longer replace the key of a provider that is ready. Hermes names `auth_type` and `key_env`
+only for a provider that is not ready, and the page had taken both from the key list of this computer.
+`a_key_for_the_remote_is_never_checked_here` in
+[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. With
+`auth_type` and `key_env` in every row, as a mock would have them, it passes without the repair.
+
+**Mechanism.** The two halves of a page used two connections, and only one followed the person's choice of a host.
+
+**Generalizable rule.** Before you close a wrong way, list what came through it, and test the rest with answers copied from the
+real peer.
+
+## 2026-12-28 — A mark at the end of a row is the first thing that a fixed width cuts
+
+**Evidence.** With a remote chosen, "Gateway health check" was off and gave its reason, but its row in the menu read
+"Gateway health check (disa" at 120 columns and "Ga" at 60. "Next waiting request" and "Talaria settings" had lost the end
+of the mark too, while "Fleet" and the voice entries were whole. `every_entry_that_is_off_carries_its_whole_mark_at_every_width` in
+[`menu_actions.rs`](../../crates/talaria-tui/tests/integration/menu_actions.rs) fails without the fix.
+
+**Mechanism.** A dropdown was 30 columns wide, or less at the right edge of the window. The tests asked for `enabled` and for the
+reason in the data of an entry, and never looked at the row that is drawn.
+
+**Generalizable rule.** Test a mark in the drawn row of every entry and at every width, and let the name give way before the mark.
+
+## 2026-12-28 — Hermes does two things over its web address that it can't do over the connection
+
+**Evidence.** Stock Hermes v1.1.1 over the session socket. `skills.manage` with `search` answers `5024`,
+"'SkillMeta' object has no attribute 'describe'", as soon as it finds a skill, and an empty list when it finds none.
+`model.disconnect` for `openrouter` answers `4005 no credentials found` while the key is in the profile's `.env`, and
+`model.save_key` answers `4002 unknown provider`.
+
+**Mechanism.** The search formats its results with a method that belongs to another class. OpenRouter is not in the table of
+providers that both key methods read. The web routes have their own code for both.
+
+**Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
+
 ## 2026-12-28 — A list of suggestions shows a command before it is typed
 
 **Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of

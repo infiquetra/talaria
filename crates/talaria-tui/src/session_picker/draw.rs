@@ -16,6 +16,7 @@ use talaria_core::directory::state::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::window::{Lines, Window};
 use crate::chrome;
 use crate::history::{grapheme_width, sanitize, word_wrapped};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
@@ -141,14 +142,17 @@ impl SessionPickerView {
             return None;
         }
         let rows = state.visible_rows();
-        let banner_count = state.banners().len().min(2) as u16;
-        let layout = DirectoryLayout::new(state, area, banner_count, !rows.is_empty());
+        let layout = DirectoryLayout::new(state, area, !rows.is_empty());
         if !layout.rows.contains(Position::new(column, row)) {
             return None;
         }
         let (body, cursor) = body_lines(state, &rows);
-        let offset = body_offset(cursor, layout.rows.height) + usize::from(row - layout.rows.y);
-        match body.get(offset) {
+        let window = body_window(state, &body, cursor, layout.rows.height);
+        let line = usize::from(row - layout.rows.y);
+        if line >= window.height {
+            return None;
+        }
+        match body.get(window.offset + line) {
             Some(BodyLine::Row(row)) => Some(&row.key),
             _ => None,
         }
@@ -208,21 +212,21 @@ impl SessionPickerView {
         }
 
         let banners = state.banners();
-        let banner_count = banners.len().min(2) as u16;
         let rows = state.visible_rows();
         let selected = state.selected();
         let dialog = match state.mode() {
             PickerMode::Export(dialog) => Some(dialog.clone()),
             _ => None,
         };
-        let layout = DirectoryLayout::new(state, area, banner_count, !rows.is_empty());
+        let layout = DirectoryLayout::new(state, area, !rows.is_empty());
         let list = layout.list;
         let details = layout.details;
         let rich = state.folder_filter() || rows.iter().any(|row| row.details.is_some());
         let columns = RowColumns::new(&rows, list.width, rich);
 
         draw_header(state, &rows, area, buf, theme, views);
-        for (offset, banner) in banners.iter().take(2).enumerate() {
+        let banner_count = usize::from(layout.banners);
+        for (offset, banner) in banners.iter().take(banner_count).enumerate() {
             let y = area.y + 1 + u16::try_from(offset).unwrap_or(0);
             let text = cut(&banner_line(banner), usize::from(area.width) - 1);
             buf.set_stringn(
@@ -277,12 +281,12 @@ impl SessionPickerView {
         }
 
         let (body, cursor) = body_lines(state, &rows);
-        let body_height = usize::from(layout.rows.height);
-        let offset = body_offset(cursor, layout.rows.height);
+        let window = body_window(state, &body, cursor, layout.rows.height);
         let foreground = foreground_key(state);
         let active_views = views.filter(|views| views.active());
         let selected_key = selected.map(|row| &row.key);
-        for (index, line) in body.iter().skip(offset).take(body_height).enumerate() {
+        let shown = body.iter().skip(window.offset).take(window.height);
+        for (index, line) in shown.enumerate() {
             let y = layout.rows.y + u16::try_from(index).unwrap_or(0);
             let row = Rect::new(list.x, y, list.width, 1);
             let chosen = matches!(line, BodyLine::Row(row) if selected_key == Some(&row.key));
@@ -309,6 +313,16 @@ impl SessionPickerView {
 
         let notice_row = area.bottom().saturating_sub(2);
         let footer_row = area.bottom().saturating_sub(1);
+        let mark = window.mark(layout.rows, notice_row);
+        if let Some((text, y)) = &mark {
+            draw_mark(
+                text,
+                Rect::new(list.x, *y, list.width, 1),
+                buf,
+                theme,
+                views,
+            );
+        }
         match &dialog {
             Some(dialog) => {
                 draw_export_dialog(dialog, &rows, state.save_folder(), area, buf, theme, views);
@@ -323,7 +337,10 @@ impl SessionPickerView {
                         usize::from(area.width),
                         theme.notice,
                     );
-                } else if area.width >= 48 && matches!(state.mode(), PickerMode::List) {
+                } else if area.width >= 48
+                    && matches!(state.mode(), PickerMode::List)
+                    && mark.is_none_or(|(_, y)| y != notice_row)
+                {
                     draw_hints(
                         actions(state.selected().is_some(), area.width),
                         Rect::new(area.x + 1, notice_row, area.width - 1, 1),
@@ -347,14 +364,46 @@ impl SessionPickerView {
     }
 }
 
-fn body_offset(cursor: Option<usize>, height: u16) -> usize {
-    // Start at the smallest offset that keeps the selected row in view.
-    cursor.map_or(0, |index| {
-        index.saturating_add(1).saturating_sub(usize::from(height))
-    })
+/// The part of the body that fits in `height` rows.
+fn body_window(
+    state: &PickerState,
+    body: &[BodyLine<'_>],
+    cursor: Option<usize>,
+    height: u16,
+) -> Window {
+    let are_sessions: Vec<bool> = body
+        .iter()
+        .map(|line| matches!(line, BodyLine::Row(_)))
+        .collect();
+    let lines = Lines {
+        are_sessions: &are_sessions,
+        cursor,
+        has_tail: false,
+        has_more: state.has_more(),
+    };
+    let has_spare = matches!(state.mode(), PickerMode::List | PickerMode::Search)
+        && notice_line(state).is_none();
+    Window::new(&lines, height, has_spare)
+}
+
+/// Draw the line that says which rows are on the screen.
+pub(super) fn draw_mark(
+    text: &str,
+    row: Rect,
+    buf: &mut Buffer,
+    theme: &PickerTheme,
+    views: Option<&ViewStyles>,
+) {
+    let style = views.map_or(theme.dim, |views| {
+        views.style(t::PICKER_SCROLLBAR, theme.dim)
+    });
+    let width = usize::from(row.width);
+    buf.set_stringn(row.x, row.y, format!(" {text}"), width, style);
 }
 
 struct DirectoryLayout {
+    /// How many banners stand above the list.
+    banners: u16,
     list: Rect,
     details: Rect,
     rows: Rect,
@@ -362,14 +411,19 @@ struct DirectoryLayout {
 }
 
 impl DirectoryLayout {
-    fn new(state: &PickerState, area: Rect, banner_count: u16, has_rows: bool) -> Self {
+    fn new(state: &PickerState, area: Rect, has_rows: bool) -> Self {
         // The export dialog takes the notice row and the footer row, and one row more.
         let dialog_rows = u16::from(matches!(state.mode(), PickerMode::Export(_)));
         let search = (area.width >= 48 && area.height >= 12)
             || !state.query().is_empty()
             || matches!(state.mode(), PickerMode::Search);
         let column_header = area.height >= 12 && has_rows;
-        let body_top = area.y + 1 + banner_count + u16::from(search);
+        // The header, the search line, the two last lines and one row of the list come first.
+        let room = area
+            .height
+            .saturating_sub(4 + u16::from(search) + dialog_rows);
+        let banners = (state.banners().len().min(2) as u16).min(room);
+        let body_top = area.y + 1 + banners + u16::from(search);
         let body = Rect::new(
             area.x,
             body_top,
@@ -407,6 +461,7 @@ impl DirectoryLayout {
         };
         let header_height = u16::from(column_header);
         Self {
+            banners,
             list,
             details,
             rows: Rect::new(

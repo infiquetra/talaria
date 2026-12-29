@@ -62,11 +62,10 @@ Save the time of the last look at the end, and compare it with the last activity
 Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
 where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
-#### I-071. The approval mode changed somewhere else, models of delegated tasks
+#### I-071. Models of delegated tasks
 
-- Hermes publishes a changed approval mode. Talaria can go on showing `manual` while it is `off`. S.
-- With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
-  routes, and Talaria shows none of them. M.
+With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
+routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
@@ -121,33 +120,10 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
 
-#### I-166. Why `/permissions` can't change the approval mode
-
-When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
-
 #### A screen for shell hooks (#217)
 
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
 hooks. M.
-
-### Pickers and themes
-
-#### I-011. "More above" and "more below" in the session picker
-
-The other pickers with the shared frame say when rows are hidden. The session picker does not. S.
-
-#### I-022. Mark the saved default in the model picker
-
-Apart from the model of the session. The data is there; the list does not show it. S.
-
-#### I-013. Reload the selected theme file when it changes
-
-Watch only while a theme file is selected, keep the last good theme when the file is broken, and draw nothing when nothing changed.
-`/theme reload` does it by hand. S.
-
-#### Restyle the model-roles route picker with the shared frame
-
-It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
 
 ### Workflows and swarms
 
@@ -161,13 +137,6 @@ The list of all workflow runs names the arrows, `enter` and `esc` at its bottom,
 names the bound keys. S.
 
 ### Records and tests
-
-#### I-169. Status command input: cache and context, version 3
-
-The [decision](DECISIONS.md) names five fields. The first two steps are on `main`, the document is still version 2. Best before
-1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance
-and latency belong into the same version: allowance and latency are there already, and cost needs one request after each finished turn
-(`prompt.receipt`, as `talaria -p` does it).
 
 #### Record a `session.resume` fixture after the tool-diff turn
 
@@ -185,6 +154,15 @@ next one. S.
 Five of them. With the next change beside each. S.
 
 ## Waits for the owner
+
+### Dashboard pages for a remote Hermes
+
+`/config`, `/models`, the Skills tab and the others that [stay closed on a remote](DECISIONS.md#one-file-decides-whether-a-page-may-reach-the-hermes-on-this-computer)
+could work with the remote itself: with the saved sign-in as `Authorization: Bearer`, stock Hermes answers every route they use. The owner decides whether Talaria may. L.
+
+### Shell commands that answer for this computer while `default_remote` is set
+
+`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
 
 ### Require the benchmark check on `main`
 
@@ -223,7 +201,7 @@ Hermes once to stop [when it is connected again](DECISIONS.md#the-recording-goes
 ### I-071. Six more
 
 Approval mode for one session; a question before each edit in an ordinary session (only one that is created as `acp` asks); an event when
-the bypass of a session changes; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
+the bypass of a session changes, or an administrator pins the approval mode while Hermes runs; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
 
 ### I-082 and I-084. A next page of a hub search, and why a list is short
 

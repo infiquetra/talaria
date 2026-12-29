@@ -61,7 +61,7 @@ Hermes…`) and fills in live session posture in place—gateway target and prof
 version, active model and reasoning effort, and shortened working folder and branch—beside
 state-aware quick actions (`/providers` when zero model providers are authenticated,
 `/fleet` when background sessions are waiting or working, or `/resume`, `/workflows`,
-`/model`, and `/doctor`). Typing a draft on an empty conversation keeps the cockpit steady
+`/model`, and `/doctor`, which gives way to `/hosts` on a remote). Typing a draft on an empty conversation keeps the cockpit steady
 with zero layout jump; opening a completion list, card, history search, overlay, or
 submitting Turn 1 dismisses it cleanly. It renders through active theme tokens and border
 presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at 16–21 rows or
@@ -303,7 +303,8 @@ configured model. The context figure reads `ctx ~34%` when Hermes estimated it r
 the provider's count. On a window plan, a `plan 72% · resets 14:05` segment shows how much of the
 allowance is used and when it resets, in the local time in force at the reset, so a reset after a
 daylight-saving change reads as the clock will show then; a reset a day or more away names its
-day, as `resets Mon 14:05`, and a reset that has passed is left out. While the prompt cache is warm, `cache warm until 14:05` shows
+day, as `resets Mon 14:05`, and a reset that has passed is left out. When the session moves to
+another provider, the segment leaves until Hermes sends the new provider's allowance. While the prompt cache is warm, `cache warm until 14:05` shows
 when it goes cold, and the segment leaves when that time passes: the screen wakes once for it and
 does not redraw on a timer. Each of these is absent when Hermes does not send its field, so an
 older gateway shows none of them. After opening or resuming a session, the context figure, plan
@@ -365,7 +366,8 @@ Go down to a setting and press Enter to open `/config` on that row; Esc there le
 conversation. Enter without going down runs the command at the top, as before.
 
 Talaria reads the settings once, when you first search. If that fails, the list says that they are missing
-and shows the commands as usual.
+and shows the commands as usual. On a [remote gateway](remote-gateways.md#which-pages-work-remotely) the list has no
+settings, and a command whose page works with the Hermes on this computer only shows that as its description.
 
 ## At session start
 
@@ -501,7 +503,8 @@ session approvals, smart approval, and interactive user approvals — are shown 
 and keep an interrupted suffix when the run was interrupted. Any unrecognised Hermes approval
 note is shown sanitized and length-bounded rather than dropped. When a shell command completes
 without a wire `approval` field while Talaria has confirmed that approvals are off for the
-session or profile, the receipt notes the source. The session-only note shares the
+session or profile, the receipt notes the source. A command that began while approvals were
+confirmed to be on gets no such note, also when they are off by its end. The session-only note shares the
 status bar warning when the whole warning fits. It returns under the receipt if
 the status bar drops that warning. Profile and combined profile and session notes
 stay inline, as do all notes sent by Hermes. When the wire field is absent and
@@ -510,11 +513,26 @@ approvals are on or unknown, Talaria draws no provenance line.
 Run `/permissions log` to inspect the current session's in-memory permissions log. It lists,
 in chronological order, approval cards settled locally, settled on another attached client, or
 withdrawn, commands with Hermes-reported approval provenance, shell commands run under a
-confirmed approvals-off mode, and confirmed approval mode changes. `/permissions log` reads
+confirmed approvals-off mode, and confirmed approval mode changes. It says of a change of the
+profile's mode when it was made outside this window. `/permissions log` reads
 local session state only: it makes no gateway calls, changes no settings, is bounded in
 memory, and is never persisted to disk or carried across a session switch. Its header states
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
+
+## When approvals change somewhere else
+
+`approvals: …` in the status line follows the profile's mode when it is changed in another window,
+in Hermes Desktop, with `hermes config set` or by hand, also while a turn runs. It takes a few
+seconds and no key. Until Hermes has confirmed the new mode, the line says nothing about
+approvals, never the old mode. A change to `off` also puts one line into the conversation:
+"Approvals were turned off for profile work outside this window." A card that is open stays open
+and waits for your answer.
+
+When your administrator manages the mode, `/permissions` says so: "Hermes refused the change:
+approvals.mode is managed by your administrator." Talaria then reads the mode again. See
+[Approvals and working folder](configuration.md#approvals-and-working-folder) for the commands and
+for what Hermes does not report.
 
 ## Saved approval rules
 
@@ -660,7 +678,8 @@ Search and reload preserve the selected route when it remains visible. The `>` s
 `★` star and `●` current-route marker have separate meanings, including in monochrome.
 
 A model row has at most one badge, in this priority: not listed, unavailable, rate limited, needs
-setup, effort not offered, current. An ordinary row has none. Long identifiers end in an ellipsis
+setup, effort not offered, current. An ordinary row has none. There is one exception: the model that
+[new sessions start with](#the-model-of-new-sessions) says `default` too, after the badge. Long identifiers end in an ellipsis
 without splitting a visible character or losing the badge. The count line names the current route
 and its effort. `effort not offered` means the catalogue does not advertise reasoning; the details
 line then reads `Reasoning effort: not offered` and the effort line `effort: not offered`. It does
@@ -682,10 +701,28 @@ The name always wins. Each row shows as many of these cells as fit beside its fu
 them up from the right: the extra tags go first, then the effort summary, then the price. Rows
 that show the same cells line up in columns against the right edge. When the list is narrower than
 60 columns, which includes a terminal of 60 columns, a row keeps only the name and one badge or tag.
+Only `default` can stand beside a badge there, when the whole name still fits.
 A tag is dropped before a name is shortened: it shows only beside the whole name. Only a badge,
 which says what Enter will do, shortens a name that leaves it no room.
 With details beside the list the list has 60% of the width, so a long name gives up cells sooner
 there than at 100 columns.
+
+### The model of new sessions
+
+The row of the model that Talaria starts new sessions with on this profile says `default`, and its
+details begin with `New sessions start with this model.` This is the model you saved with Ctrl+G and Enter,
+not the model of the open session, which says `current`. One row can say both: `current · default`. Every row of
+that model has the mark, also under `Recent` and in the Starred tab.
+
+- The mark gives way first. When it does not fit beside the whole name and the badge, only the
+  details say it. F2 shows them in a narrow window.
+- Without a saved model for this profile no row has the mark. Hermes then chooses the model.
+- When Hermes no longer lists the saved model, or its provider is not set up, no row has the mark, and one line
+  above the details names the model.
+- The mark moves when Hermes has accepted the new choice and Talaria has saved it. Each time the picker
+  opens, Talaria reads what is saved, so it also shows a choice that you made in another window.
+
+### Recent models
 
 A `Recent` group leads the All view. It lists
 the last five models you switched to on this profile, newest first, each with its provider, and
@@ -698,8 +735,10 @@ still has its own row under its provider, and the picker still opens on the curr
 Searching from a `Recent` row keeps the same model selected on its provider's row.
 
 Each change to `~/.talaria/models.json` is applied to the file's latest contents, so two Talaria
-windows keep each other's favourites, defaults and recent models. A window shows what another
-window saved after it restarts.
+windows keep each other's favourites, defaults and recent models. A window shows the favourites and
+recent models that another window saved after it restarts.
+
+### Details, sizes and keys
 
 Details wrap and show only what Hermes reported. For the current route they show the effort Hermes
 actually sends, from `session.info`, and the context window, from `session.info`, `session.usage`
@@ -830,7 +869,8 @@ Press `u` on a row with an update to update that one. A question comes first:
 
 Talaria says "Updated" only after it has looked again. For a plugin it also reads what the new version may do. The
 catalog can have moved on since you said yes; if the plugin can now do more than you saw, one line names it, and
-`Space` turns the plugin off. An update that Hermes finds, or a scan without findings, does not mean that somebody
+`Space` turns the plugin off. On a remote Talaria can't read it: it says so, unless Hermes asked you about the rights
+of this very version. An update that Hermes finds, or a scan without findings, does not mean that somebody
 has read the new version.
 
 ### Two skills with one name
@@ -851,6 +891,8 @@ and 2 for an invalid list or arguments.
 foreground profile. Settings also links to it through **Memory and curator**. `/memory` and
 `/curator` retain Hermes's own command meanings. The overlay needs at least 60 columns and 16 rows.
 Tab switches to a second page with [what Hermes has learned](#what-hermes-has-learned).
+While Talaria is connected to a [remote gateway](remote-gateways.md#which-pages-work-remotely), the page stays closed and says why: it
+works with the Hermes on this computer only.
 
 Select a provider and press Enter to read or edit its settings. `u` switches to a ready provider;
 `Ctrl+S` saves edited fields and asks before activating a different provider. Talaria reads settings
@@ -911,7 +953,9 @@ sends a text a second time by itself.
 
 A text that Hermes did not take stays in the list as `edited`, until you send it or throw it away with
 `d`. It is kept only as long as Talaria runs, in no file. On the way out Talaria says how many such
-texts there were. If the terminal is closed while your editor is open, the text is removed with its
+texts there were. If you choose a [remote gateway](remote-gateways.md#which-pages-work-remotely) while your editor
+is open, your text goes to neither Hermes: it stays in the tab, which opens again when you choose `local` in
+`/hosts`. If the terminal is closed while your editor is open, the text is removed with its
 file: keeping it private wins over keeping it. [Privacy](privacy.md#what-hermes-learned-about-you) says
 where the text is and is not.
 
@@ -929,6 +973,9 @@ The [keys](keybindings.md#what-hermes-has-learned) can be changed.
 `/cron add` opens the new-job form. The list includes paused jobs. Type to filter, use the
 arrow keys to select a job, and press Enter for its details and recent runs. Tab switches
 between details and run history; `o` opens a selected finished agent run when history has focus.
+On a [remote gateway](remote-gateways.md#which-pages-work-remotely) you see the jobs there and can add, pause,
+resume and remove them. Running a job now, stopping one, editing one and the run history work with the
+Hermes on this computer only.
 
 The `cron_*` bindings in the [configuration reference](configuration.md) apply on this screen
 ([all keys](keybindings.md#scheduled-jobs)). Ctrl+N opens the form and Ctrl+S saves it.
@@ -998,7 +1045,9 @@ the run opens:
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to
 apply saved changes. Typing filters, Enter opens a server with
-[its tools](#switch-single-tools-of-a-server), and Esc clears the filter before closing.
+[its tools](#switch-single-tools-of-a-server), and Esc clears the filter before closing. On a
+[remote gateway](remote-gateways.md#which-pages-work-remotely) everything here works except the switches of a server
+and of its tools.
 
 Ctrl+T tests, Ctrl+E switches a server on or off, Ctrl+K saves a key, Ctrl+O starts browser
 sign-in, Ctrl+D asks before removal, and Ctrl+N adds a remote or local server. A server that a
@@ -1060,7 +1109,8 @@ in force. Your switches are in your own filter then, and nothing else in it chan
 ## Connectors and messaging
 
 `/connectors` and `/messaging` open two tabs for the foreground profile. Settings links to the
-same screen through **Connectors and messaging**. `/platforms` keeps Hermes's own meaning.
+same screen through **Connectors and messaging**. `/platforms` keeps Hermes's own meaning. Both work
+with the Hermes on this computer only, and stay closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 Connectors use Nous Research's hosted tool gateway. Before the first connector call, Talaria
 checks the profile's local sign-in status and asks for consent. The card identifies a known
@@ -1118,6 +1168,9 @@ not a command. All merges providers by slug: catalogue-authenticated providers f
 needing setup next, and user endpoints last with `+ Add an endpoint` first in that group.
 Provider counts exclude endpoints and actions; partial inventories are labelled unknown.
 Two providers sharing a display name remain distinct. Keys retains its saved-first label order.
+On a [remote gateway](remote-gateways.md#which-pages-work-remotely), All shows the providers there and you can save
+and remove their keys. A key goes to that Hermes only, and Talaria does not check it first. Keys,
+Accounts and Endpoints work with the Hermes on this computer only.
 
 The shared picker frame places details below the list, or beside it at least 112×24. Below 60×16
 the list is compact; below 40×10 a size message retains Escape. Enter opens the provider's one
@@ -1199,7 +1252,8 @@ retain their existing Accounts landing and do not start sign-in automatically.
 
 Describe a change with `/configure <request>`, review the proposed rows, and confirm before applying.
 The dry-run command presents the same review without making changes. Selecting a memory provider
-opens `/memory-settings` so its owner can validate and activate it.
+opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
+on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 ## Workflows in the fleet
 

@@ -1,0 +1,40 @@
+{
+  "_comment": "The two kinds of session.info that Hermes v1.1.1 sends, recorded on 2026-12-28: one with the facts of the session, one about its queue.",
+  "facts": {
+    "api_mode": "chat_completions",
+    "approval_mode": "off",
+    "archived": false,
+    "credential_hint": "[redacted]",
+    "cwd": "/work/proj",
+    "desktop_protocol": "hermes-gateway-v1",
+    "execution_generation": 1,
+    "fast": false,
+    "last_active_at": 1798497270.7784722,
+    "launch_request": "[redacted]",
+    "lazy": false,
+    "model": "fake",
+    "profile_id": "/home/fixture/.hermes",
+    "profile_name": "fixture",
+    "provider": "custom",
+    "reasoning_effort": "",
+    "reasoning_effort_wire": "",
+    "revision": 1,
+    "service_tier": "",
+    "source": "tui",
+    "started_at": 1798497264.507113,
+    "terminal_backend": "local",
+    "title": "Fixture",
+    "tool_count": 20,
+    "yolo": false
+  },
+  "queue": {
+    "authority_epoch": 2,
+    "desktop_protocol": "hermes-gateway-v1",
+    "execution_generation": 1,
+    "pending": [],
+    "queue_held": false,
+    "revision": 1,
+    "running": false,
+    "stored_session_id": "local-session-1"
+  }
+}

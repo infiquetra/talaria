@@ -23,6 +23,7 @@ use talaria_core::appearance::{
 
 use crate::theme_file::SelectedTheme;
 use crate::theme_file::selection::{self, Background};
+use crate::theme_file::watch::{self, Found, Version};
 
 /// How long the reconnect describe waits before its one retry.
 const DESCRIBE_RETRY: Duration = Duration::from_secs(1);
@@ -49,8 +50,19 @@ pub struct AppearanceService {
     file_generation: u64,
     file_loading: bool,
     file_commands: VecDeque<(String, ThemeFileWork)>,
+    looks: Looks,
     /// What the `/theme` selector shows in place of the file or background, while it is open.
     preview: Option<ThemePreview>,
+}
+
+/// The looks at the selected theme file: one at a time, apart from the commands.
+#[derive(Clone, Copy, Debug, Default)]
+struct Looks {
+    is_open: bool,
+    /// A key was pressed while a look or a command was at work.
+    is_wanted: bool,
+    /// Changes with the selection, so a look at an earlier one is dropped.
+    selection: u64,
 }
 
 /// A look the `/theme` selector shows before it is chosen. Nothing else changes while it shows.
@@ -86,6 +98,7 @@ impl AppearanceService {
             file_generation: 0,
             file_loading: false,
             file_commands: VecDeque::new(),
+            looks: Looks::default(),
             preview: None,
         }
     }
@@ -163,6 +176,63 @@ impl AppearanceService {
     /// Adopt the selection prepared before the first frame.
     pub fn set_theme_files(&mut self, files: ThemeFileSession) {
         self.files = Some(files);
+        self.looks.selection += 1;
+    }
+
+    /// Take the selection that did not answer in time at the start. False when a command or
+    /// another profile came first, and the selection has to be read again.
+    pub(crate) fn adopt_late_start(&mut self, files: ThemeFileSession) -> bool {
+        let is_first = self.file_generation == 0
+            && self.file_commands.is_empty()
+            && self
+                .files
+                .as_ref()
+                .is_some_and(|current| current.profile == files.profile);
+        if is_first {
+            self.set_theme_files(files);
+        }
+        is_first
+    }
+
+    /// Start to look whether the selected theme file changed. `None` when there is no file to
+    /// look at, or a preview is in front. While another look or a command is at work the look
+    /// waits for [`Self::is_look_waiting`].
+    pub(crate) fn begin_look(&mut self) -> Option<ThemeLook> {
+        let files = self.files.as_ref()?;
+        if files.watched.is_empty() || self.preview.is_some() {
+            return None;
+        }
+        self.looks.is_wanted = self.looks.is_open || self.file_loading;
+        if self.looks.is_wanted {
+            return None;
+        }
+        self.looks.is_open = true;
+        Some(ThemeLook {
+            selection: self.looks.selection,
+            config_path: files.config_path.clone(),
+            watched: files.watched.clone(),
+            found: Vec::new(),
+        })
+    }
+
+    pub(crate) fn is_look_waiting(&self) -> bool {
+        self.looks.is_wanted && !self.looks.is_open && !self.file_loading
+    }
+
+    /// End a look, and give what there is to say and whether the theme changed.
+    pub(crate) fn finish_look(&mut self, look: Option<ThemeLook>) -> (Vec<String>, bool) {
+        self.looks.is_open = false;
+        let Some(look) = look else {
+            return (Vec::new(), false);
+        };
+        let is_current = look.selection == self.looks.selection && !self.file_loading;
+        match &mut self.files {
+            Some(files) if is_current => files.take_found(look.found),
+            _ => {
+                self.looks.is_wanted = true;
+                (Vec::new(), false)
+            }
+        }
     }
 
     pub fn theme_files(&self) -> Option<&ThemeFileSession> {
@@ -171,9 +241,12 @@ impl AppearanceService {
 
     /// Update profile selection without reading a file on the loop.
     pub fn set_file_profile(&mut self, profile: &str) -> bool {
-        self.files
+        let is_new = self
+            .files
             .as_mut()
-            .is_some_and(|files| files.set_profile(profile))
+            .is_some_and(|files| files.set_profile(profile));
+        self.looks.selection += u64::from(is_new);
+        is_new
     }
 
     pub(crate) fn queue_file_work(&mut self, work: ThemeFileWork) {
@@ -221,7 +294,7 @@ impl AppearanceService {
             return None;
         }
         let changed = current.active != files.active || current.background != files.background;
-        self.files = Some(files);
+        self.set_theme_files(files);
         Some(if changed {
             AppearanceChange::Changed
         } else {
@@ -629,7 +702,7 @@ fn permission_line(error: &RpcError) -> String {
 
 /// The string `data.<key>` of a refusal as one line to show: its first line, without control or
 /// other neutralized characters and without a closing full stop. `None` when nothing is left.
-fn gateway_line(error: &RpcError, key: &str) -> Option<String> {
+pub(crate) fn gateway_line(error: &RpcError, key: &str) -> Option<String> {
     let text = error.data.as_ref()?.get(key)?.as_str()?;
     let first = text.lines().next()?;
     let clean = talaria_core::text::sanitize_with_options(
@@ -783,6 +856,38 @@ pub struct ThemeFileSession {
     saved_file: Option<String>,
     background: Option<Background>,
     active: Option<SelectedTheme>,
+    /// The files to look at after a key press: the wanted one, and the one in use when the
+    /// wanted one could not be read at the start.
+    watched: Vec<Watched>,
+}
+
+#[derive(Clone, Debug)]
+struct Watched {
+    id: String,
+    /// Chosen with `/theme`, not in `config.toml`.
+    is_saved: bool,
+    /// The version seen last. What was wrong with it has been said.
+    version: Version,
+}
+
+/// One look at the selected theme file, which runs apart from the application loop.
+#[derive(Debug)]
+pub struct ThemeLook {
+    selection: u64,
+    config_path: PathBuf,
+    watched: Vec<Watched>,
+    found: Vec<(String, Found)>,
+}
+
+impl ThemeLook {
+    pub(crate) fn run(mut self) -> Self {
+        for watched in &self.watched {
+            let found = watch::look(&self.config_path, &watched.id, &watched.version);
+            let found = found.map(|found| (watched.id.clone(), found));
+            self.found.extend(found);
+        }
+        self
+    }
 }
 
 impl ThemeFileSession {
@@ -794,6 +899,7 @@ impl ThemeFileSession {
             saved_file: None,
             background: None,
             active: None,
+            watched: Vec::new(),
         }
     }
 
@@ -841,6 +947,7 @@ impl ThemeFileSession {
     pub fn startup(&mut self) -> Vec<String> {
         self.active = None;
         self.saved_file = None;
+        self.watched.clear();
         let mut notices = Vec::new();
         let saved = selection::read(&self.config_path, &self.profile).unwrap_or_else(|error| {
             notices.push(error);
@@ -849,11 +956,12 @@ impl ThemeFileSession {
         self.background = saved.background;
         if let Err(error) = self.load_choice(saved.file.as_deref()) {
             notices.push(error);
-            if saved.file.is_some()
-                && saved.file.as_deref() != self.configured_id()
-                && let Err(error) = self.load_choice(None)
-            {
-                notices.push(error);
+            if saved.file.is_some() && saved.file.as_deref() != self.configured_id() {
+                let wanted = std::mem::take(&mut self.watched);
+                if let Err(error) = self.load_choice(None) {
+                    notices.push(error);
+                }
+                self.watched.splice(0..0, wanted);
             }
         } else {
             self.saved_file = saved.file;
@@ -960,14 +1068,51 @@ impl ThemeFileSession {
         }
     }
 
+    /// Take what a look found. A file that cannot be used changes nothing but the notices.
+    fn take_found(&mut self, found: Vec<(String, Found)>) -> (Vec<String>, bool) {
+        let before = self.active.clone();
+        let mut notices = Vec::new();
+        for (id, found) in found {
+            let Some(index) = self.watched.iter().position(|watched| watched.id == id) else {
+                continue;
+            };
+            let is_gone = found.version == Version::Absent;
+            self.watched[index].version = found.version;
+            match found.file {
+                None => {}
+                Some(Ok(file)) => {
+                    if self.watched[index].is_saved {
+                        self.saved_file = Some(id.clone());
+                    }
+                    self.active = Some(SelectedTheme {
+                        id,
+                        source: ThemeSource::File,
+                        file,
+                    });
+                    // The wanted file is in use, so the one that stood in for it is not.
+                    self.watched.truncate(index + 1);
+                }
+                Some(Err(_)) if is_gone => notices.push(format!(
+                    "themes/{id}.toml is gone. The theme in use stays, and the file is read \
+                     again when it is back."
+                )),
+                // The words about a mistake can take several lines.
+                Some(Err(error)) => notices.push(format!("The theme in use stays. {error}")),
+            }
+        }
+        (notices, self.active != before)
+    }
+
     fn save_file(&mut self, id: Option<&str>) -> Result<(), String> {
-        let active = self.resolve_choice(id)?;
+        let (watched, active) = self.resolve_choice(id);
+        let active = active?;
         let id = id.map(str::to_owned);
         selection::save(&self.config_path, &self.profile, |saved| {
             saved.file.clone_from(&id);
         })?;
         self.saved_file = id;
         self.active = active;
+        self.watched = watched.into_iter().collect();
         Ok(())
     }
 
@@ -979,16 +1124,100 @@ impl ThemeFileSession {
         Ok(())
     }
 
+    /// Use the saved or the configured theme. On an error the theme in use stays, and the file
+    /// is watched when it is the one that was watched before or when nothing is in use.
     fn load_choice(&mut self, saved: Option<&str>) -> Result<(), String> {
-        self.active = self.resolve_choice(saved)?;
-        Ok(())
+        let (watched, active) = self.resolve_choice(saved);
+        match active {
+            Ok(active) => {
+                self.active = active;
+                self.watched = watched.into_iter().collect();
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(watched) = watched {
+                    match self.watched.first_mut() {
+                        Some(first) if first.id == watched.id => *first = watched,
+                        Some(_) => {}
+                        None if self.active.is_none() => self.watched.push(watched),
+                        None => {}
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
-    fn resolve_choice(&self, saved: Option<&str>) -> Result<Option<SelectedTheme>, String> {
+    fn resolve_choice(
+        &self,
+        saved: Option<&str>,
+    ) -> (Option<Watched>, Result<Option<SelectedTheme>, String>) {
         let Some(id) = saved.or_else(|| self.configured_id()) else {
-            return Ok(None);
+            return (None, Ok(None));
         };
-        crate::theme_file::load_selection(&self.config_path, id).map(Some)
+        let (version, theme) = crate::theme_file::load_selection(&self.config_path, id);
+        let watched = version.map(|version| Watched {
+            id: id.to_owned(),
+            is_saved: saved.is_some(),
+            version,
+        });
+        (watched, theme.map(Some))
+    }
+}
+
+/// The selection a slow disk had not answered with when the start went on.
+pub type LateThemeFiles = tokio::sync::oneshot::Receiver<(ThemeFileSession, Vec<String>)>;
+
+/// The theme selection at the start of the program.
+pub struct ThemeStart {
+    pub files: ThemeFileSession,
+    pub notices: Vec<String>,
+    pub late: Option<LateThemeFiles>,
+}
+
+/// How long the start waits for the theme files.
+const START_WAIT: Duration = Duration::from_secs(2);
+
+/// Read the selection before the first frame, but let no disk hold the start for long.
+pub fn start_theme_files(runtime: &tokio::runtime::Runtime, files: ThemeFileSession) -> ThemeStart {
+    start_with(runtime, files, START_WAIT, ThemeFileSession::startup)
+}
+
+fn start_with(
+    runtime: &tokio::runtime::Runtime,
+    files: ThemeFileSession,
+    limit: Duration,
+    read: impl FnOnce(&mut ThemeFileSession) -> Vec<String> + Send + 'static,
+) -> ThemeStart {
+    let (sender, mut late) = tokio::sync::oneshot::channel();
+    let mut started = files.clone();
+    // A thread of its own, so that a disk that never answers does not hold the end either.
+    let thread = std::thread::Builder::new().name("theme-start".to_owned());
+    let spawned = thread.spawn(move || {
+        let notices = read(&mut started);
+        let _ = sender.send((started, notices));
+    });
+    let answer = runtime.block_on(async { tokio::time::timeout(limit, &mut late).await });
+    match answer {
+        Ok(Ok((files, notices))) => ThemeStart {
+            files,
+            notices,
+            late: None,
+        },
+        Ok(Err(_)) => ThemeStart {
+            files,
+            notices: vec!["The theme could not be read. Run /theme reload to try again.".into()],
+            late: None,
+        },
+        Err(_) => ThemeStart {
+            files,
+            notices: vec![format!(
+                "The theme files did not answer within {} seconds, so Talaria starts with its \
+                 default look. The theme is used as soon as they answer.",
+                limit.as_secs()
+            )],
+            late: spawned.is_ok().then_some(late),
+        },
     }
 }
 
@@ -1162,5 +1391,160 @@ mod permission_tests {
                 "This connection may not change settings."
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod theme_look_tests {
+    use std::fs;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    const RED: &str = "schema = 1\n[palette]\naccent = '#ff0000'\n";
+    const GREEN: &str = "schema = 1\nname = 'green'\n[palette]\naccent = '#00ff00'\n";
+
+    /// A service whose configured theme is `themes/mine.toml`.
+    fn service(theme: &str) -> (tempfile::TempDir, AppearanceService) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("themes")).unwrap();
+        fs::write(dir.path().join("themes/mine.toml"), RED).unwrap();
+        let config = crate::config::parse(&format!("[theme]\nfile = '{theme}'\n")).config;
+        let path = dir.path().join("config.toml");
+        let mut files = ThemeFileSession::new(path, config.theme, "fixture");
+        files.startup();
+        let mut service = AppearanceService::new(
+            TerminalColors::default(),
+            (Polarity::Dark, PolaritySource::Default),
+        );
+        service.set_theme_files(files);
+        (dir, service)
+    }
+
+    fn write(dir: &tempfile::TempDir, text: &str) {
+        fs::write(dir.path().join("themes/mine.toml"), text).unwrap();
+    }
+
+    fn name(service: &AppearanceService) -> Option<&str> {
+        service.theme_files()?.file()?.name.as_deref()
+    }
+
+    #[test]
+    fn a_look_that_hangs_holds_no_command_and_no_second_look() {
+        let (dir, mut service) = service("mine");
+        let hanging = service.begin_look().expect("a file to look at");
+        for _ in 0..100 {
+            assert!(service.begin_look().is_none(), "one look at a time");
+        }
+        assert!(!service.file_loading(), "the end does not wait for a look");
+        write(&dir, GREEN);
+        service.queue_file_work(ThemeFileWork::Command("reload".into()));
+        let (generation, mut files, work) = service.begin_file_request().expect("not held");
+        let lines = files.run_work(work, service.startup_polarity());
+        assert_eq!(lines, ["Theme file: themes/mine.toml."]);
+        assert!(service.finish_file_request(generation));
+        service.adopt_file_result(generation, files);
+        assert_eq!(name(&service), Some("green"));
+
+        // The disk answers at last. What it says of the old selection is dropped, and the keys
+        // that were pressed meanwhile get their look.
+        write(&dir, RED);
+        assert_eq!(service.finish_look(Some(hanging.run())), (vec![], false));
+        assert_eq!(name(&service), Some("green"));
+        assert!(service.is_look_waiting());
+        let look = service.begin_look().unwrap();
+        assert_eq!(service.finish_look(Some(look.run())), (vec![], true));
+        assert_eq!(name(&service), None);
+        assert!(!service.is_look_waiting());
+    }
+
+    #[test]
+    fn there_is_no_look_for_a_built_in_theme_or_behind_a_preview() {
+        for theme in ["ember", "nord"] {
+            let (_dir, mut service) = service(theme);
+            assert_eq!(
+                service.theme_files().unwrap().active_source(),
+                Some(ThemeSource::BuiltIn),
+                "{theme}"
+            );
+            assert!(service.begin_look().is_none(), "{theme}");
+        }
+        let (dir, mut service) = service("mine");
+        let look = service.begin_look().unwrap();
+        service.set_theme_preview(Some(ThemePreview::File(None)));
+        write(&dir, GREEN);
+        service.finish_look(Some(look.run()));
+        assert!(service.view().file.is_none(), "the preview stays in front");
+        assert!(service.begin_look().is_none());
+        service.set_theme_preview(None);
+        assert_eq!(service.view().file.unwrap().name.as_deref(), Some("green"));
+    }
+
+    #[test]
+    fn the_wanted_file_and_the_one_that_stands_in_are_both_looked_at() {
+        let (dir, mut service) = service("mine");
+        fs::write(dir.path().join("themes/other.toml"), "schema = 999\n").unwrap();
+        let path = dir.path().join("theme-selection.json");
+        fs::write(path, r#"{"fixture":{"file":"other"}}"#).unwrap();
+        let mut files = service.theme_files().unwrap().clone();
+        assert_eq!(files.startup().len(), 1);
+        service.set_theme_files(files);
+        write(&dir, GREEN);
+        let look = service.begin_look().unwrap();
+        assert_eq!(service.finish_look(Some(look.run())), (vec![], true));
+        assert_eq!(name(&service), Some("green"));
+        fs::write(dir.path().join("themes/other.toml"), RED).unwrap();
+        let look = service.begin_look().unwrap();
+        assert_eq!(service.finish_look(Some(look.run())), (vec![], true));
+        let files = service.theme_files().unwrap();
+        assert_eq!(files.active_id(), Some("other"));
+        assert_eq!(files.saved_choice(), Some("other"));
+        // Now only the chosen file counts.
+        write(&dir, RED);
+        let look = service.begin_look().unwrap();
+        assert_eq!(service.finish_look(Some(look.run())), (vec![], false));
+    }
+
+    #[test]
+    fn a_start_goes_on_without_a_disk_that_does_not_answer() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (_dir, mut service) = service("mine");
+        let read = service.theme_files().unwrap().clone();
+        let fresh = ThemeFileSession::new(read.config_path.clone(), read.theme.clone(), "fixture");
+        let (disk, answer) = mpsc::channel::<()>();
+        let start = start_with(
+            &runtime,
+            fresh.clone(),
+            Duration::from_millis(20),
+            move |files| {
+                let _ = answer.recv_timeout(Duration::from_secs(30));
+                files.startup()
+            },
+        );
+        assert_eq!(start.files.active_id(), None);
+        assert_eq!(start.notices.len(), 1);
+        assert!(start.notices[0].contains("did not answer"));
+        service.set_theme_files(start.files);
+        assert!(
+            service.begin_look().is_none(),
+            "there is nothing to compare"
+        );
+        disk.send(()).unwrap();
+        let late = start.late.expect("the answer is still awaited");
+        let (files, notices) = runtime.block_on(late).unwrap();
+        assert_eq!(notices, Vec::<String>::new());
+        assert!(service.adopt_late_start(files.clone()));
+        assert_eq!(service.theme_files().unwrap().active_id(), Some("mine"));
+
+        // After a command the late answer may be older than the choice.
+        service.queue_file_work(ThemeFileWork::Command("use ember".into()));
+        assert!(!service.adopt_late_start(files));
+
+        let start = start_theme_files(&runtime, fresh);
+        assert_eq!(start.files.active_id(), Some("mine"));
+        assert!(start.notices.is_empty() && start.late.is_none());
     }
 }

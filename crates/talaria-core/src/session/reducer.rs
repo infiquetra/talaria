@@ -106,6 +106,9 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 if let Some(source) = raw["payload"]["source"].as_str() {
                     state.source = Some(source.to_owned());
                 }
+                state
+                    .usage_owner
+                    .session_info(&mut state.usage, &raw["payload"]);
                 let effects = crate::queue::flow::session_info(
                     state,
                     &raw["payload"],
@@ -597,6 +600,9 @@ fn session(
             let is_open = !matches!(state.turn, TurnState::Finished(_));
             complete(state, payload, live_ms);
             if is_open {
+                state
+                    .turn_costs
+                    .turn_ended(admission.filter(|_| generation.is_some()));
                 state.author_finished(payload);
             }
         }
@@ -702,7 +708,10 @@ fn session(
                 state.notices.apply_clear(key);
             }
         }
-        "session.usage" => super::usage::merge_usage(&mut state.usage, payload, true),
+        "session.usage" => {
+            super::usage::merge_usage(&mut state.usage, payload, true);
+            state.usage_owner.reading(&mut state.usage, payload);
+        }
         "approval.request" | "clarify.request" | "approval.settled" | "clarify.settled" => {
             if name.ends_with(".request") {
                 // The turn stops to ask. What it wrote so far is final, so it reaches scrollback
@@ -943,6 +952,7 @@ fn add_assistant(
 
 fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
     super::usage::merge_usage(&mut state.usage, payload, false);
+    state.usage_owner.turn_ended(&mut state.usage);
     if matches!(state.turn, TurnState::Finished(_)) {
         return;
     }
@@ -1222,7 +1232,7 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     if name != "tool.complete" {
         return;
     }
-    let confirmed_off = state.safety_log.confirmed_approvals_off();
+    let now_off = state.safety_log.confirmed_approvals_off();
     let mut completed_tool: Option<(String, Option<String>, Option<ApprovalsOffSource>)> = None;
     if let Cell::Tool(cell) = &mut state.cells[index] {
         if cell.status != ToolStatus::Running {
@@ -1248,6 +1258,8 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
         let is_terminal_producer = cell.name == "terminal"
             && payload["name"].as_str() == Some("terminal")
             && args_agree(&cell.args, &payload["args"]);
+        let began_on = cell.approval_origin == Some(ToolApprovalOrigin::BeganWithApprovalsOn);
+        let confirmed_off = now_off.filter(|_| !began_on);
         let parsed_result =
             process_tool_result(payload.get("result"), is_terminal_producer, confirmed_off);
         cell.result = parsed_result.result_text;
@@ -1293,6 +1305,7 @@ fn push_tool_cell(
 ) -> usize {
     let index = state.cells.len();
     state.tools.insert(id.to_owned(), index);
+    let began_on = state.safety_log.are_approvals_on();
     state.cells.push(Cell::Tool(ToolCell {
         id: state.next_id(),
         tool_id: id.to_owned(),
@@ -1310,7 +1323,7 @@ fn push_tool_cell(
         diff: None,
         duration_s: None,
         folder,
-        approval_origin: None,
+        approval_origin: began_on.then_some(ToolApprovalOrigin::BeganWithApprovalsOn),
     }));
     index
 }

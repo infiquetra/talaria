@@ -34,6 +34,8 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
     capabilities(&mut out, resolved);
     connectors(&mut out, resolved);
     mcp(&mut out, resolved);
+    selected_rows(&mut out, resolved);
+    memory(&mut out, resolved);
     settings(&mut out, resolved);
     subagents(&mut out, resolved);
     pager(&mut out, resolved);
@@ -311,6 +313,147 @@ fn mcp(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
     });
     out.push(draw("mcp-catalogue-detail", "mcp", |area, buf| {
         resolved.draw_mcp(&view, &|_| 0, area, buf)
+    }));
+}
+
+/// Rows whose parts have colours of their own, each of them selected once.
+fn selected_rows(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
+    use talaria_core::capabilities::{CapListRow, CapTab, CapView};
+    use talaria_core::mcp::{McpView, PageView, ToolMark, ToolRowView};
+    let marks = [
+        ("mcp-page-on", ToolMark::On),
+        ("mcp-page-off", ToolMark::Off),
+        ("mcp-page-turns-off", ToolMark::TurnsOff),
+        ("mcp-page-turns-on", ToolMark::TurnsOn),
+        ("mcp-page-kept", ToolMark::Kept),
+        ("mcp-page-unused", ToolMark::Unused),
+    ];
+    for (at, (name, _)) in marks.iter().enumerate() {
+        let view = McpView {
+            title: "Example server".into(),
+            footer: "Space on/off · Esc back".into(),
+            page: Some(PageView {
+                counts: "3 of 6 tools on".into(),
+                facts: vec!["Tool filter: all".into()],
+                rows: marks
+                    .iter()
+                    .map(|(_, mark)| ToolRowView {
+                        mark: *mark,
+                        name: "find_page".into(),
+                        note: "Finds a page".into(),
+                    })
+                    .collect(),
+                selected: Some(at),
+            }),
+            ..McpView::default()
+        };
+        out.push(draw(name, "mcp", |area, buf| {
+            resolved.draw_mcp(&view, &|_| 0, area, buf)
+        }));
+    }
+    let row = |marker: &str| CapListRow {
+        name: "sea-weather".into(),
+        label: "travel".into(),
+        source: "local".into(),
+        trust: "trusted".into(),
+        version: "1.2".into(),
+        description: "Reads the wind".into(),
+        marker: marker.into(),
+        note: "yours".into(),
+        update: "update: 1.3".into(),
+        update_available: true,
+        installed: true,
+        platform: "chat".into(),
+        platform_label: "Chat".into(),
+        server_count: 2,
+        ..Default::default()
+    };
+    for (name, tab, catalog, at, width) in [
+        ("capabilities-row-on", CapTab::Skills, false, 0, 80),
+        ("capabilities-row-off", CapTab::Skills, false, 1, 80),
+        ("capabilities-row-waits", CapTab::Skills, false, 2, 80),
+        ("capabilities-row-hub", CapTab::Hub, false, 0, 80),
+        ("capabilities-row-toolset", CapTab::Toolsets, false, 1, 80),
+        ("capabilities-row-plugin", CapTab::Plugins, false, 0, 80),
+        ("capabilities-row-catalog", CapTab::Plugins, true, 0, 80),
+        // Below 80 columns a row has other parts.
+        ("capabilities-row-narrow", CapTab::Skills, false, 0, 60),
+    ] {
+        let view = CapView {
+            profile: "fixture".into(),
+            title: "Capabilities · profile fixture".into(),
+            tab,
+            catalog,
+            tabs: vec!["Skills".into(), "Hub".into()],
+            rows: vec![row("[x]"), row("[ ]"), row("[…]")],
+            selected: at,
+            hints: "Enter details  Esc close".into(),
+            open: true,
+            ..Default::default()
+        };
+        out.push(draw(name, "capabilities", |area, buf| {
+            resolved.draw_capabilities(&view, Rect { width, ..area }, buf)
+        }));
+    }
+}
+
+fn memory(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
+    use talaria_core::memory::{
+        ConfirmView, LearnedBody, LearnedQuestion, LearnedRow, LearnedView, MemoryView, Section,
+    };
+    let list = LearnedView {
+        profile: "fixture".into(),
+        body: LearnedBody::List {
+            about: "2 entries".into(),
+            warning: None,
+            rows: ["Likes reports short", "The gauge is slow"]
+                .map(|title| LearnedRow {
+                    kind: "memory",
+                    title: title.into(),
+                    facts: "file changed 2 h ago".into(),
+                })
+                .into(),
+            selected: 0,
+        },
+        question: None,
+        note: None,
+        hints: vec![],
+    };
+    let mut question = list.clone();
+    question.question = Some(LearnedQuestion {
+        lines: vec!["Remove this entry?".into()],
+        buttons: ["Cancel", "Remove"],
+        selected: 0,
+        start: "Likes reports short".into(),
+    });
+    let keys = talaria_tui::keys::KeyMap::defaults();
+    for (name, view) in [("learned-list", list), ("learned-question", question)] {
+        out.push(draw(name, "memory", |area, buf| {
+            talaria_tui::memory::draw_learned(&view, &keys, area, buf, &resolved.theme.views)
+        }));
+    }
+    let confirm = MemoryView {
+        title: "Memory · profile fixture".into(),
+        banner: None,
+        providers: Section::Loading,
+        active_text: String::new(),
+        files: Section::Loading,
+        curator: Section::Loading,
+        cursor: 0,
+        card: None,
+        confirm: Some(ConfirmView {
+            lines: vec!["Delete MEMORY.md?".into()],
+            buttons: ["Cancel".into(), "Delete".into()],
+            selected: 1,
+        }),
+        following: None,
+        editing: false,
+        secret_editor: None,
+        footer: vec![("esc".into(), "cancel".into())],
+        learned: None,
+    };
+    out.push(draw("memory-question", "memory", |area, buf| {
+        talaria_tui::memory::draw_memory_with_theme(&confirm, area, buf, &resolved.theme.views)
     }));
 }
 

@@ -31,6 +31,8 @@ mod alert_gate;
 mod appearance;
 #[path = "integration/approval_mode.rs"]
 mod approval_mode;
+#[path = "integration/approval_news.rs"]
+mod approval_news;
 #[path = "integration/approval_segment.rs"]
 mod approval_segment;
 #[path = "integration/attention.rs"]
@@ -253,6 +255,8 @@ mod model_browse;
 mod model_catalog;
 #[path = "integration/model_effort.rs"]
 mod model_effort;
+#[path = "integration/model_new_sessions.rs"]
+mod model_new_sessions;
 #[path = "integration/model_pick.rs"]
 mod model_pick;
 #[path = "integration/model_picker.rs"]
@@ -321,6 +325,8 @@ mod queue_rules;
 mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
+#[path = "integration/remote_pages.rs"]
+mod remote_pages;
 #[path = "integration/review_parse.rs"]
 mod review_parse;
 #[path = "integration/review_pr.rs"]
@@ -365,6 +371,8 @@ mod session_replay;
 mod session_rules;
 #[path = "integration/session_snapshot.rs"]
 mod session_snapshot;
+#[path = "integration/session_usage_owner.rs"]
+mod session_usage_owner;
 #[path = "integration/session_yes.rs"]
 mod session_yes;
 #[path = "integration/settings_choices.rs"]

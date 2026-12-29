@@ -184,6 +184,8 @@ mod menu_keys;
 mod model_keys;
 #[path = "integration/model_picker_render.rs"]
 mod model_picker_render;
+#[path = "integration/model_roles_picker.rs"]
+mod model_roles_picker;
 #[path = "integration/model_roles_render.rs"]
 mod model_roles_render;
 #[path = "integration/no_blink.rs"]
@@ -261,6 +263,8 @@ mod session_picker_draw;
 
 #[path = "integration/session_picker_foreign.rs"]
 mod session_picker_foreign;
+#[path = "integration/session_picker_rows.rs"]
+mod session_picker_rows;
 #[path = "integration/settings_keys.rs"]
 mod settings_keys;
 #[path = "integration/settings_render.rs"]

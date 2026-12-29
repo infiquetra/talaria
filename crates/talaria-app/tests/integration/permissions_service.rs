@@ -9,7 +9,7 @@ use hermes_client::{CallError, CallOptions, RpcError};
 use hermes_contract::methods::canonical::config_get;
 use hermes_contract::schemas::ConfigGetParams;
 use mock_gateway::{Behavior, MockGateway};
-use serde_json::json;
+use serde_json::{Value, json};
 use talaria_app::permissions::PermissionsService;
 use talaria_core::permissions::{ApprovalMode, CallFailure, PermissionsEffect, PermissionsInput};
 use talaria_core::session::NoticeKind;
@@ -229,6 +229,47 @@ async fn classify_every_call_error() {
         service.classify(&CallError::InvalidTimeout),
         CallFailure::NotSent
     );
+
+    // A refusal that says why keeps those words, each as one line; one without them stays as it is.
+    let refusal = |reason: &str, data: Value| {
+        CallError::Rpc(RpcError {
+            code: 4001,
+            message: reason.to_owned(),
+            reason: Some(reason.to_owned()),
+            data: Some(data),
+        })
+    };
+    let because = |field: Option<&str>, detail: &str| CallFailure::RefusedBecause {
+        field: field.map(str::to_owned),
+        detail: detail.to_owned(),
+    };
+    let managed = "managed by your administrator";
+    for (data, failure) in [
+        (
+            json!({"detail": managed, "field": "approvals.mode", "reason": "permission_denied"}),
+            because(Some("approvals.mode"), managed),
+        ),
+        (json!({"detail": managed}), because(None, managed)),
+        (
+            json!({"detail": "\u{1b}managed by\u{7} IT.\nCall them.", "field": 3}),
+            because(None, "managed by IT"),
+        ),
+    ] {
+        let error = refusal("permission_denied", data);
+        assert_eq!(service.classify(&error), failure);
+    }
+    for (reason, data) in [
+        ("permission_denied", json!({"field": "approvals.mode"})),
+        ("permission_denied", json!({"detail": " \u{1b} "})),
+        ("invalid_params", json!({"detail": managed})),
+    ] {
+        let failure = CallFailure::Refused {
+            reason: reason.to_owned(),
+            rpc_code: 4001,
+            message: reason.to_owned(),
+        };
+        assert_eq!(service.classify(&refusal(reason, data)), failure);
+    }
 
     // Refusals keep code, reason and message.
     for (error, failure) in [

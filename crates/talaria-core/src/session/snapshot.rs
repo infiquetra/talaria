@@ -17,6 +17,11 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     if let Some(view) = &snapshot.info.usage {
         super::usage::hydrate_usage(&mut state.usage, view);
     }
+    state.usage_owner = super::usage_owner::UsageOwner::from_snapshot(
+        &mut state.usage,
+        snapshot.info.provider,
+        snapshot.info.model,
+    );
     state.queue.apply_snapshot(
         &snapshot.pending,
         snapshot.authority_epoch,

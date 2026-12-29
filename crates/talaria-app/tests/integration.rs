@@ -318,6 +318,8 @@ mod peek_wire;
 #[path = "integration/permissions_app.rs"]
 mod permissions_app;
 
+#[path = "integration/approval_truth.rs"]
+mod approval_truth;
 #[path = "integration/permissions_replay.rs"]
 mod permissions_replay;
 
@@ -461,6 +463,9 @@ mod theme_file_load;
 #[path = "integration/theme_file_parse.rs"]
 mod theme_file_parse;
 
+#[path = "integration/theme_file_watch.rs"]
+mod theme_file_watch;
+
 #[path = "integration/tool_replay.rs"]
 mod tool_replay;
 
@@ -469,6 +474,9 @@ mod hivecode_app;
 
 #[path = "integration/interrupt_confirm.rs"]
 mod interrupt_confirm;
+
+#[path = "integration/turn_receipts.rs"]
+mod turn_receipts;
 
 #[path = "integration/vim_routing.rs"]
 mod vim_routing;

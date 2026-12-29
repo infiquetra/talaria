@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use talaria_tui::status::{
-    CommandLimits, CommandResult, Connection, DENIED_PROVIDER_KEYS, DOCUMENT_FIELDS, Decision,
-    ExternalDisplay, ExternalRow, FORWARDED_TALARIA, Failure, MIN_RERUN_GAP, ParsedOutput,
-    RefreshPolicy, RunMode, SessionRef, SkipReason, StatusDocument, StatusInputs, TokenUsage, Tone,
-    TurnState, build_child_env, clean_gateway_url, external_segment, interval_from_config,
-    parse_command, parse_output, plan,
+    CommandLimits, CommandResult, Connection, ContextFigures, DENIED_PROVIDER_KEYS,
+    DOCUMENT_FIELDS, Decision, DocumentFigures, ExternalDisplay, ExternalRow, FORWARDED_TALARIA,
+    Failure, MIN_RERUN_GAP, ParsedOutput, PlanFigures, RefreshPolicy, RunMode, SessionRef,
+    SkipReason, StatusDocument, StatusInputs, TokenUsage, Tone, TurnState, build_child_env,
+    clean_gateway_url, external_segment, interval_from_config, parse_command, parse_output, plan,
 };
 
 const FORMAT_DOCUMENT: &str = include_str!("../../../../docs/formats/status-line.md");
@@ -131,11 +131,22 @@ fn stdin_document_has_exactly_the_frozen_field_set() {
         "subagents",
         "usage",
         "working_dir",
+        "cache_read_tokens",
+        "cache_hit_pct",
+        "context_percent",
+        "context_used",
+        "context_max",
+        "plan_used_percent",
+        "plan_window",
+        "plan_resets_at",
+        "avg_call_latency_s",
+        "last_turn_cost_usd",
+        "last_turn_cost_status",
     ];
     let bytes = encoded(&session_inputs());
     let text = String::from_utf8(bytes.clone()).expect("UTF-8");
     assert!(
-        text.starts_with("{\"version\":2,"),
+        text.starts_with("{\"version\":3,"),
         "version is the first field: {text}"
     );
 
@@ -143,9 +154,9 @@ fn stdin_document_has_exactly_the_frozen_field_set() {
     let object = value.as_object().expect("an object");
     let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
     let wanted: BTreeSet<&str> = expected.iter().copied().collect();
-    assert_eq!(keys, wanted, "exactly the nine frozen fields");
+    assert_eq!(keys, wanted, "exactly the frozen fields");
     let declared: BTreeSet<&str> = DOCUMENT_FIELDS.iter().copied().collect();
-    assert_eq!(keys, declared, "DOCUMENT_FIELDS names the same nine");
+    assert_eq!(keys, declared, "DOCUMENT_FIELDS names the same");
 
     // The fields appear in the frozen order in the text.
     let mut last = 0;
@@ -160,19 +171,116 @@ fn stdin_document_has_exactly_the_frozen_field_set() {
     // The documented sample, byte for byte.
     assert_eq!(
         text,
-        "{\"version\":2,\"mode\":\"live\",\"connection\":\"connected\",\
+        "{\"version\":3,\"mode\":\"live\",\"connection\":\"connected\",\
          \"session\":{\"id\":\"sess-1\",\"title\":null},\"turn\":\"idle\",\
          \"pending_prompts\":0,\"subagents\":{\"active\":0,\"terminal\":0},\"usage\":null,\
-         \"working_dir\":null}\n"
+         \"working_dir\":null,\"cache_read_tokens\":null,\"cache_hit_pct\":null,\
+         \"context_percent\":null,\"context_used\":null,\"context_max\":null,\
+         \"plan_used_percent\":null,\"plan_window\":null,\"plan_resets_at\":null,\
+         \"avg_call_latency_s\":null,\"last_turn_cost_usd\":null,\
+         \"last_turn_cost_status\":null}\n"
     );
 }
 
+/// A command written for version 2 reads the same bytes as before after the version number.
 #[test]
-fn stdin_document_carries_the_working_folder_at_version_2() {
+fn stdin_document_keeps_the_nine_fields_of_version_2_in_place_and_form() {
+    let inputs = StatusInputs {
+        session: Some(SessionRef {
+            id: "sess-1".to_string(),
+            title: Some("a title".to_string()),
+        }),
+        turn: TurnState::Streaming,
+        pending_prompts: 1,
+        subagents_active: 2,
+        subagents_terminal: 3,
+        usage_tokens: Some(TokenUsage {
+            input_tokens: 120,
+            output_tokens: 340,
+        }),
+        working_dir: Some("/work/app".to_string()),
+        figures: figures(),
+        ..session_inputs()
+    };
+    let text = String::from_utf8(encoded(&inputs)).expect("UTF-8");
+    let older = ",\"mode\":\"live\",\"connection\":\"connected\",\
+         \"session\":{\"id\":\"sess-1\",\"title\":\"a title\"},\"turn\":\"streaming\",\
+         \"pending_prompts\":1,\"subagents\":{\"active\":2,\"terminal\":3},\
+         \"usage\":{\"input_tokens\":120,\"output_tokens\":340},\
+         \"working_dir\":\"/work/app\",";
+    assert_eq!(
+        text.strip_prefix("{\"version\":3")
+            .and_then(|rest| rest.strip_prefix(older)),
+        Some(
+            "\"cache_read_tokens\":40000,\"cache_hit_pct\":80,\
+             \"context_percent\":12,\"context_used\":50000,\"context_max\":400000,\
+             \"plan_used_percent\":65,\"plan_window\":\"day\",\"plan_resets_at\":1798500298,\
+             \"avg_call_latency_s\":0.05,\"last_turn_cost_usd\":0.106,\
+             \"last_turn_cost_status\":\"estimated\"}\n"
+        ),
+        "{text}"
+    );
+}
+
+fn figures() -> DocumentFigures {
+    DocumentFigures {
+        cache_read_tokens: Some(40_000),
+        cache_hit_pct: Some(80),
+        context: Some(ContextFigures {
+            percent: 12,
+            used: 50_000,
+            max: 400_000,
+        }),
+        plan: Some(PlanFigures {
+            used_percent: 65,
+            window: Some("day".to_string()),
+            resets_at: Some(1_798_500_298),
+        }),
+        avg_call_latency_s: Some(0.05),
+        last_turn_cost: Some((0.106, "estimated")),
+    }
+}
+
+/// JSON has no word for infinity, so such a figure would be null beside a status that names it.
+#[test]
+fn stdin_document_has_no_status_for_a_cost_it_cannot_write() {
+    for usd in [f64::NAN, f64::INFINITY] {
+        let inputs = StatusInputs {
+            figures: DocumentFigures {
+                last_turn_cost: Some((usd, "estimated")),
+                avg_call_latency_s: Some(usd),
+                ..DocumentFigures::default()
+            },
+            ..session_inputs()
+        };
+        let value = encoded_json(&inputs);
+        for field in [
+            "last_turn_cost_usd",
+            "last_turn_cost_status",
+            "avg_call_latency_s",
+        ] {
+            assert!(value[field].is_null(), "{field}: {value}");
+        }
+    }
+    // Zero is a cost that Hermes knows.
+    let inputs = StatusInputs {
+        figures: DocumentFigures {
+            last_turn_cost: Some((0.0, "included")),
+            ..DocumentFigures::default()
+        },
+        ..session_inputs()
+    };
+    let value = encoded_json(&inputs);
+    assert_eq!(value["last_turn_cost_usd"], 0.0);
+    assert_eq!(value["last_turn_cost_status"], "included");
+}
+
+#[test]
+fn stdin_document_carries_the_working_folder() {
     let mut inputs = session_inputs();
     inputs.working_dir = Some("/work/app".to_string());
     let value = encoded_json(&inputs);
-    assert_eq!(value["version"], 2, "the document is version 2");
+    assert_eq!(value["version"], 3, "the document is version 3");
     assert_eq!(value["working_dir"], "/work/app");
 
     // No folder is a present key holding null, not an omitted key.
@@ -180,7 +288,7 @@ fn stdin_document_carries_the_working_folder_at_version_2() {
     let object = value.as_object().expect("an object");
     assert!(object.contains_key("working_dir"), "the key is present");
     assert!(object["working_dir"].is_null(), "an unset folder is null");
-    assert_eq!(value["version"], 2, "the document is version 2");
+    assert_eq!(value["version"], 3, "the document is version 3");
 
     // The folder is copied unchanged: empty and blank strings are not trimmed or dropped.
     let mut inputs = session_inputs();
@@ -369,7 +477,7 @@ fn stdin_document_fields_match_the_format_document() {
         }
         fields.push(first);
     }
-    assert_eq!(fields.len(), 9, "the table lists nine fields: {fields:?}");
+    assert_eq!(fields.len(), 20, "the table lists every field: {fields:?}");
     let declared: Vec<String> = DOCUMENT_FIELDS.iter().map(|s| (*s).to_string()).collect();
     assert_eq!(
         fields, declared,
@@ -946,41 +1054,65 @@ fn failure_markers_have_the_documented_text() {
 #[test]
 fn parse_command_splits_posix_quoting_without_a_shell() {
     assert_eq!(
-        parse_command("git status --short"),
+        parse_command("git status --short", None),
         Ok(names(&["git", "status", "--short"]))
     );
     assert_eq!(
-        parse_command("echo \"a b\" 'c d'"),
+        parse_command("echo \"a b\" 'c d'", None),
         Ok(names(&["echo", "a b", "c d"]))
     );
-    assert_eq!(parse_command("echo a\\ b"), Ok(names(&["echo", "a b"])));
     assert_eq!(
-        parse_command("  spaced   out  "),
+        parse_command("echo a\\ b", None),
+        Ok(names(&["echo", "a b"]))
+    );
+    assert_eq!(
+        parse_command("  spaced   out  ", None),
         Ok(names(&["spaced", "out"]))
     );
 
     // Shell syntax is plain words: nothing expands, nothing pipes.
     assert_eq!(
-        parse_command("one | two && three $HOME * ;"),
+        parse_command("one | two && three $HOME * ;", None),
         Ok(names(&[
             "one", "|", "two", "&&", "three", "$HOME", "*", ";"
         ]))
     );
 
     let empty = "the status command must not be empty; it is disabled";
-    assert_eq!(parse_command(""), Err(empty.to_string()));
-    assert_eq!(parse_command("   \t "), Err(empty.to_string()));
+    assert_eq!(parse_command("", None), Err(empty.to_string()));
+    assert_eq!(parse_command("   \t ", None), Err(empty.to_string()));
 
     // A bad quote gives a fixed reason that never repeats the command.
     let invalid = "the status command has invalid quoting; it is disabled";
     assert_eq!(
-        parse_command("echo \"unterminated fixture-secret"),
+        parse_command("echo \"unterminated fixture-secret", None),
         Err(invalid.to_string())
     );
     assert_eq!(
-        parse_command("echo 'unterminated fixture-secret"),
+        parse_command("echo 'unterminated fixture-secret", None),
         Err(invalid.to_string())
     );
+}
+
+#[test]
+fn the_program_of_the_status_command_may_be_in_the_home_folder() {
+    let home = std::path::Path::new("/homes/a person");
+    let program = |command: &str, home| parse_command(command, home).expect(command);
+
+    // Only the program: what it gets stays as it was written.
+    assert_eq!(
+        program("~/bin/status.sh ~/notes '~/x'", Some(home)),
+        names(&["/homes/a person/bin/status.sh", "~/notes", "~/x"])
+    );
+    for (command, home) in [
+        ("~/status.sh", None),
+        ("~/status.sh", Some(std::path::Path::new("relative"))),
+        ("~other/status.sh", Some(home)),
+        ("./~/status.sh", Some(home)),
+        ("~", Some(home)),
+    ] {
+        assert_eq!(program(command, home), names(&[command]));
+    }
 }
 
 #[test]

@@ -321,8 +321,10 @@ fn draw_page(page: &PageView, area: Rect, buf: &mut Buffer, views: &ViewStyles) 
             &text,
             views.style(t::LIST_ROW, Style::default()),
         );
-        if selected {
+        if selected && views.active() {
+            // The ink of a mark is made for the page, not for this fill. The words say the same.
             chrome::selected_row(buf, place, views, t::LIST_SELECTED);
+            continue;
         }
         let mark = Rect {
             x: area.x.saturating_add(2),
@@ -435,7 +437,13 @@ fn draw_card(
         width,
         height,
     );
-    Clear.render(rect, buf);
+    // The card is narrower than the page. What would be left of the rows beside it goes too.
+    let band = Rect {
+        x: area.x,
+        width: area.width,
+        ..rect
+    };
+    Clear.render(band, buf);
     let title = format!(" {} ", sanitize(&card.title));
     let footer = crate::footer::with_recovery(&sanitize(&card.footer), width.saturating_sub(4));
     let mut footer = chrome::hints(views, &footer, t::DIALOG_MUTED, Style::default());

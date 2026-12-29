@@ -378,8 +378,17 @@ pub enum ModalView {
 pub struct RoutePickerView {
     pub title: String,
     pub filter: String,
+    /// Every row, not only the ones that fit.
     pub rows: Vec<RowView>,
     pub status: Option<String>,
+}
+
+impl RoutePickerView {
+    /// The provider whose models are listed, or `None` while a provider is chosen.
+    #[must_use]
+    pub fn provider(&self) -> Option<&str> {
+        self.title.strip_prefix(super::text::MODEL_STEP)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

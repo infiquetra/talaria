@@ -703,3 +703,77 @@ async fn options_naming_another_profile_are_refused_like_hermes() {
         assert!(answered.is_ok(), "{profile:?}: {answered:?}");
     }
 }
+
+/// Another window can save a model for new sessions, so the picker reads the file when it opens.
+#[tokio::test]
+async fn the_picker_marks_the_model_that_the_file_holds_when_it_opens() {
+    use crate::snapshot_json;
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::models_file::SavedModelsFile;
+    use talaria_app::sessions::OpenedSession;
+
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("models.json");
+    let mut state = AppState::new("fixture");
+    state.models = ModelsState::new("test", SavedModels::read(&path));
+    let snapshot = snapshot_json::snapshot(snapshot_json::base(SESSION));
+    update(
+        &mut state,
+        AppMessage::Opened {
+            opened: OpenedSession::from_snapshot(snapshot),
+            notice: None,
+        },
+    );
+
+    state.profile = "fixture".into();
+    let default = json!({"model": MODEL, "provider": "opencode-go"});
+    fs::write(
+        &path,
+        json!({"version": 1, "favourites": [], "defaults": {"fixture": default}}).to_string(),
+    )
+    .unwrap();
+    let effects = update(&mut state, AppMessage::User(UserAction::OpenModels));
+    let token = effects.iter().find_map(|effect| match effect {
+        AppEffect::ModelOptionsLoad { token, .. } => Some(*token),
+        _ => None,
+    });
+    let options = ModelsInput::OptionsLoaded {
+        session_id: SESSION.into(),
+        result: serde_json::from_value(deepseek()).unwrap(),
+        metadata: Default::default(),
+    };
+    update(
+        &mut state,
+        AppMessage::ModelOptions {
+            token: token.expect("the list is asked for"),
+            input: options,
+        },
+    );
+    let is_marked = |state: &AppState| {
+        let view = state.models.view().expect("the picker is open");
+        let mut texts = view
+            .rows
+            .iter()
+            .flat_map(|row| row.badges.iter().chain(&row.tags));
+        assert!(!view.rows.is_empty(), "the list is there");
+        texts.any(|text| text == "default")
+    };
+    assert!(!is_marked(&state), "the file is not read on the loop");
+    let version = effects.iter().find_map(|effect| match effect {
+        AppEffect::ReadSavedModels(version) => Some(*version),
+        _ => None,
+    });
+    let (_gateway, client, _stream) = MockGateway::start().await;
+    let service = ModelService::new(client, path, home.path(), false, "default");
+    let saved = service.read_saved().await;
+    let effects = update(
+        &mut state,
+        AppMessage::SavedModelsRead(version.expect("the file is read"), saved),
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Redraw))
+    );
+    assert!(is_marked(&state));
+}

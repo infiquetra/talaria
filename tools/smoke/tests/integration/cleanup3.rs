@@ -6,10 +6,9 @@
 
 use crate::support;
 
-use std::process::Command;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use support::readiness::Readiness;
 use support::scratch3::Scratch3;
 use support::scripts3::{
     FleetQuiet, NeedsYou, Shapes, Step, assert_fails_with, assert_one_close_tab, assert_passes,
@@ -22,21 +21,6 @@ fn explain(outcome: &Outcome) -> String {
         "exit code {:?}\n--- stdout ---\n{}\n--- stderr ---\n{}",
         outcome.code, outcome.stdout, outcome.stderr
     )
-}
-
-/// True once the process is gone or only waiting to be collected.
-fn has_ended(pid: u32) -> bool {
-    match Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-    {
-        Ok(output) => {
-            let stat = String::from_utf8_lossy(&output.stdout);
-            let stat = stat.trim();
-            stat.is_empty() || stat.starts_with('Z')
-        }
-        Err(_) => false,
-    }
 }
 
 #[test]
@@ -169,25 +153,18 @@ fn tab_closed_after_panic() {
 fn tab_closed_after_signal() {
     let script = script_3(&Shapes::default(), Step::NeedsYou);
     let harness = Harness::new(&script);
-    let mut running = harness.cmd().arg("--suite").arg("phase3").spawn();
-    let pid = running.pid();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut marker = false;
-    while Instant::now() < deadline {
-        if let Some(scratch) = Scratch3::find_scratch(&harness.tmp_dir()) {
-            let worktrees = scratch.join("a").join(".worktrees");
-            let receipt = scratch.join("wt.out");
-            if worktrees.is_dir() || receipt.is_file() {
-                marker = true;
-                break;
-            }
-        }
-        if has_ended(pid) {
-            break;
-        }
-        sleep(Duration::from_millis(50));
-    }
+    let mut running = harness
+        .cmd()
+        .arg("--suite")
+        .arg("phase3")
+        .spawn_ready(Readiness::new("worktree-launched"));
+    // The fake holds the launch, so that the run is still in its middle when the signal comes.
+    let marker = running.wait_ready(Duration::from_secs(240))
+        && Scratch3::find_scratch(&harness.tmp_dir()).is_some_and(|scratch| {
+            scratch.join("a").join(".worktrees").is_dir() || scratch.join("wt.out").is_file()
+        });
     if !marker {
+        running.release_ready();
         running.kill();
         let outcome = running.finish();
         panic!(
@@ -196,6 +173,7 @@ fn tab_closed_after_signal() {
         );
     }
     running.signal("TERM");
+    running.release_ready();
     let outcome = running.finish();
     assert_eq!(outcome.code, Some(1), "{}", explain(&outcome));
     assert!(

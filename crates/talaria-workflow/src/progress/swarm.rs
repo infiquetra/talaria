@@ -674,6 +674,13 @@ impl Board {
             {
                 Standing::Joining
             }
+            // The runner says when a piece has failed. Until then only a try has: it stopped for its
+            // model, and the piece goes on with another one or when that opens again.
+            Some((Some(agent), RunState::Running))
+                if !over && agent_standing(agent, RunState::Running) == Standing::Failed =>
+            {
+                Standing::Waiting
+            }
             Some((Some(agent), run)) => agent_standing(agent, run),
             _ if over => Standing::Stopped,
             Some((None, _)) => Standing::Queued,

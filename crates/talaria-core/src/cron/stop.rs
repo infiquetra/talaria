@@ -3,6 +3,8 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use crate::this_computer::OnlyHere;
+
 use super::text::{clean, cut};
 use super::{
     AttemptStage, CronEffect, CronState, JobFailure, JobRow, Question, RestFailure, job_name,
@@ -60,14 +62,8 @@ impl CronState {
             return;
         };
         let name = job_name(&job);
-        if let Err(reason) = &self.rest_available {
-            self.notify(
-                format!(
-                    "Stopping a run needs Hermes's dashboard routes, which are not available here: {}.",
-                    clean(reason)
-                ),
-                effects,
-            );
+        if let Some(why) = self.without_routes(OnlyHere::StopRun, "Stopping a run needs") {
+            self.notify(why, effects);
         } else if self.is_stopping(&job.job_id) {
             self.notify(
                 format!("Hermes was already asked to stop {name}. It stops at its next check."),
@@ -155,7 +151,7 @@ impl CronState {
 
     /// Ask which jobs run now. The list of the gateway's socket does not say.
     pub(super) fn request_live(&mut self, effects: &mut Vec<CronEffect>) {
-        if !self.open || self.rest_available.is_err() || self.live_in_flight.is_some() {
+        if !self.open || !self.has_routes() || self.live_in_flight.is_some() {
             return;
         }
         let seq = self.next_look();

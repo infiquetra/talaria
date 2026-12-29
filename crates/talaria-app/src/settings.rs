@@ -15,6 +15,8 @@ use talaria_core::settings::{
     SettingsIndex, SettingsInput, SettingsSnapshot, WriteResult,
 };
 
+use crate::local_hermes::{LocalGateway, LocalHermes};
+
 pub type MinterFactory = Arc<dyn Fn(&str) -> Arc<dyn TicketMinter> + Send + Sync>;
 
 pub struct SettingsService {
@@ -352,46 +354,18 @@ pub async fn slash_choices(
         .collect())
 }
 
-/// Resolve the current control endpoint without starting or changing the gateway.
-pub(crate) async fn discover_service(home: std::path::PathBuf) -> Option<Arc<SettingsService>> {
-    use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
-    let endpoint = Arc::new(
-        discover_with(
-            &home,
-            &DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..DiscoverOptions::default()
-            },
-        )
-        .await
-        .ok()?,
-    );
-    Some(service_for(home, endpoint))
+/// The settings of the gateway that runs on this computer. It is never started or changed.
+pub(crate) async fn discover_service(local: &LocalHermes) -> Option<Arc<SettingsService>> {
+    Some(service_for(&local.discover().await.ok()?))
 }
 
-/// The settings service for an endpoint that is already known.
-pub(crate) fn service_for(
-    home: std::path::PathBuf,
-    endpoint: Arc<hermes_client::Endpoint>,
-) -> Arc<SettingsService> {
-    use hermes_client::rest::NativeHttpMinter;
-    let origin = endpoint.api_origin().to_owned();
-    let profiles = endpoint
-        .profiles()
-        .iter()
-        .map(|profile| profile.name.clone())
-        .collect();
-    let factory = Arc::new(move |profile: &str| -> Arc<dyn TicketMinter> {
-        let profile = endpoint
-            .resolve_profile(profile)
-            .expect("served profile was checked before minting");
-        Arc::new(NativeHttpMinter::new(
-            home.clone(),
-            endpoint.clone(),
-            profile,
-        ))
-    });
-    Arc::new(SettingsService::new(Some(origin), profiles, factory))
+/// The settings service of a gateway that is already known.
+pub(crate) fn service_for(gateway: &LocalGateway) -> Arc<SettingsService> {
+    Arc::new(SettingsService::new(
+        Some(gateway.origin()),
+        gateway.profiles(),
+        gateway.minters(),
+    ))
 }
 
 /// The harmful Hermes settings on `profile`, or why they could not be read.

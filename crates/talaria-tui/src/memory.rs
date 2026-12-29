@@ -53,6 +53,25 @@ fn tabs(views: &ViewStyles, learned: bool, title: &str, width: u16) -> Line<'sta
     ])
 }
 
+/// The answers of a question on one row. The mark tells the chosen one where there is no colour.
+fn buttons(views: &ViewStyles, labels: [&str; 2], selected: usize) -> Line<'static> {
+    let mut line = Line::default().style(views.style(t::LIST_ROW, Style::default()));
+    for (index, label) in labels.into_iter().enumerate() {
+        let chosen = index == selected;
+        if index > 0 {
+            line.push_span("  ");
+        }
+        line.push_span(if chosen { "> " } else { "  " });
+        let style = if chosen {
+            views.style(t::DIALOG_BUTTON_FOCUSED, Style::default().reversed())
+        } else {
+            views.style(t::DIALOG_BUTTON, Style::default())
+        };
+        line.push_span(Span::styled(format!("[ {} ]", clean(label)), style));
+    }
+    line
+}
+
 fn clean(text: &str) -> String {
     sanitize(text).into_owned()
 }
@@ -161,13 +180,6 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
     if let Some(confirm) = &view.confirm {
         lines.extend(confirm.lines.iter().map(|s| clean(s)));
         lines.push(String::new());
-        lines.push(format!(
-            "{}[ {} ]  {}[ {} ]",
-            if confirm.selected == 0 { "> " } else { "  " },
-            clean(&confirm.buttons[0]),
-            if confirm.selected == 1 { "> " } else { "  " },
-            clean(&confirm.buttons[1])
-        ));
     } else if let Some(card) = &view.card {
         let profile = view.title.strip_prefix("Memory · profile ").unwrap_or("");
         let active = view.active_text.strip_prefix("active: ") == Some(card.name.as_str());
@@ -287,7 +299,7 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
             })
             .sum::<usize>()
     });
-    let text: Vec<Line<'static>> = lines
+    let mut text: Vec<Line<'static>> = lines
         .into_iter()
         .enumerate()
         .map(|(index, line)| {
@@ -301,6 +313,10 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
             Line::styled(line, views.style(token, Style::default()))
         })
         .collect();
+    if let Some(confirm) = &view.confirm {
+        let labels = [confirm.buttons[0].as_str(), confirm.buttons[1].as_str()];
+        text.push(buttons(views, labels, confirm.selected));
+    }
     let body = Rect::new(
         area.x,
         area.y + top,
@@ -329,7 +345,7 @@ pub fn draw_memory_with_theme(view: &MemoryView, area: Rect, buf: &mut Buffer, v
             views,
         );
     }
-    Paragraph::new(footer(view))
+    Paragraph::new(crate::footer::with_recovery(&footer(view), area.width))
         .style(views.style(t::LIST_MUTED, Style::default()))
         .render(Rect::new(area.x, area.bottom() - 1, area.width, 1), buf);
 }
