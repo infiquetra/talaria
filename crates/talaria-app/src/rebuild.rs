@@ -7,6 +7,7 @@ use talaria_core::directory::rows::RowKey;
 use talaria_core::models::ModelsInput;
 use talaria_core::permissions::PermissionsInput;
 use talaria_core::rewind::text as rewind_text;
+use talaria_core::session::tool_runs::server_tool;
 use talaria_core::session::{Cell, ErrorKind, NoticeKind, PromptKind, ToolCell, tool_view};
 use talaria_core::side::carry_over;
 use talaria_core::workspace::SessionFolder;
@@ -181,8 +182,12 @@ fn unseen_after_rewind(shown: &[Cell], fresh: &[Cell]) -> Vec<usize> {
 /// its result agree. A stored row has no outcome, duration or summary, and the pinned gateway
 /// leaves most results out, so a result only disagrees when both sides hold one.
 fn same_tool_call(live: &ToolCell, stored: &ToolCell) -> bool {
+    // A stored call keeps the name of the bridge (`tool_call`) that the model used, while the live
+    // one has the name of the tool. The label names the tool of a server in both.
+    let is_same_tool = live.name == stored.name
+        || (server_tool(live).is_some() && server_tool(live) == server_tool(stored));
     live.tool_id == stored.tool_id
-        && live.name == stored.name
+        && is_same_tool
         && tool_view(live).subject == tool_view(stored).subject
         && match (&live.result, &stored.result) {
             (Some(live), Some(stored)) => live == stored,
@@ -510,6 +515,38 @@ mod refusal_matching_tests {
     fn prefix(shown: &[Cell], fresh: &[Cell]) -> Option<usize> {
         let shown: Vec<&Cell> = shown.iter().collect();
         shown_prefix(&shown, shown.len(), fresh)
+    }
+
+    #[test]
+    fn a_call_shown_under_its_own_name_is_the_one_stored_under_the_name_of_the_bridge() {
+        use talaria_core::session::{ToolCell, ToolStatus};
+        let call = |name: &str, action: &str, status: ToolStatus| {
+            Cell::Tool(ToolCell {
+                id: CellId::new(1),
+                tool_id: "call-1".into(),
+                name: name.into(),
+                context: None,
+                args: None,
+                labels: vec![json!({
+                    "kind": "mcp", "app": "Lab", "action": action, "name": "mcp__lab__echo",
+                })],
+                status,
+                progress: None,
+                summary: None,
+                result: None,
+                diff: None,
+                duration_s: None,
+                folder: None,
+                approval_origin: None,
+            })
+        };
+        let shown = [
+            user(1, "q"),
+            call("mcp__lab__echo", "echo", ToolStatus::Succeeded),
+        ];
+        let stored = |action| [user(7, "q"), call("tool_call", action, ToolStatus::Unknown)];
+        assert_eq!(prefix(&shown, &stored("echo")), Some(2));
+        assert_eq!(prefix(&shown, &stored("other")), None);
     }
 
     #[test]

@@ -255,6 +255,37 @@ async fn the_archived_conversations_of_a_remote_keep_the_filter_in_the_address()
 }
 
 #[tokio::test]
+async fn the_words_of_a_search_on_a_remote_arrive_as_they_were_typed() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let name = RemoteName::parse("work").unwrap();
+    let store = TokenStore::new(temp.path(), name.clone());
+    store
+        .save(&TokenSet::for_test("good", "refresh", i64::MAX, 1))
+        .unwrap();
+    let cfg = RemoteConfig {
+        name,
+        base_url: format!("http://{}/prefix", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        provider: None,
+    };
+    let peer = tokio::spawn(async move {
+        let (mut stream, request) = client_request(&listener).await;
+        let route = "GET /prefix/api/sessions/search?q=a%26b%20%22caf%C3%A9%22&limit=100&exclude_sources=cron,subagent,";
+        assert!(request.starts_with(route), "{request}");
+        let line = request.lines().next().unwrap_or_default();
+        assert!(line.contains("&profile=team "), "{line}");
+        reply(&mut stream, 200, r#"{"results":[]}"#).await;
+    });
+    let answer = hermes_client::remote::search_sessions(&cfg, &store, "team", "a&b \"caf\u{e9}\"")
+        .await
+        .unwrap();
+    assert_eq!(answer["results"], serde_json::json!([]));
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn child_session_read_ignores_root_probes_before_and_between_requests() {
     child_session_read(true).await;
 }

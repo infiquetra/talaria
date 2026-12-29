@@ -7,6 +7,10 @@
 
 mod approval_news;
 pub mod choice;
+mod find_words;
+mod fleet_costs;
+pub use fleet_costs::ProfileCosts;
+mod fleet_steer;
 mod folders;
 mod instructions;
 mod message_times;
@@ -15,6 +19,7 @@ mod old_conversation;
 pub(crate) mod older;
 mod prompt_skills;
 mod put_away;
+mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
@@ -721,6 +726,10 @@ pub enum TerminalActivity {
 
 /// The terminal side of the loop.
 pub trait Screen: ComposerDeadline + StatusHost {
+    /// The person looks at the window and asked for no alert then.
+    fn is_watched(&self) -> bool {
+        false
+    }
     /// Take the activity associated with the input just handled.
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         None
@@ -860,6 +869,11 @@ pub trait Screen: ComposerDeadline + StatusHost {
         None
     }
     fn forget_provider_secret(&mut self) {}
+    /// The key typed for a toolset, only for the request that saves it. The screen keeps none.
+    fn take_capability_secret(&mut self, _effect: &CapEffect) -> Option<Zeroizing<String>> {
+        None
+    }
+    fn forget_capability_secret(&mut self) {}
     fn copy_provider_text(&mut self, _text: &str) {}
     fn sync_mcp(&mut self, _view: Option<&talaria_core::mcp::McpView>) {}
     /// The labels of the keys bound to the actions that the texts of `/mcp` name.
@@ -930,6 +944,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// Startup tool verbosity; `/verbose` changes the view alone.
     fn tool_verbosity(&self) -> talaria_core::layout::ToolVerbosity {
         talaria_core::layout::ToolVerbosity::default()
+    }
+    /// Whether several calls of one tool of a tool server draw as one receipt.
+    fn fold_repeated_calls(&self) -> bool {
+        true
     }
     /// Refresh the tool display settings before a scrollback commit that may precede a draw.
     fn sync_tool_display(&mut self, _view: &View<'_>) {}
@@ -1349,6 +1367,8 @@ pub struct AppState {
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
+    /// Which ends of background work an alert has told.
+    end_alerts: Box<work_ends::Told>,
     /// The counters the status line shows.
     status_counts: StatusCounts,
     /// The foreground session's open requests.
@@ -1615,6 +1635,10 @@ pub struct AppState {
     peek_subagent_key: Option<RowKey>,
     /// The foreground reply the overlay sent: its submission id and row.
     fleet_fg_reply: Option<(String, RowKey)>,
+    /// The reads of costs for the overlay.
+    fleet_costs: Box<fleet_costs::FleetCosts>,
+    /// What the overlay's steer key learned, across openings.
+    fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
     fleet_fg_stop: Option<RowKey>,
     /// The fleet view's launch dialog and the launches it started.
@@ -1823,6 +1847,7 @@ impl AppState {
                 },
             ),
             attention_at: Instant::now(),
+            end_alerts: Box::default(),
             hub: AttentionHub::new(
                 FleetAttentionConfig {
                     bell: vec![
@@ -2008,6 +2033,8 @@ impl AppState {
             peek_frame: None,
             peek_subagent_key: None,
             fleet_fg_reply: None,
+            fleet_costs: Box::default(),
+            fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
             review_service: None,
@@ -3005,6 +3032,13 @@ pub enum AppMessage {
         ticket: OpTicket,
         events: Vec<Event>,
     },
+    /// Costs for the overlay, or the end of the wait before they are read.
+    FleetCosts(Option<Vec<ProfileCosts>>),
+    /// The answer to words that the overlay handed to the turn in front.
+    FleetSteered {
+        key: RowKey,
+        answer: Box<crate::peek::SteerAnswer>,
+    },
     /// The steer that carried a correction finished.
     CorrectionSteerDone {
         op: CorrectionOp,
@@ -3456,6 +3490,13 @@ pub enum AppEffect {
     ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
+    /// Read the costs of these profiles for the overlay, or wait a moment for more of them.
+    FleetCosts(Option<BTreeSet<String>>),
+    /// Hand words of the overlay to the running turn of the session in front.
+    FleetSteer {
+        key: RowKey,
+        effect: Effect,
+    },
     /// An input for the overlay, known without a call.
     FleetInput(talaria_core::fleet_view::FleetViewInput),
     /// Answer the peek's card.
@@ -3720,6 +3761,8 @@ pub enum AppEffect {
         generation: u64,
         profiles: Vec<String>,
     },
+    /// The next step of the search in the messages.
+    FindWords(talaria_core::directory::words::WordsEffect),
     /// Read or copy a conversation of another program for this picker.
     OldConversation {
         picker: u64,
@@ -6034,6 +6077,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.fleet_snapshot = Some(Arc::clone(snapshot));
                 if state.fleet.is_some() {
                     effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
+                    effects.extend(fleet_costs::look(state));
                 }
             }
             // The hub reads the same notice for the counters, the alerts and the quiet
@@ -6454,6 +6498,9 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::FleetCosts(None) => fleet_costs::waited(state),
+        AppMessage::FleetCosts(Some(answers)) => fleet_costs::answered(state, answers),
+        AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
         AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
         AppMessage::CorrectionSubmitDone {
             op,
@@ -7190,17 +7237,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.session_id.clone());
     if previous_session.as_ref().map(|(id, _)| id) != foreground.as_ref() {
+        effects.extend(work_ends::leave(state));
         effects.extend(mcp_input(
             state,
             talaria_core::mcp::McpInput::Foreground(foreground),
         ));
     }
+    effects.extend(work_ends::alerts(state));
     for activity in crate::comforts::activities_between(
         &snapshot,
         &attention_snapshot(state),
         restored,
         state.attention_at,
     ) {
+        let is_end = work_ends::is_turn_end(&activity);
         let out = state.attention.observe(activity);
         if let Some(pane) = out.pane {
             effects.push(AppEffect::ReportPane(pane));
@@ -7213,11 +7263,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         if let Some(alert) = out.alert
             // A foreground alert shares the gate with the background ones, so two
             // sources never ring twice in a burst.
-            && let Some(alert) = state.hub.on_foreground_alert(alert, state.attention_at)
+            && let Some(alert) = work_ends::of_activity(state, is_end, alert)
         {
-            state
-                .attention
-                .record_admitted(state.attention_at, alert.kind);
             effects.push(AppEffect::Alert(alert));
         }
     }
@@ -7295,6 +7342,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         redraw |= opened.state.queue.observe_time(state.now_ms);
     }
     effects.extend(reconcile_corrections(state));
+    effects.extend(fleet_steer::follow(state));
     // A prompt the queue handed back goes to an empty composer; the rest stay as notices.
     if let Some(text) = state
         .opened
@@ -8052,6 +8100,8 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Removing ",
                     "Updating ",
                     "Updated ",
+                    "Hermes now uses ",
+                    "Hermes saved ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -8178,7 +8228,14 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
             generation,
             result: Err(error),
         },
-        CapEffect::ToggleSkill { op_id, .. }
+        CapEffect::ReadSetup { op_id, .. } => CapInput::SetupReadBack {
+            op_id,
+            result: Err(error),
+            rows: None,
+        },
+        CapEffect::ChooseProvider { op_id, .. }
+        | CapEffect::SaveKey { op_id, .. }
+        | CapEffect::ToggleSkill { op_id, .. }
         | CapEffect::ToggleToolset { op_id, .. }
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
@@ -13596,6 +13653,7 @@ fn picker_effects(
                     profiles: picker.served_profiles().to_vec(),
                 });
             }
+            PickerEffect::Words(effect) => effects.push(AppEffect::FindWords(effect)),
             PickerEffect::PutAway(order) => {
                 let (sent, effect) = put_away::send(state, *order);
                 let sent = PickerInput::PutAway(Box::new(sent));
@@ -18873,6 +18931,9 @@ fn commit_ready(state: &mut AppState) -> Vec<AppEffect> {
         return Vec::new();
     };
     let mut effects = Vec::new();
+    opened
+        .state
+        .hold_repeated_calls(state.layout.folds_repeated_calls());
     let ready = opened.state.final_prefix_len();
     // Compaction moves this cursor with the cells, so a newly final cell that
     // slid behind the old position is still committed.
@@ -20672,6 +20733,7 @@ struct Executor {
     /// Whether the side connection is open.
     side_open: Arc<AtomicBool>,
     old_conversations: crate::foreign_sessions::ForeignService,
+    searches: find_words::Searches,
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
@@ -20809,6 +20871,7 @@ impl Executor {
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
             old_conversations: crate::foreign_sessions::ForeignService::default(),
+            searches: find_words::Searches::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
             folder_looks: crate::cd_folders::FolderLooks::default(),
@@ -21950,6 +22013,7 @@ fn apply<S: Screen>(
         other => other,
     };
     state.attention_at = Instant::now();
+    state.hub.set_silent(screen.is_watched());
     let mut redraw = false;
     state.now_ms = executor.now_ms();
     state.wall_s = std::time::SystemTime::now()
@@ -22257,6 +22321,11 @@ fn apply<S: Screen>(
                 socket,
                 effect,
             } => {
+                if effect == CapEffect::ForgetKey {
+                    screen.forget_capability_secret();
+                    continue;
+                }
+                let secret = screen.take_capability_secret(&effect);
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     if let CapEffect::ScheduleTick { after_ms } = effect {
@@ -22268,15 +22337,22 @@ fn apply<S: Screen>(
                         });
                         return;
                     }
-                    let service = match (service, socket) {
-                        (Some(service), _) => Some(service),
-                        (None, Some(socket)) => capabilities_service(local, socket).await,
-                        (None, None) => None,
+                    let connect = || {
+                        let (local, socket) = (local.clone(), socket.clone());
+                        async move { capabilities_service(local, socket?).await }
                     };
-                    let inputs = if let Some(service) = &service {
-                        service.execute(effect).await
+                    let (service, inputs) = if matches!(effect, CapEffect::ReadSetup { .. }) {
+                        crate::capabilities::read_setup_when_back(service, connect, effect).await
                     } else {
-                        capabilities_unavailable(effect)
+                        let service = match service {
+                            Some(service) => Some(service),
+                            None => connect().await,
+                        };
+                        let inputs = match &service {
+                            Some(service) => service.execute_with(effect, secret).await,
+                            None => capabilities_unavailable(effect),
+                        };
+                        (service, inputs)
                     };
                     for input in inputs {
                         let _ = sender.send(AppMessage::Capabilities {
@@ -23582,6 +23658,20 @@ fn apply<S: Screen>(
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
             }
+            AppEffect::FleetCosts(profiles) => fleet_costs::spawn(executor, state, profiles),
+            AppEffect::FleetSteer { key, effect } => {
+                let call = fleet_steer::call(state, &key, effect);
+                executor.send_later(async move {
+                    let answer = match call {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    AppMessage::FleetSteered {
+                        key,
+                        answer: Box::new(answer),
+                    }
+                });
+            }
             AppEffect::CorrectionSteer { op, effect } => {
                 let client = state
                     .service
@@ -24293,6 +24383,7 @@ fn apply<S: Screen>(
                 generation,
                 profiles,
             } => put_away::spawn_list(executor, state, generation, profiles),
+            AppEffect::FindWords(effect) => find_words::spawn(executor, state, effect),
             AppEffect::OldConversation { picker, effect } => {
                 spawn_old_conversation(executor, state, picker, *effect);
             }
@@ -24494,6 +24585,7 @@ fn apply<S: Screen>(
                     screen.commit_lines(vec![error]);
                 }
                 screen.forget_provider_secret();
+                screen.forget_capability_secret();
                 screen.forget_mcp_secrets();
                 bind_host_services(state, screen, executor);
                 attach_subagent_foreground(state);
@@ -25365,6 +25457,7 @@ fn masked_summary(kind: crate::prompts::MaskedKind) -> talaria_core::attention::
 pub enum ForegroundJob {
     Reply { key: RowKey, text: String },
     Stop { key: RowKey },
+    Steer { key: RowKey, text: String },
 }
 
 /// One registry call of the peek, carried to the loop that owns the fleet service.
@@ -25512,6 +25605,8 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
             .as_ref()
             .map_or(0.0, |snapshot| snapshot.as_of);
         state.fleet = Some(FleetViewState::new(fleet_foreground_key(state), now));
+        fleet_steer::opened(state);
+        fleet_costs::restart(state);
     }
     let mut effects = match state.fleet_snapshot.clone() {
         Some(snapshot) => fleet_input(state, fleet_snapshot_input(&snapshot)),
@@ -25521,6 +25616,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         view.take_frame();
     }
     refresh_fleet_warning_count(state);
+    effects.extend(fleet_costs::look(state));
     effects.push(AppEffect::Redraw);
     effects
 }
@@ -25899,6 +25995,10 @@ pub(crate) fn fleet_effect(
             state.client_voice_inflight.insert(key.clone());
         }
     }
+    if let FleetViewEffect::SendSteer { key, .. } = &effect {
+        // Spoken words that go to the turn answer no card.
+        state.client_voice_drafts.remove(key);
+    }
     let foreground = fleet_foreground_key(state);
     let is_foreground = |key: &RowKey| foreground.as_ref() == Some(key);
     let peeking_foreground = state
@@ -26023,6 +26123,12 @@ pub(crate) fn fleet_effect(
                 text,
             })]
         }
+        FleetViewEffect::SendSteer { key, text } if is_foreground(&key) => {
+            vec![AppEffect::FleetForeground(ForegroundJob::Steer {
+                key,
+                text,
+            })]
+        }
         FleetViewEffect::Stop(key) if is_foreground(&key) => {
             vec![AppEffect::FleetForeground(ForegroundJob::Stop { key })]
         }
@@ -26092,6 +26198,8 @@ fn close_overlay(state: &mut AppState) -> Vec<AppEffect> {
     let Some(view) = state.fleet.take() else {
         return Vec::new();
     };
+    fleet_steer::closed(state, &view);
+    fleet_costs::restart(state);
     state.client_voice_drafts.clear();
     if let Some(pr) = state.review_pr.as_ref() {
         pr.want(crate::review::PrDemand::Fleet(false));
@@ -26137,6 +26245,10 @@ fn foreground_job(state: &mut AppState, job: ForegroundJob) -> Vec<AppEffect> {
             }
             effects
         }
+        ForegroundJob::Steer { key, text } => match fleet_steer::start(state, key, text) {
+            AppEffect::FleetInput(input) => fleet_input(state, input),
+            effect => vec![effect],
+        },
         ForegroundJob::Stop { key } => {
             if state.interrupting {
                 return fleet_input(
@@ -26214,6 +26326,27 @@ pub(crate) async fn run_foreground(
                 key,
                 outcome: crate::fleet_actions::reply_outcome(&outcome, status.as_deref()),
             }]
+        }
+        ForegroundJob::Steer { key, text } => {
+            let input = match fleet_steer::start(state, key, text) {
+                AppEffect::FleetInput(input) => input,
+                AppEffect::FleetSteer { key, effect } => {
+                    let answer = match fleet_steer::call(state, &key, effect) {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    let outcome = match state.opened.as_mut() {
+                        Some(opened) => answer.settle(&mut opened.state),
+                        None => answer.outcome(),
+                    };
+                    FleetViewInput::Steer(Box::new(talaria_core::fleet_view::SteerInput::Done {
+                        key,
+                        outcome,
+                    }))
+                }
+                _ => return Vec::new(),
+            };
+            vec![input]
         }
         ForegroundJob::Stop { key } => {
             let outcome = interrupt(state).await;
@@ -27185,6 +27318,7 @@ async fn run_inner<S: Screen>(
     );
     state.layout.reasoning = screen.reasoning_display();
     state.layout.tool_verbosity = screen.tool_verbosity();
+    state.layout.repeated_calls_apart = !screen.fold_repeated_calls();
     state.layout.mouse = screen.mouse_navigation();
     sync_models(&mut state, screen);
     sync_picker(&state, screen);
@@ -27470,6 +27604,7 @@ async fn run_inner<S: Screen>(
         })
     });
     screen.forget_provider_secret();
+    screen.forget_capability_secret();
     let mut outcome = Outcome::default();
     if state
         .client_voice_worker

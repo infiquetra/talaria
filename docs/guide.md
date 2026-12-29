@@ -60,7 +60,11 @@ talaria --resume <id>
 
 Type `/resume` in Talaria to open the session picker. When Hermes supports folder filtering, the picker starts in this folder. Press Right to see all folders and Left to return. The list shows each session's folder, branch and last activity when available. Select a session to see its first prompt and last reply. When the list is longer than the window, a line below it says which rows you see, such as `Rows 5–20 of 63 · More above · More below`.
 
-Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing. On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
+Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing.
+
+When you stop typing, Hermes also looks through what was said. Below the titles, under "In messages, in all folders", you see the conversations that have your words in a message, each with the line they were found in. Enter opens one like any other row. [Find a conversation by what was said in it](terminal-ui.md#find-a-conversation-by-what-was-said-in-it) says what counts as a hit.
+
+On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
 
 Press `s` in the picker to see the conversations of Claude Code, and `s` again for those of Codex. You can read the end of one and [go on with a copy of it in Hermes](coming-from-other-agents.md#go-on-with-an-old-conversation).
 
@@ -172,8 +176,10 @@ holds for background and interactive sessions alike. Review changes before
 using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
-or enter `/fleet` to list live sessions. You can peek at a session, answer a
-request or attach to a Hermes session. X stops a running turn, Shift+X ends a
+or enter `/fleet` to list live sessions. You can peek at a session, see
+[how far its plan is](terminal-ui.md#how-far-a-session-is), answer a request or attach to a
+Hermes session. R writes to one: Enter queues the text, and
+Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). X stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
 you to your draft. When the history of a session is too large to be sent at once,
 a peek shows its last messages.
@@ -182,6 +188,10 @@ The list can also hold coding agents of other vendors, such as Codex or
 OpenCode. You can peek at them, reply, answer what they ask and stop them, but
 not attach to them. [Other vendors' agents](external-agents.md) has recipes
 and says what each does without asking you.
+
+When a background process or a `/bg` task ends, you get
+[an alert](configuration.md#notifications), as for the end of a turn. With
+`[notifications] when = "unfocused"` alerts come only while you look elsewhere.
 
 The status line counts requests that need you. Press Alt+A, shown beside the
 count when space allows, to visit waiting background requests oldest first.

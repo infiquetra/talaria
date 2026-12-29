@@ -200,6 +200,26 @@ fn fold_read_only_defaults_on_and_turns_off_cleanly() {
 }
 
 #[test]
+fn fold_repeated_calls_is_documented_defaults_on_and_turns_off_alone() {
+    let document = read_document();
+    assert!(document.contains("fold_repeated_calls = true"));
+    assert!(
+        document.contains("| `fold_repeated_calls` | boolean | true | true or false | false |")
+    );
+    assert!(Config::default().ui.fold_repeated_calls);
+    let loaded = parse("[ui]\nfold_repeated_calls = false\n");
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    let folding = loaded.config.ui.folding();
+    assert!(folding.read_only && !folding.repeated);
+    let loaded = parse("[ui]\nfold_repeated_calls = 1\n");
+    assert!(loaded.config.ui.fold_repeated_calls);
+    assert_eq!(
+        loaded.notices,
+        ["[ui] fold_repeated_calls must be true or false; using true."]
+    );
+}
+
+#[test]
 fn pane_settings_accept_each_option_and_fall_back_independently() {
     use talaria_app::panes::{DirectionSetting, MultiplexerSetting, PaneSettings};
     for (name, expected) in [
@@ -405,6 +425,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("fleet_open_in_pane", &["o"][..]),
         ("fleet_peek", &["space"][..]),
         ("fleet_reply", &["r"][..]),
+        ("fleet_steer", &["alt+k"][..]),
         ("fleet_stop", &["x"][..]),
         ("fleet_end", &["shift+x"][..]),
         ("fleet_archive", &["shift+a"][..]),

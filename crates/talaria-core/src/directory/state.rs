@@ -6,6 +6,7 @@ use super::export::{ExportFormat, REDACT_BY_DEFAULT};
 use super::foreign::{ForeignEffect, ForeignInput, ForeignKey, ForeignSource, ForeignState, Next};
 use super::rows::{DirectoryRow, RowKey, RowOrigin, matches_folded, order};
 use super::title::{TitleError, clean_title};
+use super::words::{Found, Words, WordsEffect, WordsInput, WordsNote};
 use crate::put_away::{self, Deed, Numbers};
 
 /// How one profile's lists are doing.
@@ -194,6 +195,9 @@ pub struct PickerState {
     shows_foreign: bool,
     /// Ending, archiving, and the archived conversations.
     away: Box<Away>,
+    /// The conversations with the words of the search in their messages. They come below the
+    /// rows, and the cursor counts them after the visible ones.
+    words: Box<Words>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -229,6 +233,7 @@ impl PickerState {
             foreign: None,
             shows_foreign: false,
             away: Box::new(Away::new()),
+            words: Box::default(),
         }
     }
 
@@ -405,12 +410,107 @@ impl PickerState {
         &self.save_folder
     }
 
-    /// The rows under the filter and query, ordered.
+    /// The rows under the filter and query, ordered. The found ones of [`Self::found`] are last.
     pub fn visible_rows(&self) -> Vec<&DirectoryRow> {
         self.visible
             .iter()
             .map(|index| &self.rows[*index])
+            .chain(self.words.listed().map(|found| &found.row))
             .collect()
+    }
+
+    /// The conversations that have the words in a message and are not among the titles.
+    pub fn found(&self) -> impl ExactSizeIterator<Item = &Found> {
+        self.words.listed()
+    }
+
+    /// Whether the messages are searched for what the person typed.
+    #[must_use]
+    pub fn searches_messages(&self) -> bool {
+        self.words.is_on()
+    }
+
+    /// Whether Hermes stopped at its limit in the messages.
+    #[must_use]
+    pub fn found_is_cut(&self) -> bool {
+        self.words.has_more(|profile| self.filter_allows(profile))
+    }
+
+    /// What there is to say about the search in the messages.
+    #[must_use]
+    pub fn found_notes(&self) -> Vec<WordsNote> {
+        self.words.notes(|profile| self.filter_allows(profile))
+    }
+
+    /// The title of a session in the list, whether it was found by it or by its messages.
+    fn title_of(&self, key: &RowKey) -> Option<&str> {
+        let found = self.words.listed().map(|found| &found.row);
+        let mut rows = self.rows.iter().chain(found);
+        rows.find(|row| row.key == *key)
+            .map(|row| row.title.as_str())
+    }
+
+    fn row_count(&self) -> usize {
+        self.visible.len() + self.words.listed().len()
+    }
+
+    /// Whether the cursor is on a conversation that was found by its messages.
+    #[must_use]
+    pub fn is_on_found(&self) -> bool {
+        self.cursor >= self.visible.len() && self.cursor < self.row_count()
+    }
+
+    fn row_at(&self, place: usize) -> Option<&DirectoryRow> {
+        match self.visible.get(place) {
+            Some(index) => Some(&self.rows[*index]),
+            None => {
+                let found = self.words.listed_at(place - self.visible.len())?;
+                Some(&found.row)
+            }
+        }
+    }
+
+    /// The profiles that the filter lets through.
+    fn profiles_in_view(&self) -> Vec<String> {
+        let profiles = self.profiles.iter();
+        profiles
+            .filter(|profile| self.filter_allows(profile))
+            .cloned()
+            .collect()
+    }
+
+    /// Look for the words in the messages too, once the person stops typing.
+    fn search_messages(&mut self, keep: bool) -> Vec<PickerEffect> {
+        let query = self.request.server_query().map(str::to_owned);
+        let effect = match query {
+            Some(query) if !self.away.shows_archived => self.words.start(&query, keep),
+            _ => {
+                self.words.clear();
+                None
+            }
+        };
+        words_effects(effect)
+    }
+
+    fn words_input(&mut self, input: WordsInput) -> Vec<PickerEffect> {
+        match input {
+            WordsInput::Rested(token) => {
+                let profiles = self.profiles_in_view();
+                words_effects(self.words.rested(token, profiles))
+            }
+            WordsInput::Answered {
+                token,
+                profile,
+                result,
+            } => {
+                let held = self.held_key();
+                if self.words.answer(token, profile, result) {
+                    self.refresh_visible();
+                    self.sync_cursor(held);
+                }
+                Vec::new()
+            }
+        }
     }
 
     /// Whether Hermes has more sessions for this filter than are loaded.
@@ -423,9 +523,7 @@ impl PickerState {
 
     /// The row under the cursor, if any.
     pub fn selected(&self) -> Option<&DirectoryRow> {
-        self.visible
-            .get(self.cursor)
-            .map(|index| &self.rows[*index])
+        self.row_at(self.cursor)
     }
 
     /// The current mode.
@@ -552,10 +650,7 @@ impl PickerState {
 
     /// Whether the filter lets this profile through.
     fn filter_allows(&self, profile: &str) -> bool {
-        match &self.filter {
-            ProfileFilter::All => true,
-            ProfileFilter::One(one) => one == profile,
-        }
+        filter_allows(&self.filter, profile)
     }
 
     // A list reply can announce a newer listing without a separate Opened
@@ -603,20 +698,27 @@ impl PickerState {
         if self.query() == query {
             return Vec::new();
         }
-        self.request.query = (!query.is_empty()).then_some(query);
-        if self.server_search() {
-            return self.change_filter();
-        }
         let held = self.held_key();
-        self.refresh_visible();
-        self.sync_cursor(held);
-        Vec::new()
+        self.request.query = (!query.is_empty()).then_some(query);
+        let words = self.search_messages(false);
+        let mut effects = Vec::new();
+        if self.server_search() {
+            effects = self.change_filter();
+        } else {
+            self.refresh_visible();
+            self.sync_cursor(held);
+        }
+        effects.extend(words);
+        effects
     }
 
     fn change_scope(&mut self, scope: FolderScope) -> Vec<PickerEffect> {
         if self.folder_filter() && self.request.scope != scope {
             self.request.scope = scope;
-            return self.change_filter();
+            let words = self.search_messages(false);
+            let mut effects = self.change_filter();
+            effects.extend(words);
+            return effects;
         }
         Vec::new()
     }
@@ -723,7 +825,10 @@ impl PickerState {
         }
         self.away.shows_archived = !self.away.shows_archived;
         self.notice = None;
-        self.change_filter()
+        let words = self.search_messages(false);
+        let mut effects = self.change_filter();
+        effects.extend(words);
+        effects
     }
 
     /// The key for ending or archiving the selected session.
@@ -732,6 +837,10 @@ impl PickerState {
             return Vec::new();
         };
         let (key, title) = (row.key.clone(), sentence_title(row));
+        if deed == Deed::Archive && row.origin == RowOrigin::Archived && !self.away.shows_archived {
+            self.notice = Some(ARCHIVED_ALREADY.into());
+            return Vec::new();
+        }
         let step = if deed == Deed::Archive && self.away.shows_archived {
             let numbers = self.away.numbers.get(&key).copied().unwrap_or_default();
             self.away.work.take_back(key, &title, numbers)
@@ -779,7 +888,7 @@ impl PickerState {
     /// changed to the other list meanwhile.
     fn follow_change(&mut self, change: &put_away::Change) -> bool {
         use put_away::Change;
-        let held = self.held_key();
+        let mut held = self.held_key();
         match change {
             Change::Archived(_) if self.away.shows_archived => return false,
             Change::Ended(key) => {
@@ -792,19 +901,26 @@ impl PickerState {
                 }
             }
             Change::Archived(key) => {
+                self.words
+                    .change(key, |row| row.origin = RowOrigin::Archived);
                 self.away.archived.insert(key.clone(), self.list_generation);
                 let at = self.rows.iter().position(|row| row.key == *key);
                 self.away.undone = at.map(|at| self.rows.remove(at));
+                // It can still be among the found ones, but the next row is the next one to do.
+                if at.is_some() && held.as_ref() == Some(key) {
+                    held = None;
+                }
             }
             Change::TakenBack(key) => {
                 self.away.archived.remove(key);
+                let was_found = self.words.change(key, |row| row.origin = RowOrigin::Stored);
                 if self.away.shows_archived {
                     self.away.settled.insert(key.clone(), Settled::Hidden);
                     self.rows.retain(|row| row.key != *key);
                 } else {
                     let row = self.away.undone.take().filter(|row| row.key == *key);
                     let Some(row) = row else {
-                        return false;
+                        return was_found;
                     };
                     self.rows.push(row);
                     self.order_rows();
@@ -872,32 +988,45 @@ impl PickerState {
             }
         }
         self.visible = visible;
+        let titles: HashSet<&RowKey> = self.visible.iter().map(|at| &self.rows[*at].key).collect();
+        let filter = &self.filter;
+        self.words
+            .refresh(&titles, |profile| filter_allows(filter, profile));
     }
 
     /// Put the cursor back on the row it held, or as near as it can.
     fn sync_cursor(&mut self, held: Option<RowKey>) {
-        if self.visible.is_empty() {
-            self.cursor = 0;
-            return;
+        let count = self.row_count();
+        if let Some(held) = held {
+            let place = |is_it: &dyn Fn(&RowKey) -> bool| {
+                (0..count).find(|place| self.row_at(*place).is_some_and(|row| is_it(&row.key)))
+            };
+            let index = place(&|key| *key == held)
+                // The conversation is listed under its other id now.
+                .or_else(|| place(&|key| self.words.is_same(key, &held)));
+            if let Some(index) = index {
+                self.cursor = index;
+                return;
+            }
         }
-        if let Some(held) = held
-            && let Some(index) = self
-                .visible
-                .iter()
-                .position(|index| self.rows[*index].key == held)
-        {
-            self.cursor = index;
-            return;
-        }
-        if self.cursor >= self.visible.len() {
-            self.cursor = self.visible.len() - 1;
-        }
+        self.cursor = self.cursor.min(count.saturating_sub(1));
     }
 
     /// The key the cursor holds now.
     fn held_key(&self) -> Option<RowKey> {
         self.selected().map(|row| row.key.clone())
     }
+}
+
+fn filter_allows(filter: &ProfileFilter, profile: &str) -> bool {
+    match filter {
+        ProfileFilter::All => true,
+        ProfileFilter::One(one) => one == profile,
+    }
+}
+
+fn words_effects(effect: Option<WordsEffect>) -> Vec<PickerEffect> {
+    effect.map(PickerEffect::Words).into_iter().collect()
 }
 
 /// What happened to a session after the list was asked for.
@@ -979,6 +1108,8 @@ impl Default for PickerState {
 
 /// The answer to a key that has no meaning for the conversations of another program.
 const HERMES_ONLY: &str = "That works on Hermes sessions only.";
+const ARCHIVED_ALREADY: &str =
+    "This conversation is archived already. The list of the archived ones can take it back.";
 const NO_ANSWER_YET: &str = "Hermes has not listed the sessions yet. Try again in a moment.";
 
 /// One picker command from a key.
@@ -1084,6 +1215,8 @@ pub enum PickerInput {
     },
     /// An answer or a key for the conversations of another program.
     Foreign(Box<ForeignInput>),
+    /// A step of the search in the messages.
+    Words(Box<WordsInput>),
     Notice(String),
     Busy(bool),
     Resize {
@@ -1116,6 +1249,7 @@ pub enum PickerEffect {
         redact: bool,
     },
     Foreign(Box<ForeignEffect>),
+    Words(WordsEffect),
     Close,
 }
 
@@ -1123,6 +1257,7 @@ pub enum PickerEffect {
 pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<PickerEffect> {
     let input = match input {
         PickerInput::PutAway(input) => return state.put_away_input(*input),
+        PickerInput::Words(input) => return state.words_input(*input),
         // Only a yes and a no count here, and they come in as such.
         input if state.away.work.asks() && is_key(&input) => return Vec::new(),
         PickerInput::Enter | PickerInput::Action(PickerAction::Open) if state.away.work.looks() => {
@@ -1187,9 +1322,13 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             state.foreground = foreground;
             state.scope_note = scope_note;
             state.rows = cached;
+            state.words.open(generation);
+            let words = state.search_messages(true);
             state.order_rows();
             state.cursor = 0;
-            state.begin_listing(generation)
+            let mut effects = state.begin_listing(generation);
+            effects.extend(words);
+            effects
         }
         PickerInput::Listed {
             generation,
@@ -1260,6 +1399,7 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
                     row.title = title.clone();
                 }
             }
+            state.words.change(&key, |row| row.title = title.clone());
             state.refresh_visible();
             Vec::new()
         }
@@ -1271,9 +1411,10 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             state.busy = busy;
             Vec::new()
         }
-        PickerInput::Resize { .. } | PickerInput::Foreign(_) | PickerInput::PutAway(_) => {
-            Vec::new()
-        }
+        PickerInput::Resize { .. }
+        | PickerInput::Foreign(_)
+        | PickerInput::Words(_)
+        | PickerInput::PutAway(_) => Vec::new(),
         PickerInput::Action(action) => action_effect(state, action, page),
         PickerInput::SelectRow(key) => {
             if matches!(state.mode, PickerMode::List | PickerMode::Search) {
@@ -1358,20 +1499,16 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             }
             PickerMode::Rename(editor) => {
                 let key = editor.target;
-                if !state.rows.iter().any(|row| row.key == key) {
+                let title_now = state.title_of(&key).map(str::to_owned);
+                let Some(title_now) = title_now else {
                     state.mode = PickerMode::List;
                     state.notice =
                         Some("That session is no longer in the list; rename cancelled.".into());
                     return Vec::new();
-                }
+                };
                 match clean_title(&editor.text) {
                     Ok(title) => {
-                        let unchanged = state
-                            .rows
-                            .iter()
-                            .find(|row| row.key == key)
-                            .is_some_and(|row| row.title == title);
-                        if unchanged {
+                        if title_now == title {
                             state.notice = Some("That is already the title.".to_owned());
                             return Vec::new();
                         }
@@ -1427,10 +1564,12 @@ fn action_effect(state: &mut PickerState, action: PickerAction, page: usize) -> 
             PickerAction::PageDown => page,
             _ => 0,
         };
-        if down > 0 && state.cursor.saturating_add(down) >= state.visible.len() {
+        // The rest of the titles comes before the conversations that were found by their messages.
+        let titles = state.visible.len();
+        if down > 0 && !state.is_on_found() && state.cursor.saturating_add(down) >= titles {
             let effects = state.next_page();
             if !effects.is_empty() {
-                state.cursor = state.visible.len().saturating_sub(1);
+                state.cursor = titles.saturating_sub(1);
                 return effects;
             }
         }
@@ -1445,7 +1584,7 @@ fn action_effect(state: &mut PickerState, action: PickerAction, page: usize) -> 
                 PickerAction::PageDown => move_cursor(state, page as isize),
                 PickerAction::Top => state.cursor = 0,
                 PickerAction::Bottom => {
-                    let last = state.visible.len().saturating_sub(1);
+                    let last = state.row_count().saturating_sub(1);
                     state.cursor = last;
                 }
                 _ => {}
@@ -1492,7 +1631,7 @@ fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Ve
         PickerAction::PageDown => move_cursor(state, page as isize),
         PickerAction::Top => state.cursor = 0,
         PickerAction::Bottom => {
-            let last = state.visible.len().saturating_sub(1);
+            let last = state.row_count().saturating_sub(1);
             state.cursor = last;
         }
         PickerAction::Search => {
@@ -1535,10 +1674,16 @@ fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Ve
                 redact: REDACT_BY_DEFAULT,
             });
         }
-        PickerAction::ProfileNext => cycle_profile(state, true),
-        PickerAction::ProfilePrev => cycle_profile(state, false),
+        PickerAction::ProfileNext | PickerAction::ProfilePrev => {
+            cycle_profile(state, action == PickerAction::ProfileNext);
+            let profiles = state.profiles_in_view();
+            return words_effects(state.words.ask(profiles));
+        }
         PickerAction::Refresh => {
-            return state.begin_listing(state.generation + 1);
+            let words = state.search_messages(true);
+            let mut effects = state.begin_listing(state.generation + 1);
+            effects.extend(words);
+            return effects;
         }
         PickerAction::Source => return state.next_source(),
         PickerAction::Close => {
@@ -1551,7 +1696,7 @@ fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Ve
 
 /// Move the cursor by `delta` rows, clamped to the visible rows.
 fn move_cursor(state: &mut PickerState, delta: isize) {
-    let count = state.visible.len();
+    let count = state.row_count();
     if count == 0 {
         state.cursor = 0;
         return;

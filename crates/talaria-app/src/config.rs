@@ -14,6 +14,7 @@ pub use talaria_core::appearance::{ColorsSetting, ThemeMode};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet_attention::FleetScope;
 use talaria_core::layout::ToolVerbosity;
+use talaria_core::session::tool_runs::Folding;
 use toml::{Table, Value};
 
 /// The shared file for favourites and defaults on this machine.
@@ -306,6 +307,15 @@ pub struct HistoryConfig {
     pub up_walk: UpWalk,
 }
 
+/// Whether an alert also comes while the person looks at the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlertWhen {
+    #[default]
+    Always,
+    /// Only while the terminal does not say that its window is in front.
+    Unfocused,
+}
+
 /// Bell, desktop, and spoken notification channels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationsConfig {
@@ -321,6 +331,8 @@ pub struct NotificationsConfig {
     pub fleet_needs_you: FleetScope,
     /// Which background finishes raise an alert. The default is watched rows.
     pub fleet_finished: FleetScope,
+    /// Whether alerts also come while the window is in front. The default is always.
+    pub when: AlertWhen,
 }
 
 /// Herdr seat state reporting and envelope settings.
@@ -376,6 +388,20 @@ pub struct UiConfig {
     /// Draw each run of consecutive successful read-only tool calls as one `Explored` receipt.
     /// The default is true; false keeps one receipt per call.
     pub fold_read_only: bool,
+    /// Draw several consecutive successful calls of one tool of a tool server as one receipt with
+    /// their number. The default is true; false keeps one receipt per call.
+    pub fold_repeated_calls: bool,
+}
+
+impl UiConfig {
+    /// Which runs of tool calls draw as one receipt.
+    #[must_use]
+    pub fn folding(&self) -> Folding {
+        Folding {
+            read_only: self.fold_read_only,
+            repeated: self.fold_repeated_calls,
+        }
+    }
 }
 
 /// A configuration plus the notices produced while reading it.
@@ -485,6 +511,7 @@ impl Default for Config {
                 done_after_seconds: DEFAULT_DONE_AFTER_SECONDS,
                 fleet_needs_you: FleetScope::All,
                 fleet_finished: FleetScope::Watched,
+                when: AlertWhen::Always,
             },
             herdr: HerdrConfig {
                 report_state: true,
@@ -506,6 +533,7 @@ impl Default for Config {
                 reduced_motion: false,
                 startup_header: StartupHeader::Full,
                 fold_read_only: true,
+                fold_repeated_calls: true,
             },
             composer: ComposerConfig::default(),
             fleet: crate::fleet::FleetConfig::default(),
@@ -1147,6 +1175,12 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                     notices.push("[ui] fold_read_only must be true or false; using true.".into());
                 }
             },
+            "fold_repeated_calls" => match value.as_bool() {
+                Some(fold) => ui.fold_repeated_calls = fold,
+                None => notices.push(
+                    "[ui] fold_repeated_calls must be true or false; using true.".into(),
+                ),
+            },
             _ => notices.push(unknown_setting("ui", name)),
         }
     }
@@ -1475,6 +1509,14 @@ fn read_comforts(
                 }
                 match key.as_str() { "bell" => config.notifications.bell=kinds, "desktop" => config.notifications.desktop=kinds, _ => config.notifications.speech=kinds }
             }
+            ("notifications", "when") => match value.as_str() {
+                Some("always") => config.notifications.when = AlertWhen::Always,
+                Some("unfocused") => config.notifications.when = AlertWhen::Unfocused,
+                _ => notices.push(
+                    "[notifications] when must be \"always\" or \"unfocused\"; using \"always\"."
+                        .into(),
+                ),
+            },
             ("notifications", "fleet_needs_you" | "fleet_finished") => {
                 let scope = match value.as_str() {
                     Some("all") => Some(FleetScope::All),

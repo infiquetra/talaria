@@ -128,6 +128,12 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
             ) {
                 return background_frame(state, name, &raw["payload"]);
             }
+            let unread = crate::queue::handed::observe(
+                state,
+                name,
+                &raw["payload"],
+                frame.execution_generation,
+            );
             session(
                 state,
                 name,
@@ -137,6 +143,7 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 matches!(frame.notification, Notification::Unknown(_)),
                 live_ms,
             );
+            crate::queue::handed::bring_back(state, unread);
             if name == "tool.complete" {
                 background_frame(state, name, &raw["payload"])
             } else {
@@ -485,6 +492,7 @@ fn session(
                 | "tool.progress"
                 | "tool.complete"
         )
+        && !(name == "tool.complete" && completes_server_tool(state, payload))
     {
         return;
     }
@@ -571,13 +579,14 @@ fn session(
                 if payload["already_streamed"].as_bool() == Some(true) {
                     if let Some(index) = state.assistant.take() {
                         if let Cell::Assistant(cell) = &mut state.cells[index] {
-                            if cell.text.trim() != text.trim() {
+                            // An empty text ends the answer that was streamed.
+                            if !text.trim().is_empty() && cell.text.trim() != text.trim() {
                                 cell.text = text.to_owned();
                             }
                             cell.sealed = true;
                             cell.interim = true;
                         }
-                    } else {
+                    } else if !text.trim().is_empty() {
                         add_assistant(state, text.to_owned(), true, true, false);
                     }
                 } else {
@@ -1245,6 +1254,21 @@ fn complete_text(state: &mut SessionState, payload: &Value) {
     };
     state.seal_assistant();
     add_assistant(state, addition, true, false, false);
+}
+
+/// Whether a completion belongs to a call of a tool server that is still shown as running. Such a
+/// call can have changed something outside, so its end is told after a stop too: it was stopped, it
+/// failed, or it came through.
+fn completes_server_tool(state: &SessionState, payload: &Value) -> bool {
+    payload["tool_id"]
+        .as_str()
+        .and_then(|id| state.tools.get(id))
+        .and_then(|index| state.cells.get(*index))
+        .is_some_and(|cell| {
+            matches!(cell, Cell::Tool(call)
+                if call.status == ToolStatus::Running
+                    && super::tool_runs::server_tool(call).is_some())
+        })
 }
 
 fn tool(state: &mut SessionState, name: &str, payload: &Value) {

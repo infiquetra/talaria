@@ -68,6 +68,8 @@ mod background_view;
 mod capabilities_keys;
 #[path = "integration/capabilities_render.rs"]
 mod capabilities_render;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/checklist_keys.rs"]
 mod checklist_keys;
 #[path = "integration/checklist_render.rs"]
@@ -120,8 +122,15 @@ mod fleet_notice_count;
 mod fleet_pane_screens;
 #[path = "integration/fleet_pr_column.rs"]
 mod fleet_pr_column;
+#[path = "integration/fleet_view_costs.rs"]
+mod fleet_view_costs;
+#[path = "integration/fleet_view_plan.rs"]
+mod fleet_view_plan;
+
 #[path = "integration/fleet_view_screens.rs"]
 mod fleet_view_screens;
+#[path = "integration/fleet_view_steer.rs"]
+mod fleet_view_steer;
 #[path = "integration/flight_recordings.rs"]
 mod flight_recordings;
 #[path = "integration/hc_envelope_input.rs"]
@@ -252,6 +261,8 @@ mod queue_preview;
 mod reasoning_label;
 #[path = "integration/reopened_session.rs"]
 mod reopened_session;
+#[path = "integration/repeated_calls.rs"]
+mod repeated_calls;
 #[path = "integration/replay_commit.rs"]
 mod replay_commit;
 #[path = "integration/reply_commit.rs"]
@@ -272,6 +283,8 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+#[path = "integration/session_picker_found.rs"]
+mod session_picker_found;
 
 #[path = "integration/session_picker_foreign.rs"]
 mod session_picker_foreign;
@@ -313,6 +326,8 @@ mod status_profile_segment;
 mod status_record;
 #[path = "integration/subagent_view.rs"]
 mod subagent_view;
+#[path = "integration/terminal_focus.rs"]
+mod terminal_focus;
 #[path = "integration/theme_builtin.rs"]
 mod theme_builtin;
 #[path = "integration/theme_color.rs"]

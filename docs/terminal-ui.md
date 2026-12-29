@@ -101,6 +101,11 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
 
+The agent reads a steer with its next request, so after the tool that runs now. If it is already
+writing its last answer, Hermes adds one more request with your words behind that answer. A turn that
+you stop, or that ends in the moment before Hermes takes the words, makes no further request. Talaria
+notices this: the conversation says that the agent did not read them, and an empty draft has them
+back. Enter then sends them as a new prompt.
 Another program, or another Talaria window, can put a prompt into the same queue. Its row says
 who sent it: `check the build · from build-bot`. Another window of Talaria shows as
 `from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
@@ -285,6 +290,11 @@ never seen, keeps its row, named `talaria workflow run <script>` or `talaria wor
 <run>` instead of the first command of the shell line, and its last output line, when it is a
 JSON event, reads as the event and its label (`scheduler queued · fix-1`) instead of raw JSON.
 Every other background process row is unchanged.
+
+When a background process or a `/bg` task ends by itself, an alert tells you, by the
+[lists of `[notifications]`](configuration.md#notifications). It names the program, for example `cargo test ended with 1`,
+and nothing else of the command line. A process that you stopped gives none. If Hermes then starts a turn to report the
+end, that turn doesn't alert a second time.
 
 The model's thinking is drawn as one dim line per reasoning block. While a block streams, the
 line counts its lines in place, for example `∴ thinking… (+12 lines, Ctrl+O to view)`. When it
@@ -584,7 +594,7 @@ While the turn is still reading, the live region shows the run as one row, such 
 whole when something else happens: another tool, a failed call, reply text, reasoning, an
 approval or question, an interrupt, a reconnect or the end of the turn. Reads that started
 together with other calls still reach scrollback as one receipt once every read in the run has
-finished. A single read keeps its ordinary receipt. A failed call, a call Hermes labels (such as a connector or bridged tool) and
+finished. A single read keeps its ordinary receipt. A failed call, a call of a [tool server](#several-calls-of-one-tool-of-a-tool-server) and
 every shell, writing or image tool keep their own receipts and end the run. The transcript view
 (Ctrl+O) still lists every call with its arguments and output. Calls restored from a resumed
 session carry no success or failure from Hermes, so they keep one receipt each. Set
@@ -620,6 +630,31 @@ local session state only: it makes no gateway calls, changes no settings, is bou
 memory, and is never persisted to disk or carried across a session switch. Its header states
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
+
+### Several calls of one tool of a tool server
+
+In `compact` and `full`, two or more consecutive successful calls of the same tool of a tool server (MCP) or connector draw as
+one receipt with the name and the number of calls:
+
+```text
+ ✓ Lab · echo · 5 calls
+ ✗ Lab · echo  no room left · 0.3s
+ ✓ Lab · echo · 6 calls
+```
+
+While the turn runs, one line shows the run, such as `… Lab · echo · 5 calls`, and its number grows. It counts the call that is still
+running too. The receipt reaches scrollback once, when something else happens. A long name is cut, the number never.
+
+- **The same tool** means the same tool of the same server. Two accounts of one connector are two tools.
+- **These calls keep a line of their own** and end the run: a call that failed, one that was stopped, and one whose result carries a
+  note about an approval. Text, reasoning, a question, an approval, another tool, a stop and a lost connection end it too.
+- **A stopped call says `stopped`**, also when somebody stopped it from another window. It may still have had an effect.
+- **The receipt says nothing about what the tool did.** Such a tool can change things outside, so look at the calls themselves in the
+  transcript view (Ctrl+O). It lists every one with its arguments and output, and so do `/copy` and exports.
+
+A note about an approval in such a result is the word of the tool, so it reads `The tool says about its approval: …` and isn't in
+the permissions log. Calls restored from a resumed session keep one line each, because Hermes doesn't store whether they
+succeeded. Set `[ui] fold_repeated_calls = false` to keep one receipt per call; see [configuration](configuration.md#ui).
 
 ## When approvals change somewhere else
 
@@ -955,8 +990,9 @@ category as **Skills, toolsets and plugins**. Hermes's `/skills`, `/toolsets`, `
 `/plugins` commands retain their Hermes meanings.
 
 Tab and Shift+Tab change tabs; 1–4 select one directly. Arrow and page keys move through a list.
-Enter reads a skill, previews a hub item, or opens details. At narrower widths the detail replaces
-the list. Escape steps back through confirmations, details and inputs before closing the view.
+Enter reads a skill, previews a hub item, opens the providers of a toolset, or opens details. At
+narrower widths the detail replaces the list. The providers of a toolset take the whole page at every
+width. Escape steps back through confirmations, details and inputs before closing the view.
 
 Space toggles a skill, toolset or plugin. The view reads back the result and reports what Hermes
 now holds. A second change waits for the current one, including its read-back. Closing the view
@@ -981,6 +1017,34 @@ settings show only set or not set.
 
 `r` refreshes a tab. There is no background polling. The view needs at least 40 columns by 10 rows.
 Browse keys can be changed in `[keys]`; text entry and confirmations use fixed controls.
+
+### Choose the provider of a toolset and enter its key
+
+Web search, images and voice need a provider, and many providers need a key. In Toolsets, Enter on such a toolset
+lists its providers. Each row has the state that Hermes gives it: ready, key missing, sign-in missing, not in your plan or
+needs an install. "In use" stands at a row only when Hermes marks it. For web, a row also says what the provider can do
+(search, read pages), and two lines above the list say what is used for which. When Hermes marks no row, these
+lines give the name that Hermes uses. While you have chosen none, Hermes can take another free service the next time.
+
+Enter on a provider shows what Hermes says about its costs, each key as set or not set, and what you can do:
+
+- **Use it for …** saves the choice for this profile. A web provider that can search and read pages can also be taken for
+  one of the two. Afterwards Talaria reads the state again and says what Hermes uses now. If that is not your
+  choice, something else fixes it, for example the settings of an administrator, and Talaria says so.
+- **Enter KEY** opens a field for the key. It shows a dot for each character. Enter sends it to Hermes, which keeps it,
+  Ctrl+U clears the field, and Esc leaves it. An empty field sends nothing. A key that is set can be replaced; its
+  value is never shown. An address, whose name ends in `_URL`, is no secret and stays readable while you type.
+
+"Ready" is Hermes's word. It means neither that a key is stored, because some providers work without one, nor that a key is
+right: nothing tries it. An open conversation uses the new provider and the new key from its next call of the tool. A
+tool that it didn't have, because the key was missing when it began, comes with a new conversation.
+
+What needs an install or a sign-in shows the command to run, and Talaria does not run it. When Hermes refuses a change,
+you see its sentence. When the connection is lost during a change, Talaria says that it is not known whether it was
+saved, waits up to 30 seconds for Hermes and reads the state again. It sends nothing a second time. An older Hermes
+without these requests gets one sentence that says so.
+
+Esc goes back one step. `r` reads the page again. [Privacy](privacy.md#keys-of-toolsets) says where a typed key can be.
 
 ### Remove a skill or a plugin
 
@@ -1406,6 +1470,42 @@ The dry-run command presents the same review without making changes. Selecting a
 opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
 on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
+## Find a conversation by what was said in it
+
+Press `/` in `/resume` and type a word or two that you remember. The titles are filtered with each
+key, as before. When you stop typing for a moment and there are at least three letters or digits,
+Hermes searches the messages too, and what it finds comes below the titles:
+
+```text
+ In messages, in all folders (2)
+     Pipeline trouble                                          1d
+     You: …the marmalade zebra stopped the deploy on Friday…
+     Old rollout · archived                                    4w
+     Hermes: The deploy of zebra is finished, all four hosts answer.
+```
+
+- **The line below a title** is from the message that has your words, and they stand out in it. It
+  says who wrote it: you, Hermes, or a tool. When the line does not fit, it is cut around the words.
+- **"Not all words"** before a line means that not every word you typed is in the line that Hermes
+  sent. If no message has all your words, Hermes answers with messages that have some of them. If a
+  message is long and the words are far apart, it shows only one of the places.
+- **A word finds everything that begins with it**: `deploy` finds `deployment`. Put words in double
+  quotes to find them side by side.
+- **In all folders.** The titles can be those of this folder only. Hermes does not say in which folder
+  a message was found, so this part always covers all folders. The profile filter works for both.
+- **No conversation is listed twice.** One that is among the titles stays there. Archived
+  conversations are found too and say so. Runs of scheduled jobs, of other agents and of programs are
+  left out, as they are in no list of conversations. In the list of archived conversations, `/`
+  searches the titles only.
+- **There can be more.** Hermes gives the best 100 for a profile. The heading then says "there may be
+  more"; type another word to narrow it.
+
+The titles never wait for the messages, and the row that you selected stays selected when others come
+in. If a profile has more titles than are loaded, Down loads them first and goes on into this part
+then. A gateway without this search gets one line, "Messages not searched", and all else works as
+before. A [remote gateway](remote-gateways.md) searches its own conversations in the same way.
+[Privacy](privacy.md#what-you-search-for) says where your words go.
+
 ## End or archive a session
 
 A session stays open in Hermes when you leave it, so that it can go on working. Two things take it
@@ -1447,6 +1547,46 @@ A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from 
 does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
 `x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
 does not know these calls gets one sentence that says so.
+
+## Reply to a session from the fleet, or steer it
+
+Press R in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
+
+- **Enter** queues the text. It becomes the next prompt, after the turn.
+- **Alt+K** (`fleet_steer`) hands it to the turn that runs. No new prompt is made. The agent reads it
+  with its next request. If it is writing its last answer, Hermes adds one more request behind it.
+
+"Handed over" does not mean "read". The line says "handed over" until the turn takes another step. If
+the turn ends first, for example because you stop it, your words come back into the line, in front of what you have typed since. Enter
+then sends them as a new prompt. Talaria never does that by itself. Your words also stay in the line when Hermes
+refuses them. If no answer comes, the agent may have them already: the line says so, and Alt+K does not
+send the same words again.
+
+When nothing runs, Alt+K sends nothing. When the session waits for an answer, a steer
+answers nothing and denies nothing: the agent reads it after you have answered. A slash command is
+plain text here. The key is not offered for [other vendors' agents](external-agents.md) and
+for a Hermes that cannot steer.
+
+## How far a session is
+
+When a session keeps a task list, its peek in `/fleet` has one line under the title:
+
+```text
+Plan: 1 of 3 done · Write the tests
+```
+
+It has the finished tasks, all tasks and the one in progress. Cancelled tasks are left out of both numbers. The line changes while the session works. A session without a list has no line. When the window is low, this
+line is the first to go, so that a question keeps all its rows.
+
+## What the sessions have cost
+
+From 100 columns on, `/fleet` has a column with the cost of each session, also of those that another program opened. The
+numbers are estimates of Hermes. `incl.` means that a plan pays, so a request has no price of its own. Nothing in the column means that
+Hermes doesn't know the cost, for example because the last model of the session has no known price. It never
+means free.
+
+Talaria asks for the costs when you open the view, and again after a turn in it has ended: one request for each profile, about
+its 100 most recently active sessions. Nothing is asked while the view is closed.
 
 ## Workflows in the fleet
 

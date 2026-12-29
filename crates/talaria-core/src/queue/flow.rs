@@ -815,7 +815,7 @@ fn take_row(state: &mut SessionState, id: &AdmissionId) -> Option<String> {
 /// A prompt left the queue without being seen to start. When it carried the whole workflow
 /// skill, the conversation may not hold the skill, so the next routed prompt sends it again.
 /// When it named the session model, the next routed prompt names it again.
-fn note_dropped(state: &mut SessionState, sent: &str) {
+pub(super) fn note_dropped(state: &mut SessionState, sent: &str) {
     if crate::hivecode::loads_skill(sent) {
         state.queue.skill_dropped = true;
     }
@@ -1073,8 +1073,7 @@ fn steer_answer(
 ) -> Vec<Effect> {
     match ack.status {
         CanonicalCorrectionAckStatus::Queued | CanonicalCorrectionAckStatus::Redirected => {
-            close_segment(state);
-            note(state, NoticeKind::System, steer_sent(&text));
+            steer_taken(state, ack, text);
             Vec::new()
         }
         CanonicalCorrectionAckStatus::Rejected if ack.delivered == Some(false) => {
@@ -1098,6 +1097,21 @@ fn steer_answer(
             state.queue.returned.push(text);
             Vec::new()
         }
+    }
+}
+
+/// The running turn has the words: say so, and follow them until the agent has read them.
+pub(super) fn steer_taken(state: &mut SessionState, ack: &CanonicalCorrectionAck, text: String) {
+    close_segment(state);
+    note(state, NoticeKind::System, steer_sent(&text));
+    // A redirect starts the request again with the words, so they need no other step.
+    if ack.status == CanonicalCorrectionAckStatus::Queued {
+        super::handed::taken(
+            state,
+            text,
+            ack.execution_generation,
+            ack.submission_id.clone(),
+        );
     }
 }
 

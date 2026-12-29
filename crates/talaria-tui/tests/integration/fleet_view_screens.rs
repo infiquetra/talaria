@@ -1443,7 +1443,11 @@ fn peek_approval_card_clause_follows_focus() {
         24,
     );
     assert!(actual.iter().any(|line| line.contains("2. Deny")));
-    assert!(actual.last().unwrap().contains("enter send"));
+    assert_eq!(
+        actual.last().unwrap().trim_end(),
+        "enter queue \u{b7} alt+k steer \u{b7} esc keep draft",
+        "a turn runs, so the two ways to it have a key each"
+    );
     assert!(!actual.join("\n").contains("Enter confirm"));
     assert!(!actual.join("\n").contains("Esc deny"));
 }

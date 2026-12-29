@@ -16,6 +16,159 @@ among the 895 rows of the transcript, and no such name occurred twice.
 **Generalizable rule.** Before you join two lists of another program by an id, count the rows without one, and read the lists again after
 some time to see whether it stays.
 
+## 2026-12-29 — A stopped call can arrive as a success
+
+**Evidence.** Stock Hermes v1.1.1, a scripted model, a real tool server (MCP) over standard input and output, and a plugin with a tool that
+only sleeps. A stop, from the same window and from a second one, gave three different ends:
+
+- A call that the server gave up came as `is_error: true` with `{"error": "MCP call interrupted: user sent a new message"}`. In the
+  stored rows Hermes had appended a remark behind some of these objects, so they were no longer one JSON value.
+- A call of a tool that doesn't react to a stop came as `is_error: false` with the text
+  `[Tool execution cancelled — … was abandoned: explicit stop requested]`.
+- A call that had not begun had no event at all, only a notice of the turn.
+
+`a_stopped_call_that_arrives_as_a_success_ends_the_run_and_says_that_it_was_stopped` in
+[`tool_runs.rs`](../../crates/talaria-core/tests/integration/tool_runs.rs) holds the shapes.
+
+**Mechanism.** Hermes marks a call as failed by the shape of its result. Its executor writes a sentence in place of a result that never
+came, and that sentence has no such shape (`agent/tool_executor.py`). The connection to a tool server writes an error of its own when it
+is cut off (`tools/mcp/handlers.py`). Hermes keeps the list of these shapes for itself in `session_rules/tool_outcomes.py`.
+
+**Generalizable rule.** Before you count a call as done, ask what the sender writes when it was stopped, and look for that too. A flag that
+says "no error" doesn't say "finished".
+
+## 2026-12-29 — A call through the bridge has another name in the stored conversation
+
+**Evidence.** The same laboratory. With a tool server connected, the request to the model had no tool of the server, only `tool_search`,
+`tool_describe` and `tool_call`. A call through `tool_call` came live as `mcp__lab__echo` and was stored as `tool_call`. The label was
+the same in both. After Hermes was killed in the middle of a turn and started again, Talaria compares what it has shown with what is
+stored. `a_call_shown_under_its_own_name_is_the_one_stored_under_the_name_of_the_bridge` in
+[`rebuild.rs`](../../crates/talaria-app/src/rebuild.rs) fails without the comparison of the labels: the call isn't recognized, and the
+conversation is shown a second time.
+
+**Mechanism.** Hermes unwraps the bridge for its events, and leaves the row as the model wrote it.
+
+**Generalizable rule.** Compare two views of one thing by the field that both sides fill from the same source, not by the name that each
+side gives it.
+
+## 2026-12-29 — A new key of a tool counts at its next call, but a tool that was missing waits for a new conversation
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model that searches, and a stand-in for the search service. In one open conversation,
+the search before the change went to another service, the one after the choice of Tavily reached the stand-in without a key, and the
+one after the key was saved carried exactly that key. With `web.keyless_fallback: false` and no key the model had no `web_search`. After the
+key was saved, the next turn of the same conversation still had none, and the first turn after `/new` had it. In the lab only Hermes's `.env`
+and the stand-in held the key afterwards, no file of Talaria.
+
+**Mechanism.** `tools/web_tools.py` reads the configuration and the key at each call, and saving a key puts it into the running
+process too. The list of tools is made when the agent of a conversation is, and a check drops the tools that lack something.
+
+**Generalizable rule.** "From when does it count" can have two answers, one for a tool that is there and one for a tool that was missing.
+Measure both.
+
+## 2026-12-29 — While no web provider is chosen, the one that Hermes names is not always the one that it asks
+
+**Evidence.** Stock Hermes v1.1.1 without any web setting. `active_search_backend` was `firecrawl`, no row had `is_active`, and the
+search went to Parallel (`Web search via parallel` in `agent.log`).
+
+**Mechanism.** Without a choice and a key, Hermes goes through its free services in turn, beginning at a cursor that moves.
+
+**Generalizable rule.** Mark something as in use only when the server marks it. Show a name that it gives beside that with its limits.
+
+## 2026-12-29 — A list that arrives after its filter was typed can mark one row and act on none
+
+**Evidence.** `/providers keys`, a filter and Enter right after a start did nothing in some starts. The keys had not arrived yet when
+the filter was typed. `enter_opens_the_marked_key_also_if_the_filter_was_typed_before_the_keys_came` in
+[`providers_keys.rs`](../../crates/talaria-core/tests/integration/providers_keys.rs) failed before the fix.
+
+**Mechanism.** The filter chose a row from an empty list, so the mark stayed on row 0. When the keys came, the filter hid row 0. The
+drawing then marked the first match by itself, while Enter looked at row 0 and returned without a word. The same mark serves all tabs, so
+the accounts could also move it in the keys.
+
+**Generalizable rule.** What is drawn as marked and what a key acts on must come from one place. When a list changes under a filter, choose
+the mark again.
+
+## 2026-12-29 — A look after a lost answer has to find the gateway again, not only wait for it
+
+**Evidence.** A gateway was killed while it saved a key, and started again. The look that should tell what became of the key ended
+at once: without a gateway the request fails when it asks for its ticket, which counted as an answer. Waiting alone would not have helped,
+because the new gateway has another instance and can have another port.
+`the_look_after_a_change_waits_for_a_gateway_that_starts_again` in
+[`capabilities_setup.rs`](../../crates/talaria-app/tests/integration/capabilities_setup.rs) holds the case.
+
+**Generalizable rule.** After a lost connection, retry from the discovery on. Test it by ending the server, not only the connection.
+
+## 2026-12-29 — A search answer does not say how it found a row
+
+**Evidence.** A stock Hermes v1.1.1 in the lab with 155 conversations, asked through `/resume`. "quagga zebra", two words that no message
+has together, gave 11 rows with one of them each, and no field of the answer tells them from full hits. A message with both words 80 words
+apart was a full hit, and its text held only the first. A title that has the words came with the first prompt of the conversation as its
+text and `role: null`. "walrus", which 130 messages have, gave 100 rows and no total.
+
+**Mechanism.** Hermes joins the words with AND and asks again with OR when nothing comes back. The text is one window of 40 tokens around the
+best place. Ids and titles go into the same list as messages.
+
+**Fix.** Talaria reads from the text itself whether all words are there, drops rows without a role, and says "there may be more" at the limit.
+
+**Generalizable rule.** Before a list is given a heading, look for the rows for which the heading is false. Make them in the lab: no
+hit, half a hit, a hit of another kind, more hits than fit.
+
+## 2026-12-29 — Marks around a found word hide a credential from the scan
+
+**Evidence.** `a_credential_with_marks_in_it_is_hidden` in `crates/talaria-app/src/app/find_words/tests.rs`: a GitHub token whose second half was
+searched for arrives as `ghp_>>>…<<<`. The scan looks for the prefix with 30 letters or digits right after it, so it finds nothing in
+that text. With the marks taken out first, the line is hidden.
+
+**Mechanism.** The search cuts words at `_` and `-`, which are inside most kinds of tokens. For the same reason a cut can leave the second half
+of a token without the prefix that it is known by.
+
+**Fix.** Marks out, then the scan, then the marks again. A long word of letters and digits at a cut end is left out.
+
+**Generalizable rule.** Look for secrets in the text as it was before somebody added to it or cut it. Where that is gone, treat the ends as
+unknown.
+
+## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
+while the last answer was written got the same `{"status": "queued"}`, and 0.1 s after that answer Hermes made one more request with the
+words as a row of the user, inside the same turn. In a recording of the frames that request shows only as `message.interim` with an empty
+text and `agent.step` with `iteration: 1`; then a new segment of `message.delta` follows, and one `message.complete` for both answers. The
+first version of this feature gave the words back at that end, and Enter sent them a second time. A steer in a turn that was then stopped
+was in no request. `a_request_that_hermes_adds_behind_the_answer_has_the_words` in
+[`queue_handed.rs`](../../crates/talaria-core/tests/integration/queue_handed.rs) holds the recorded order.
+
+**Mechanism.** Hermes keeps a steer beside the running turn. It adds it behind the last tool result before the next request
+(`agent/turn_iteration_prep.py`), sends `agent.step` just before that, and makes what is left at the end its next turn
+(`_merge_leftover_steer` in `gateway/run_busy.py`), except after a stop by the person, when it drops it.
+
+**Generalizable rule.** An acknowledgement says who holds the message, not who has read it. Keep the words until something happens that
+is only possible after they were read, and record the real frames before deciding what that something is.
+
+## 2026-12-29 — A cost of `0.0` in the session list of Hermes can mean "no price known"
+
+**Evidence.** Stock Hermes v1.1.1, `GET /api/sessions?order=recent&limit=100`. A session on a route without prices has
+`estimated_cost_usd: 0.0` with `cost_status: null`. A session that went from a priced to an unpriced model has the sum of the first part
+with `cost_status: "unknown"`. A plan has `0.0`, `included` and the source `none`.
+`only_a_sum_with_a_status_or_a_source_is_a_number` in
+[`fleet_cost.rs`](../../crates/talaria-core/tests/integration/fleet_cost.rs) holds these cases.
+
+**Mechanism.** One row has one sum over all models and the status of the last one.
+
+**Generalizable rule.** Read a number together with the field that says how it came about. Without that field, a zero is not a
+measurement.
+
+## 2026-12-29 — The end of a process and the turn that reports it come in either order
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A process that ended was in `process.list` after 0.02 to 0.06 s. With
+`notify_on_complete`, a turn that reports it began about 3.3 s later. Talaria reads the list every 5 s, so it can see the whole turn before the end.
+A stopped process has `completion_reason: "killed"`, no turn, and no word of who stopped it. A `/bg` task that the provider refused
+comes back as an ordinary answer.
+`one_end_gives_one_alert_in_either_order` in
+[`background_ends.rs`](../../crates/talaria-core/tests/integration/background_ends.rs) and the tests of
+[`work_ends.rs`](../../crates/talaria-app/src/app/work_ends/tests.rs) hold both orders.
+
+**Generalizable rule.** When two sources tell of one event, decide which one speaks and let the other wait for it. Don't rely on
+the order that the clock usually gives.
+
 ## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,

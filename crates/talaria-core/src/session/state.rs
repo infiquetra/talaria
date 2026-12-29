@@ -6,6 +6,7 @@ use hermes_contract::schemas::{
 };
 use std::collections::{HashMap, VecDeque};
 
+use super::tool_runs::{self, Folding, RunKind};
 use super::{
     Cell, CellId, ErrorKind, FailedTurn, NoticeCell, NoticeKind, NoticeStore, PromptCell,
     PromptKey, PromptState, SessionId, Settlement, ToolCell, ToolStatus, UserCell,
@@ -263,9 +264,11 @@ pub struct SessionState {
     pub queue: crate::queue::QueueState,
     pub(crate) background: BackgroundWork,
     pub(crate) safety_log: super::safety_log::SafetyLog,
-    /// Calls with a lower cell id never wait in an open read-only run: a seal moved this past
+    /// Calls with a lower cell id never wait in an open run: a seal moved this past
     /// them. Ids only grow, so insertions and pruning leave it right.
     pub(crate) read_run_floor: u64,
+    /// Whether calls of one tool of a tool server wait for each other, to draw as one receipt.
+    hold_repeated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,6 +410,7 @@ impl SessionState {
             background: BackgroundWork::default(),
             safety_log: super::safety_log::SafetyLog::default(),
             read_run_floor: 0,
+            hold_repeated: true,
         }
     }
 
@@ -668,58 +672,72 @@ impl SessionState {
             .filter(|run| run.end == self.cells.len())
     }
 
-    /// Every run of read-only calls that waits outside the final prefix, as ranges of
-    /// [`Self::cells`] in order.
-    ///
-    /// While a turn runs, consecutive calls that may still fold (see
-    /// [`super::tool_view::may_fold`]) wait, so a run reaches scrollback at once as one receipt.
-    /// A run waits while it ends the transcript, since more calls may join it, and while two or
-    /// more of its calls include one still running, as in a batch started together with other
-    /// calls. A failed or labelled call splits a run. An approval or clarification, the end of
-    /// the turn, an interrupt, a reconnect and a replay gap end every run.
+    /// The runs of read-only calls among [`Self::waiting_runs`].
     #[must_use]
     pub fn waiting_read_runs(&self) -> Vec<std::ops::Range<usize>> {
+        let mut runs = self.waiting_runs();
+        runs.retain(|run| {
+            matches!(&self.cells[run.start], Cell::Tool(tool)
+                if tool_runs::run_kind(tool) == Some(RunKind::ReadOnly))
+        });
+        runs
+    }
+
+    /// Every run of calls that waits outside the final prefix, as ranges of [`Self::cells`] in
+    /// order: read-only calls, or calls of one tool of a tool server (see [`tool_runs`]).
+    ///
+    /// While a turn runs, consecutive calls that may still draw as one receipt wait, so a run
+    /// reaches scrollback at once. A run waits while it ends the transcript, since more calls may
+    /// join it, and while two or more of its calls include one still running, as in a batch
+    /// started together with other calls. A failed or stopped call, or one of another tool, splits
+    /// a run. An approval or clarification, the end of the turn, an interrupt, a reconnect and a
+    /// replay gap end every run.
+    #[must_use]
+    pub fn waiting_runs(&self) -> Vec<std::ops::Range<usize>> {
         let mut runs = Vec::new();
-        if !self.read_runs_wait() {
+        if !self.runs_wait() {
             return runs;
         }
         let mut at = self.final_prefix;
         while at < self.cells.len() {
-            let len = self.read_run_len(at);
-            if len == 0 {
-                at += 1;
-                continue;
-            }
-            if self.read_run_waits(at, len) {
+            let len = self.open_run_len(at);
+            if self.run_waits(at, len) {
                 runs.push(at..at + len);
             }
-            at += len;
+            at += len.max(1);
         }
         runs
     }
 
-    /// Whether calls may wait in read-only runs: only while a turn runs on an unbroken stream.
-    fn read_runs_wait(&self) -> bool {
+    /// Whether finished calls of one tool of a tool server wait for the next one, to draw as one
+    /// receipt. Where each call has a line of its own, or none, they have nothing to wait for.
+    pub fn hold_repeated_calls(&mut self, hold: bool) {
+        if std::mem::replace(&mut self.hold_repeated, hold) && !hold {
+            self.advance_prefix();
+        }
+    }
+
+    /// Whether calls may wait in runs: only while a turn runs on an unbroken stream.
+    fn runs_wait(&self) -> bool {
         self.turn == TurnState::Running && !self.needs_resume
     }
 
-    /// How many calls of a read-only run start at `at`: consecutive calls that may still fold
-    /// and that no seal has passed.
-    fn read_run_len(&self, at: usize) -> usize {
-        self.cells
-            .get(at..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|cell| {
-                matches!(cell, Cell::Tool(tool)
-                    if tool.id.get() >= self.read_run_floor && super::tool_view::may_fold(tool))
-            })
-            .count()
+    /// How many calls of a run that no seal has passed start at `at`.
+    fn open_run_len(&self, at: usize) -> usize {
+        let folding = Folding {
+            read_only: true,
+            repeated: self.hold_repeated,
+        };
+        tool_runs::open_len(
+            self.cells.get(at..).unwrap_or_default(),
+            folding,
+            self.read_run_floor,
+        )
     }
 
     /// Whether the run of `len` calls at `at` waits whole: it ends the transcript, or two or more
     /// of its calls include one still running.
-    fn read_run_waits(&self, at: usize, len: usize) -> bool {
+    fn run_waits(&self, at: usize, len: usize) -> bool {
         len > 0
             && (at + len == self.cells.len()
                 || (len >= 2
@@ -728,7 +746,7 @@ impl SessionState {
                     )))
     }
 
-    /// End the open read-only run: its calls commit with the next update, and later calls
+    /// End the open run: its calls commit with the next update, and later calls
     /// start a new run.
     pub(crate) fn seal_read_run(&mut self) {
         self.read_run_floor = self.next_id().get();
@@ -977,6 +995,7 @@ impl SessionState {
         self.interrupted = false;
         self.connection_card = None;
         self.queue.on_reclaimed();
+        crate::queue::handed::stopped(self);
         self.submissions.clear();
         for cell in &mut self.cells {
             if let Cell::Prompt(prompt) = cell
@@ -1120,18 +1139,26 @@ impl SessionState {
     }
 
     pub(crate) fn advance_prefix(&mut self) {
-        // A waiting read-only run stays out whole, even where its calls are already final.
-        let held = |state: &Self| {
-            let at = state.final_prefix;
-            state.read_runs_wait() && state.read_run_waits(at, state.read_run_len(at))
-        };
-        while !held(self)
-            && self
-                .cells
-                .get(self.final_prefix)
-                .is_some_and(Cell::is_final)
-        {
-            self.final_prefix += 1;
+        loop {
+            // A waiting run stays out whole, even where its calls are already final.
+            let run = if self.runs_wait() {
+                self.open_run_len(self.final_prefix)
+            } else {
+                0
+            };
+            if self.run_waits(self.final_prefix, run) {
+                return;
+            }
+            for _ in 0..run.max(1) {
+                if !self
+                    .cells
+                    .get(self.final_prefix)
+                    .is_some_and(Cell::is_final)
+                {
+                    return;
+                }
+                self.final_prefix += 1;
+            }
         }
     }
 

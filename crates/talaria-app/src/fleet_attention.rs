@@ -141,6 +141,8 @@ pub struct AttentionHub {
     key_label: Option<String>,
     /// Whether the fleet was listing when the last snapshot came.
     listing: bool,
+    /// The person looks at the window and wants no alert then.
+    silent: bool,
 }
 
 impl AttentionHub {
@@ -156,6 +158,7 @@ impl AttentionHub {
             held: VecDeque::new(),
             key_label,
             listing: false,
+            silent: false,
         }
     }
 
@@ -204,9 +207,22 @@ impl AttentionHub {
         out
     }
 
+    /// Let no alert out while the person looks at the window. Counters and marks go on.
+    pub fn set_silent(&mut self, silent: bool) {
+        self.silent = silent;
+    }
+
+    /// An alert that nobody needs does not hold back the next one.
+    fn admit(&mut self, alert: Alert, at: Instant) -> Option<Alert> {
+        if self.silent {
+            return None;
+        }
+        self.gate.admit(alert, at)
+    }
+
     /// A foreground alert passes the same gate as fleet alerts.
     pub fn on_foreground_alert(&mut self, alert: Alert, at: Instant) -> Option<Alert> {
-        self.gate.admit(alert, at)
+        self.admit(alert, at)
     }
 
     /// A wake: decide held notices whose deadline has passed, then the start-up notice.
@@ -363,7 +379,7 @@ impl AttentionHub {
                 return;
             }
         }
-        if let Some(alert) = self.gate.admit(alert, at) {
+        if let Some(alert) = self.admit(alert, at) {
             out.alerts.push(alert);
         }
     }
@@ -545,5 +561,30 @@ mod tests {
             out_wake.notice.as_deref(),
             Some("1 background session needs you; press alt+a to see it.")
         );
+    }
+
+    #[test]
+    fn an_alert_nobody_needs_is_dropped_and_does_not_hold_back_the_next() {
+        let base = Instant::now();
+        let cfg = FleetAttentionConfig {
+            bell: vec![AlertKind::Failed],
+            desktop: Vec::new(),
+            speech: Vec::new(),
+            done_after: Duration::ZERO,
+            needs_you: FleetScope::All,
+            finished: FleetScope::All,
+        };
+        let mut hub = AttentionHub::new(cfg, "fixture".to_owned(), None);
+        let alert = || Alert {
+            kind: AlertKind::Failed,
+            bell: true,
+            desktop: true,
+            speech: true,
+            text: "make ended with 1".to_owned(),
+        };
+        hub.set_silent(true);
+        assert_eq!(hub.on_foreground_alert(alert(), base), None);
+        hub.set_silent(false);
+        assert_eq!(hub.on_foreground_alert(alert(), base), Some(alert()));
     }
 }

@@ -3,6 +3,7 @@
 //! Issue 232. Queue and steer. The bodies are stubs. A test fails by reaching one.
 
 pub(crate) mod flow;
+pub(crate) mod handed;
 mod intents;
 pub mod notices;
 pub mod reorder;
@@ -20,6 +21,7 @@ use hermes_contract::schemas::{
 use crate::session::{Effect, SessionState};
 
 pub use flow::{SteerDisposition, steer_disposition};
+pub use handed::{HandedOver, carry as carry_handed_over, hand_over, handed_over};
 
 /// One admission id from the gateway.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -204,6 +206,8 @@ pub struct QueueState {
     pub(crate) steer_noted: BTreeSet<AdmissionId>,
     /// True when the gateway has held queued admissions until `prompt.resume_queue`.
     pub(crate) held: bool,
+    /// Words handed over to the running turn, until the agent has read them.
+    pub handed: Box<HandedOver>,
     /// Prompts that load a skill, until the transcript has said so.
     pub(crate) skills: Box<skills::SkillPrompts>,
     /// Prompts that wait for the text of their skills before they are sent.
@@ -504,6 +508,7 @@ impl QueueState {
         let mut returned = std::mem::take(&mut self.returned);
         // Nobody typed the message about a run that Talaria started.
         returned.retain(|text| text != crate::hivecode::PLAN_STARTED);
+        returned.extend(self.handed.take_unread());
         returned
     }
 

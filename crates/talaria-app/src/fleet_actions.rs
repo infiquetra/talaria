@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use hermes_client::liveness::LinkEvent;
 use talaria_core::directory::rows::RowKey;
 use talaria_core::fleet_view::{
-    FleetViewEffect, FleetViewInput, FleetViewState, PeekStatus, ReplyOutcome, StopOutcome,
+    FleetViewEffect, FleetViewInput, FleetViewState, Held, PeekStatus, ReplyOutcome, SteerInput,
+    SteerOutcome, StopOutcome,
 };
 use talaria_core::session::{PromptKind, SessionState, TurnState};
 use tokio::sync::{mpsc, oneshot};
@@ -124,6 +125,16 @@ async fn work(
             job = jobs.recv() => {
                 let Some(job) = job else { break };
                 match job {
+                    Job::Effect(FleetViewEffect::SendSteer { key, text }, reply) => {
+                        steer(&mut peek, &mut events, key, text).await;
+                        // The news of the turn follows on the reports, so the answer goes the
+                        // same way and stays in front of it.
+                        let inputs = match &reports {
+                            Some(_) => Vec::new(),
+                            None => steer_inputs(&mut peek),
+                        };
+                        let _ = reply.send(inputs);
+                    }
                     Job::Effect(effect, reply) => {
                         let inputs = run_effect(&mut peek, effect).await;
                         let _ = reply.send(inputs);
@@ -179,6 +190,11 @@ async fn work(
             }
             () = tokio::time::sleep(wait), if frame_due => {}
         }
+        if reports.is_some() {
+            for input in steer_inputs(&mut peek) {
+                send(&reports, PeekReport::Input(input));
+            }
+        }
         if frame_due && last_frame.elapsed() >= FRAME_GAP {
             frame_due = false;
             last_frame = Instant::now();
@@ -196,6 +212,71 @@ async fn work(
         }
     }
     peek.close().await;
+}
+
+fn steer_inputs(peek: &mut PeekService) -> Vec<FleetViewInput> {
+    peek.take_steers()
+        .into_iter()
+        .map(|input| FleetViewInput::Steer(Box::new(input)))
+        .collect()
+}
+
+/// Hand words to the running turn. The turn goes on while the call waits, and what it did before
+/// the answer is no step after it, so its events are read as they come.
+async fn steer(
+    peek: &mut PeekService,
+    events: &mut Option<mpsc::Receiver<LinkEvent>>,
+    key: RowKey,
+    text: String,
+) {
+    let failed = |outcome| SteerInput::Done {
+        key: key.clone(),
+        outcome,
+    };
+    if let Err(reason) = ensure(peek, &key).await {
+        peek.note_steer(failed(SteerOutcome::NotAttached { reason }));
+        return;
+    }
+    if let Some(taken) = peek.take_events() {
+        *events = Some(taken);
+    }
+    // The turn can have ended before the press, with the event still in the channel.
+    read_waiting(peek, events);
+    let call = match peek.steer(text) {
+        Ok(call) => call.run(),
+        Err(outcome) => {
+            peek.note_steer(failed(outcome));
+            return;
+        }
+    };
+    let mut call = std::pin::pin!(call);
+    let answer = loop {
+        let next = async {
+            match events.as_mut() {
+                Some(events) => events.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            event = next => match event {
+                Some(event) => {
+                    let _ = peek.on_link_event(event);
+                }
+                None => *events = None,
+            },
+            answer = &mut call => break answer,
+        }
+    };
+    read_waiting(peek, events);
+    peek.steered(answer);
+}
+
+/// Reduce the events that have already arrived.
+fn read_waiting(peek: &mut PeekService, events: &mut Option<mpsc::Receiver<LinkEvent>>) {
+    while let Some(event) = events.as_mut().and_then(|events| events.try_recv().ok()) {
+        let _ = peek.on_link_event(event);
+    }
 }
 
 fn send(reports: &Option<mpsc::UnboundedSender<PeekReport>>, report: PeekReport) {
@@ -261,6 +342,8 @@ async fn run_effect(peek: &mut PeekService, effect: FleetViewEffect) -> Vec<Flee
             peek.forget_unconfirmed();
             vec![FleetViewInput::PeekClosed]
         }
+        // The worker's loop has the events this one needs.
+        FleetViewEffect::SendSteer { .. } => Vec::new(),
         // Handled on the app state before an effect reaches the worker.
         FleetViewEffect::Acknowledge(_)
         | FleetViewEffect::OpenRun(_)
@@ -295,6 +378,14 @@ pub fn unsettled_notices(view: &FleetViewState) -> Vec<String> {
                 "The reply to \"{title}\" may not have been sent ({why}). Open the session to check before sending it again."
             )
         })
+        .chain(view.unsettled_words().into_iter().map(|(title, text, held)| {
+            let what = match held {
+                Held::Sending => format!("Your words for the turn in \"{title}\" have no answer from Hermes yet. The agent may have them:"),
+                Held::HandedOver => format!("Your words went to the turn in \"{title}\". Whether the agent reads them before the turn ends is not known here:"),
+                Held::Back => format!("Your words for the turn in \"{title}\" were not sent as a prompt:"),
+            };
+            format!("{what}\n{text}")
+        }))
         .collect()
 }
 

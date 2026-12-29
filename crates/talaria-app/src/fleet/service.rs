@@ -17,8 +17,8 @@ use hermes_client::{
 use serde_json::{Value, json};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet::{
-    CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, FleetRow, LiveItem, NeedId,
-    NeedItem, Outcome, ParkedAnswer, ParkedCall, PolledApproval, ProfileStatus, REDACTED,
+    CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, FleetRow, ListedCost, LiveItem,
+    NeedId, NeedItem, Outcome, ParkedAnswer, ParkedCall, PolledApproval, ProfileStatus, REDACTED,
     RosterRow, RowKey, RunRow, SubagentRoster, SubscribedView, update,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -339,7 +339,7 @@ fn diagnostics_of(state: &Published) -> Vec<String> {
 }
 
 /// Seconds since 1970. The service stamps inputs; the core reads no clock.
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs_f64())
@@ -603,6 +603,15 @@ impl FleetHandle {
         self.hub.apply_from_handle(FleetInput::Unsubscribed {
             key,
             at: now_secs(),
+        });
+    }
+
+    /// What the list of the dashboard said about costs, asked for at `asked_at`.
+    pub fn observe_costs(&self, profile: String, costs: Vec<(String, ListedCost)>, asked_at: f64) {
+        self.hub.apply_from_handle(FleetInput::Costs {
+            profile,
+            costs,
+            asked_at,
         });
     }
 

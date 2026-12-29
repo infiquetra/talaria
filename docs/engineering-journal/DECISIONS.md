@@ -54,6 +54,191 @@ the front.
 
 **Revisit when.** Hermes gives each message one name in every reply, or says in the reply of `session.resume` where its messages begin.
 
+### Calls of a tool server share a receipt only when they are the same tool and all succeeded
+
+**Decision.** In `compact` and `full`, consecutive successful calls of one tool of a tool server or connector are one receipt with the
+name and the number. [`tool_runs.rs`](../../crates/talaria-core/src/session/tool_runs.rs) holds the rules, beside those for Hermes's own
+read-only tools, which stay as they were.
+
+- **The same tool** has the same `name`, `app` and `action` in its label. The words on the screen are the same for `lab_two` and
+  `lab-two`, and the name is the same for two accounts of a connector. The name of the call doesn't count, because a call through the
+  bridge is stored as `tool_call`. A call without a label, or with several, never joins.
+- **What ends a run:** a failure, a stop, a note about an approval, another tool, text, reasoning, a question, an approval, a lost
+  connection and the end of the turn.
+- **A stopped call is told apart by its result**, because Hermes reports it without an error
+  ([measured](LEARNINGS.md#2026-12-29--a-stopped-call-can-arrive-as-a-success)). Only the beginning of the result counts, so a tool that
+  quotes such a sentence isn't taken for stopped. After a stop from this window Talaria used to drop every event of the turn. It now takes
+  the end of a call of a tool server that is still shown as running, because such a call can have changed something. Without that event
+  the line says `not finished`, as before.
+- **The receipt never says "read" or "explored"**, and no failed or stopped call is inside its number. These tools can change things
+  outside, and Hermes doesn't say which of them only read.
+- **A note about an approval is the word of the tool.** It is shown as that and is not in the permissions log, or a server could write
+  there that the person had agreed.
+
+**The finished calls wait in the live region** until the run ends, so that scrollback gets the receipt once. With the setting off, and in
+`quiet` and `off`, nothing waits.
+
+**Rejected.** A list of what the calls were about, as in `Explored`: the arguments of a foreign tool have no field that is known to say it.
+One setting for both kinds: a person can want to see each call that may change something and still have reads as one line.
+
+**Revisit when** Hermes says of a call that it was stopped, or stores the outcome of a call.
+
+### The page of a toolset says only what Hermes says
+
+**Decision.** [`toolset.rs`](../../crates/talaria-core/src/capabilities/toolset.rs) holds the answer of
+`GET /api/tools/toolsets/{name}/config`, and the page of `/capabilities` draws no conclusion that this answer doesn't have.
+
+- **"Ready" is shown as Hermes's word.** Tavily, Firecrawl and the free rows are ready without a key, and no key is ever tried. So the
+  provider has its state and each key has "set" or "not set" beside it.
+- **"In use" needs `is_active` or `active_provider`.** For web both can be missing although a search works, because Hermes then chooses by itself,
+  and two rows of Exa share one backend. The lines above the list then name the backend from
+  `active_search_backend` and `active_extract_backend`, and no row is marked.
+- **After every change the state is read back, and the message comes from that.** Hermes answers 200 to the choice of a provider that the
+  administrator's `config.yaml` overrides, and choosing a whole provider leaves `web.search_backend` and `web.extract_backend` as they are.
+  The receipt alone would report a success that isn't one.
+- **A lost answer is "not known"**, then the state is read. For up to 30 seconds Talaria looks for the gateway anew, because one that started again can have
+  another address. Nothing is sent a second time. For a key that was set
+  before, the state can't tell the old one from the new one, and the page says that.
+- **Costs come before the choice**: Enter in the list opens the page of a provider and chooses nothing.
+- **An install or a sign-in is a command to copy.** `post-setup` runs programs on the computer of Hermes, and its answer comes before its end.
+
+**Revisit when** Hermes says which row serves a use while nothing is chosen, or when it checks a key.
+
+### A typed key of a toolset is only in the field and in its request
+
+**Decision.** The terminal keeps what is typed in a `SecretField`
+([`capabilities_wiring.rs`](../../crates/talaria-cli/src/capabilities_wiring.rs)). The state of the page hears only that something was typed or
+sent, so no `Debug` output, message or recorded event of it can have the key. When the effect that saves runs, the
+screen hands the value over and keeps none. The state asks for the field to be erased whenever it goes away in another way, and so
+does the end of Talaria.
+
+**A refusal can quote the key.** Every part of the sentence that has six characters in a row of it is replaced before the sentence
+leaves the service, because the client cuts long sentences and can cut one inside the key.
+
+**An address stays readable.** A name that ends in `_URL` holds an address, and a typing mistake in it is found by reading. It takes the same
+way as a key otherwise.
+
+**Revisit when** Hermes marks in its answer which values are secret.
+
+### A hit in the messages is a message that Hermes names
+
+`GET /api/sessions/search` answers with ids first, then messages, then titles, in one list. For an id or a title it sends the first prompt
+as the text and no role. If no message has all words, it answers with messages that have any of them and does not say so.
+
+**Decision.** `/resume` lists what Hermes finds in messages below the titles, and says no more about it than Hermes does.
+
+1. **Only a row with a role is a hit in the messages.** The others are dropped: the first prompt is not the line it was found in, and the
+   list of titles has these conversations already, in the scope that the person chose.
+2. **Whether all words are there is read from the line itself.** A row without one of them stays and says "Not all words". That is true
+   for a relaxed answer, for words that are too far apart for one line, and for a word in a part that was hidden.
+3. **The heading says "in all folders".** No row names its folder, and the route takes none. A filter against the rows that are loaded
+   would hide what the person looks for, because the list holds one page.
+4. **The rows of a search stay together with it.** Each search has a number with the picker in it. An answer with another number changes
+   nothing. The core has no clock: it asks for a pause, and the answer to that names the search too.
+5. **The selection holds the conversation, not the place.** If a found conversation turns up among the titles under the id of its first
+   part, the selection goes there with it. Down loads the rest of the titles before it goes into the found ones, so nothing is pushed
+   in between.
+6. **Marks out, secrets hidden, marks in again.** The marks of Hermes can stand in the middle of a token and hide it from the scan. A half word
+   at a cut end goes when it could be the rest of a credential, since what it is known by may be cut off.
+7. **Words and lines are in no log.** The recorded request has the template of the route and no body, the errors carry no address, and the
+   types that hold words or lines print none of them. A full flight recording keeps keys, screens and the
+   request for the titles as it did, and privacy.md says so.
+
+The rules are in [`words.rs`](../../crates/talaria-core/src/directory/words.rs) of the core. The question to Hermes is in
+[`find_words.rs`](../../crates/talaria-app/src/app/find_words.rs) of the application.
+
+**Rejected.** One list with both kinds in the order of Hermes: the titles would wait for the messages, and move when they come. Ask with
+each key: a search of an unknown word reads through every message. Leave out rows without all words: two words that a person remembers
+can be in two messages of one conversation, and then nothing would be found.
+
+**Known limits.** Hermes gives 100 rows for a profile and no next page. It finds hidden sessions too, which no list shows.
+
+**Revisit when.** The route names the folder, or says which rows are relaxed.
+
+### A steer is handed over until the turn takes a step, and unread words come back
+
+**Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more
+([measured](LEARNINGS.md#2026-12-29--hermes-answers-queued-to-a-steer-and-what-then-happens-to-it-depends-on-the-turn)). So Talaria says "handed over", keeps
+the words and watches the turn ([`handed.rs`](../../crates/talaria-core/src/queue/handed.rs)). One rule holds for the composer
+(Alt+K, `/steer`) and for the fleet view.
+
+- **Read** is what follows a new request: a text, a thought or the next tool call. A tool result or `agent.step` after the words
+  shows that request, and Hermes puts the words into it. The stored row of the steer with its `submission_id` says it too.
+- **A text without a new request is no step.** It answers a request that was on its way before the words. The very first request of
+  a turn doesn't count either: Hermes had built it before.
+- **Words for the last answer** go into one more request that Hermes adds. Talaria can't prevent that, and must not give them back,
+  or they would be sent twice.
+- **Unread** is everything else when the turn ends. The words come back: into the reply line, in front of what stands there, or
+  into an empty draft, with the full text in a notice. Enter sends them as a new prompt.
+
+**Talaria sends nothing by itself.** A prompt starts a turn and costs money, and after the end of a turn the words may no longer fit.
+
+**The remaining doubt goes to the person.** Between a tool result and the text that follows, a turn can end by a stop
+after the agent has read the words. They then come back although they were read. The other way round words would be lost. After a stop
+during a tool, Hermes keeps the words in the conversation, so with Enter the next request has them twice: once as a remark, once as the
+prompt. The person decides that; without Enter nothing would act on them.
+
+**Without an answer** the words stay in the line, and the same words can't be steered a second time.
+
+**The older rule of the composer stays**: a steer that Hermes refuses because the turn is over is queued as the next prompt, because
+the person pressed the key in the conversation where they see it run. The fleet view only leaves the words in the line.
+
+**Revisit when** Hermes says in an event that a steer was read or dropped.
+
+### A cost in the fleet is shown only when Hermes stands by it
+
+**Decision.** A session that Talaria has open reports its own cost. Every other row takes it from `GET /api/sessions` of the dashboard,
+because no form of `session.list` has it. [`cost.rs`](../../crates/talaria-core/src/fleet/cost.rs) holds the rules.
+
+- **A sum counts only with a status or a source**, as in Hermes itself. A route without prices has the sum `0.0` and no status,
+  and after a change from a priced to an unpriced model the sum lacks a part and the status is `unknown`. Both stay empty.
+- **`included` shows `incl.`**, or the sum when an earlier part of the session had a price.
+- **The number of the session itself wins** over a list that was asked for before it, and over a smaller one: a cost only grows.
+- **No timer.** The list is read when the view opens and one second after a turn in it has ended, so ends close together are one read.
+  No session is attached for a number.
+
+**A gateway without the route or the fields** shows the view as before, without a notice, and isn't asked again until the view opens anew.
+
+**Known gap.** The list has the 100 sessions that were active last. An older live session stays empty.
+
+**Revisit when** `session.list` or an event has the cost.
+
+### One end of background work gives one alert
+
+**Decision.** A process that ends is seen twice: in the list that Talaria reads every five seconds, and in the turn that Hermes starts
+to report it. The alert for the process wins, because it says what happened.
+[`ends.rs`](../../crates/talaria-core/src/background/ends.rs) holds the rules.
+
+- **List first.** The process alerts, and the end of the turn that names it does not.
+- **Turn first.** Its alert waits for the list. The process then alerts for both. If its end earns no alert, for example because
+  `failed` is in no list, the waiting one goes out.
+- **The turn asks something.** That always alerts.
+- **An alert that the shared limit drops** was no alert, so the turn still gives one.
+
+**What is news.** An end that is seen while the list is read, or one of the last minute after a gap. The first list of a session only
+says what was over before. A process that the person or anyone else stopped is never news.
+
+**The text** has the program and one plain word after it. A command line can hold keys, addresses and names, and a desktop notification
+is readable for everybody who sees the screen.
+
+**Known gap.** Hermes names the process in the turn, and the fleet doesn't see that text. Who leaves the session between the two can
+get both alerts.
+
+**Revisit when** Hermes sends the end of a process as an event.
+
+### Silence needs a report that the window is in front
+
+**Decision.** With `[notifications] when = "unfocused"` an alert is dropped only when the last thing that the terminal said is that its
+window is in front. Without a report, alerts come. A person who hears one too many has lost nothing; one who hears none can wait for hours.
+
+- **After Ctrl+Z, an editor or a stop** the last report no longer counts. An editor can have its own window, and nothing was
+  reported meanwhile.
+- **A dropped alert leaves the shared limit alone**, so it can't hold back the next one.
+- **The reports are on only with the setting.** They end before another program has the terminal, at the end and in the panic hook, so no
+  `[I` reaches a shell. A process that is killed with signal 9 can't clean up; this holds for every mode.
+
+**The risk stays with the person** and is in the description of the setting: a window can be in front of an empty chair.
+
 ### A message shows a time that is true, or none
 
 Hermes stores a time with each message and sends none with a live event. Talaria dropped the stored one, and a stored time of the wrong

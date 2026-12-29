@@ -344,6 +344,7 @@ The question before a session [ends or is archived](terminal-ui.md#end-or-archiv
 | Fleet open in pane | O | Open the selected session in another pane. | `fleet_open_in_pane` |
 | Fleet peek | Space | Peek at the selected session. | `fleet_peek` |
 | Fleet reply | R | Reply to the selected session. | `fleet_reply` |
+| Fleet steer | Alt+K | In the reply line: hand the text to the running turn. | `fleet_steer` |
 | Fleet stop | X | Request that the selected session stop. | `fleet_stop` |
 | Fleet end | Shift+X | End the selected session, after a question. | `fleet_end` |
 | Fleet archive | Shift+A | Archive the selected session, after a question. | `fleet_archive` |
@@ -572,6 +573,11 @@ anything, and only Y says yes.
 
 While a question is open, the arrow and page keys scroll it when it is longer than the screen. Any other key keeps
 everything as it is.
+
+In the [providers of a toolset](terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), the browse keys
+work as in the lists: `Up` and `Down` choose, `Enter` opens a provider or does what the row says, `R` reads again.
+While the field for a key is open, every character goes into it. There `Enter` sends it, `Ctrl+U` clears it and `Esc`
+leaves it. These are fixed.
 
 ### Scheduled jobs
 

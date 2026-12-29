@@ -308,6 +308,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::FleetOpen => &["Enter"],
         Action::FleetPeek => &["Space"],
         Action::FleetReply => &["R"],
+        Action::FleetSteer => &["Alt+K"],
         Action::FleetStop => &["X"],
         Action::FleetEnd => &["Shift+X"],
         Action::FleetArchive => &["Shift+A"],

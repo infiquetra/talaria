@@ -118,6 +118,8 @@ mod capabilities_replay;
 
 #[path = "integration/capabilities_service.rs"]
 mod capabilities_service;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 
 #[path = "integration/cd_folders.rs"]
 mod cd_folders;
@@ -198,6 +200,9 @@ mod fleet_pane_flow;
 
 #[path = "integration/fleet_replay.rs"]
 mod fleet_replay;
+
+#[path = "integration/fleet_steer.rs"]
+mod fleet_steer;
 
 #[path = "integration/fleet_view_flow.rs"]
 mod fleet_view_flow;
