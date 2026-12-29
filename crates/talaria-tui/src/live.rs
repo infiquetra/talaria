@@ -314,11 +314,7 @@ impl ConversationStart {
                     "Connect a model provider".to_owned(),
                 ),
                 second,
-                (
-                    ActionTone::Normal,
-                    "/doctor",
-                    "Check gateway and providers".to_owned(),
-                ),
+                self.gateway_action("Check gateway and providers"),
                 (
                     ActionTone::Normal,
                     "/workflows",
@@ -351,12 +347,18 @@ impl ConversationStart {
                 "Browse workflows".to_owned(),
             ),
             (ActionTone::Normal, "/model", "Choose a model".to_owned()),
-            (
-                ActionTone::Normal,
-                "/doctor",
-                "Check gateway status".to_owned(),
-            ),
+            self.gateway_action("Check gateway status"),
         ]
+    }
+
+    /// The health check looks at the Hermes on this computer only, so a remote gets the hosts.
+    fn gateway_action(&self, check: &str) -> (ActionTone, &'static str, String) {
+        match self.cockpit.target {
+            CockpitTarget::Local => (ActionTone::Normal, "/doctor", check.to_owned()),
+            CockpitTarget::Remote { .. } => {
+                (ActionTone::Normal, "/hosts", "Switch hosts".to_owned())
+            }
+        }
     }
 
     fn target_spans(&self) -> Vec<Span<'static>> {

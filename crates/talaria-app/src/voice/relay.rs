@@ -8,10 +8,7 @@ use std::{
     time::Duration,
 };
 
-use hermes_client::{
-    audio_api::AudioRelay,
-    rest::{NativeHttpMinter, RestClient, RestOptions},
-};
+use hermes_client::{audio_api::AudioRelay, rest::RestOptions};
 use talaria_core::voice::client::Input;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -20,6 +17,7 @@ use tokio::{
 
 use super::{playback::SentencePlayback, transport::Capture};
 use crate::app::AppMessage;
+use crate::local_hermes::LocalHermes;
 
 struct CaptureJob {
     stop: Option<oneshot::Sender<()>>,
@@ -72,7 +70,7 @@ fn synthesize(relay: AudioRelay, profile: String, text: String) -> PendingSynthe
 
 /// Owns the workers; only messages cross back into the application loop.
 pub struct ClientAudio {
-    home: PathBuf,
+    local: LocalHermes,
     remote: Option<AudioRelay>,
     remote_gateway: bool,
     remote_audio: bool,
@@ -94,8 +92,20 @@ impl ClientAudio {
         remote_audio: bool,
         sender: mpsc::UnboundedSender<AppMessage>,
     ) -> Self {
+        let local = LocalHermes::of_this_computer(home);
+        Self::through(local, remote, remote_gateway, remote_audio, sender)
+    }
+
+    /// As [`Self::new`], for the target the person has chosen.
+    pub(crate) fn through(
+        local: LocalHermes,
+        remote: Option<AudioRelay>,
+        remote_gateway: bool,
+        remote_audio: bool,
+        sender: mpsc::UnboundedSender<AppMessage>,
+    ) -> Self {
         Self {
-            home,
+            local,
             remote,
             remote_gateway,
             remote_audio,
@@ -129,7 +139,7 @@ impl ClientAudio {
         }
         let (stop, receive_stop) = oneshot::channel();
         let (cancel, mut receive_cancel) = oneshot::channel();
-        let home = self.home.clone();
+        let local = self.local.clone();
         let remote = self.remote.clone();
         let remote_gateway = self.remote_gateway;
         let sender = self.sender.clone();
@@ -227,7 +237,7 @@ impl ClientAudio {
                 return;
             }
             send(Input::CaptureFinished { epoch }, None);
-            let relay = match relay_for(home, remote, remote_gateway, &profile).await {
+            let relay = match relay_for(local, remote, remote_gateway, &profile).await {
                 Ok(relay) => relay,
                 Err(_) => {
                     health("relay", false);
@@ -372,7 +382,7 @@ impl ClientAudio {
         if !super::transport::remote_audio_allowed(self.remote_gateway, self.remote_audio) {
             return;
         }
-        let home = self.home.clone();
+        let local = self.local.clone();
         let remote = self.remote.clone();
         let remote_gateway = self.remote_gateway;
         let sender = self.sender.clone();
@@ -404,7 +414,7 @@ impl ClientAudio {
                 let relay = tokio::select! {
                     biased;
                     _ = &mut stopped => { player.stop().await; return Ok(()); },
-                    result = relay_for(home, remote, remote_gateway, &profile) => match result { Ok(relay) => relay, Err(()) => { health("relay", false); return Err(Unheard::Relay); } },
+                    result = relay_for(local, remote, remote_gateway, &profile) => match result { Ok(relay) => relay, Err(()) => { health("relay", false); return Err(Unheard::Relay); } },
                 };
                 let Some(first) = player.next_sentence() else { return Ok(()); };
                 let mut pending = synthesize(relay.clone(), profile.clone(), first);
@@ -621,7 +631,7 @@ impl Drop for ClientAudio {
 }
 
 async fn relay_for(
-    home: PathBuf,
+    local: LocalHermes,
     remote: Option<AudioRelay>,
     remote_gateway: bool,
     profile: &str,
@@ -632,25 +642,16 @@ async fn relay_for(
     if remote_gateway {
         return Err(());
     }
-    let options = hermes_client::DiscoverOptions {
-        ensure: hermes_client::EnsurePolicy::Never,
-        ..Default::default()
+    let gateway = local.discover().await.map_err(|_| ())?;
+    let id = gateway
+        .endpoint()
+        .resolve_profile(profile)
+        .map_err(|_| ())?;
+    let options = RestOptions {
+        get_deadline: Duration::from_secs(120),
+        write_deadline: Duration::from_secs(120),
+        max_body: 40 * 1024 * 1024,
     };
-    let endpoint = Arc::new(
-        hermes_client::discover_with(&home, &options)
-            .await
-            .map_err(|_| ())?,
-    );
-    let id = endpoint.resolve_profile(profile).map_err(|_| ())?;
-    let client = RestClient::new(
-        endpoint.api_origin(),
-        Arc::new(NativeHttpMinter::new(home, endpoint.clone(), id)),
-        RestOptions {
-            get_deadline: Duration::from_secs(120),
-            write_deadline: Duration::from_secs(120),
-            max_body: 40 * 1024 * 1024,
-        },
-    )
-    .map_err(|_| ())?;
+    let client = gateway.rest_with(id, options).map_err(|_| ())?;
     Ok(AudioRelay::Local(Arc::new(client)))
 }

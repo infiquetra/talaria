@@ -576,7 +576,15 @@ impl CapabilitiesState {
                         .iter()
                         .map(|line| format!("+ {}", self.display(&hide_paths(line)))),
                 );
-                shown.push(self.formatted(CapText::RightsMoveOn, &a));
+                // The files of a remote can't be read, so nothing is promised about them.
+                shown.push(self.formatted(
+                    if self.remote.is_some() {
+                        CapText::RightsMoveOnThere
+                    } else {
+                        CapText::RightsMoveOn
+                    },
+                    &a,
+                ));
                 write.accept_rights = true;
                 write.shown = rights;
                 write.shown_sha = sha;

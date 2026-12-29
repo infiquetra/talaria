@@ -1713,6 +1713,23 @@ fn models_key_and_enter_on_a_served_profile_open_its_model_roles() {
 }
 
 #[test]
+fn on_a_remote_the_models_key_says_why_and_opens_nothing() {
+    let why = "The model roles of a profile work with the Hermes on this computer only.";
+    for key in [KeyAction::Models, KeyAction::Open] {
+        let mut machine = loaded_at("fixture");
+        machine.set_remote_gateway(true);
+        machine.set_models_refusal(Some(why.to_owned()));
+        let effects = machine.update(ProfilesInput::Key(key.clone()), 10);
+        assert!(sends_nothing(&effects), "{key:?}: {effects:?}");
+        assert_eq!(machine.view().notice.as_deref(), Some(why), "{key:?}");
+
+        machine.set_remote_gateway(false);
+        let effects = machine.update(ProfilesInput::Key(key.clone()), 20);
+        assert!(!sends_nothing(&effects), "back here: {key:?}: {effects:?}");
+    }
+}
+
+#[test]
 fn enter_in_the_narrow_layout_shows_the_detail_first() {
     let mut machine = loaded_at("fixture");
     machine.set_layout(80, 10);

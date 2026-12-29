@@ -64,17 +64,25 @@ struct SignIns {
 
 pub struct McpService {
     client: Client,
-    rest: RestClient,
+    /// The dashboard routes, which only the Hermes on this computer has for Talaria.
+    rest: Option<RestClient>,
     sign_ins: Mutex<SignIns>,
 }
 
 impl McpService {
-    pub fn new(client: Client, rest: RestClient, _profile_name: String) -> Self {
+    /// Without a `rest` client the switches fail and everything else works.
+    pub fn new(client: Client, rest: impl Into<Option<RestClient>>, _profile_name: String) -> Self {
         Self {
             client,
-            rest,
+            rest: rest.into(),
             sign_ins: Mutex::new(SignIns::default()),
         }
+    }
+
+    fn rest(&self) -> Result<&RestClient, Failure> {
+        self.rest
+            .as_ref()
+            .ok_or_else(|| Failure::NotSent("this Hermes has no web address here".into()))
     }
 
     fn sign_ins(&self) -> MutexGuard<'_, SignIns> {
@@ -239,27 +247,33 @@ impl McpService {
                 McpInput::Tested { name, result }
             }
             McpEffect::SaveTools { name, lists } => {
-                let result = set_server_tools(
-                    &self.rest,
-                    &name,
-                    lists.include.as_deref(),
-                    lists.exclude.as_deref(),
-                )
-                .await
-                .map_err(|error| failure_from_rest(&error));
+                let result = match self.rest() {
+                    Ok(rest) => set_server_tools(
+                        rest,
+                        &name,
+                        lists.include.as_deref(),
+                        lists.exclude.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| failure_from_rest(&error)),
+                    Err(failure) => Err(failure),
+                };
                 McpInput::ToolsSaved { name, result }
             }
             McpEffect::SetEnabled { name, enabled } => {
-                let result = set_server_enabled(&self.rest, &name, enabled)
-                    .await
-                    .map_err(|error| failure_from_rest(&error))
-                    .and_then(|reply| {
-                        if reply.ok && reply.name == name {
-                            Ok(reply.enabled)
-                        } else {
-                            Err(Failure::BadReply)
-                        }
-                    });
+                let reply = match self.rest() {
+                    Ok(rest) => set_server_enabled(rest, &name, enabled)
+                        .await
+                        .map_err(|error| failure_from_rest(&error)),
+                    Err(failure) => Err(failure),
+                };
+                let result = reply.and_then(|reply| {
+                    if reply.ok && reply.name == name {
+                        Ok(reply.enabled)
+                    } else {
+                        Err(Failure::BadReply)
+                    }
+                });
                 McpInput::Toggled { name, result }
             }
             McpEffect::Remove { name } => {
@@ -392,7 +406,7 @@ impl McpService {
     /// administrator's settings laid over it, and a save replaces the one in the file. `None` when
     /// the file has none for this server, or when an older gateway cannot show the file.
     async fn own_filter(&self, name: &str, plugin: bool) -> Result<Option<Value>, Failure> {
-        let config = match config_read(&self.rest, false).await {
+        let config = match config_read(self.rest()?, false).await {
             Ok(config) => config,
             Err(
                 RestError::NotFound { .. }

@@ -608,6 +608,8 @@ pub struct ProfilesState {
     open: bool,
     connected: String,
     remote: bool,
+    /// Why the models of a profile can't be opened, when they can't.
+    no_models: Option<String>,
     startup: Option<StartupProfiles>,
     generation: u64,
     started: bool,
@@ -864,6 +866,7 @@ impl ProfilesState {
             open: false,
             connected: normalize_profile_name(&connected_profile.into()),
             remote: false,
+            no_models: None,
             startup: None,
             generation: 0,
             started: false,
@@ -923,6 +926,15 @@ impl ProfilesState {
     /// Directory renames and deletes require the local gateway's control socket.
     pub fn set_remote_gateway(&mut self, remote: bool) {
         self.remote = remote;
+        if !remote {
+            self.no_models = None;
+        }
+    }
+
+    /// The page of a profile's models belongs to the Hermes on this computer only. While it is
+    /// out of reach its keys say `why` and are not offered.
+    pub fn set_models_refusal(&mut self, why: Option<String>) {
+        self.no_models = why;
     }
 
     /// Enable persistent choices for this host. A remote without its own
@@ -972,12 +984,13 @@ impl ProfilesState {
         let keys = &self.keys;
         let mut parts = Vec::new();
         if served {
+            // Enter opens the models as well, so without them neither key is offered.
             let models: Vec<&str> = [&keys.open, &keys.models]
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
                 .collect();
-            if !models.is_empty() {
+            if !models.is_empty() && self.no_models.is_none() {
                 parts.push(format!("{} models", models.join(" or ")));
             }
             if !connected {
@@ -1790,7 +1803,10 @@ impl ProfilesState {
                 effects.push(ProfilesEffect::SetDefaultProfile { profile });
             }
         } else if key == KeyAction::Models {
-            effects.push(ProfilesEffect::OpenModelRoles { name });
+            match self.no_models.clone() {
+                Some(why) => self.notice(why, effects),
+                None => effects.push(ProfilesEffect::OpenModelRoles { name }),
+            }
         } else if name == self.connected {
             self.notice(
                 format!(
@@ -2801,7 +2817,7 @@ impl ProfilesState {
             // Creating comes first, so a narrow header that drops hints from the end keeps it.
             hints: self.hint_parts(&[
                 (&self.keys.new, "new profile"),
-                (&self.keys.models, "models"),
+                (if self.no_models.is_some() { &None } else { &self.keys.models }, "models"),
                 (if display { &self.keys.rename } else { &None }, "display name"),
                 (&self.keys.connect, "connect"),
                 (if self.startup.is_some() { &self.keys.set_default } else { &None }, "startup"),

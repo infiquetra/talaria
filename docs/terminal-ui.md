@@ -61,7 +61,7 @@ Hermes…`) and fills in live session posture in place—gateway target and prof
 version, active model and reasoning effort, and shortened working folder and branch—beside
 state-aware quick actions (`/providers` when zero model providers are authenticated,
 `/fleet` when background sessions are waiting or working, or `/resume`, `/workflows`,
-`/model`, and `/doctor`). Typing a draft on an empty conversation keeps the cockpit steady
+`/model`, and `/doctor`, which gives way to `/hosts` on a remote). Typing a draft on an empty conversation keeps the cockpit steady
 with zero layout jump; opening a completion list, card, history search, overlay, or
 submitting Turn 1 dismisses it cleanly. It renders through active theme tokens and border
 presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at 16–21 rows or
@@ -365,7 +365,8 @@ Go down to a setting and press Enter to open `/config` on that row; Esc there le
 conversation. Enter without going down runs the command at the top, as before.
 
 Talaria reads the settings once, when you first search. If that fails, the list says that they are missing
-and shows the commands as usual.
+and shows the commands as usual. On a [remote gateway](remote-gateways.md#which-pages-work-remotely) the list has no
+settings, and a command whose page works with the Hermes on this computer only shows that as its description.
 
 ## At session start
 
@@ -830,7 +831,8 @@ Press `u` on a row with an update to update that one. A question comes first:
 
 Talaria says "Updated" only after it has looked again. For a plugin it also reads what the new version may do. The
 catalog can have moved on since you said yes; if the plugin can now do more than you saw, one line names it, and
-`Space` turns the plugin off. An update that Hermes finds, or a scan without findings, does not mean that somebody
+`Space` turns the plugin off. On a remote Talaria can't read it: it says so, unless Hermes asked you about the rights
+of this very version. An update that Hermes finds, or a scan without findings, does not mean that somebody
 has read the new version.
 
 ### Two skills with one name
@@ -851,6 +853,8 @@ and 2 for an invalid list or arguments.
 foreground profile. Settings also links to it through **Memory and curator**. `/memory` and
 `/curator` retain Hermes's own command meanings. The overlay needs at least 60 columns and 16 rows.
 Tab switches to a second page with [what Hermes has learned](#what-hermes-has-learned).
+While Talaria is connected to a [remote gateway](remote-gateways.md#which-pages-work-remotely), the page stays closed and says why: it
+works with the Hermes on this computer only.
 
 Select a provider and press Enter to read or edit its settings. `u` switches to a ready provider;
 `Ctrl+S` saves edited fields and asks before activating a different provider. Talaria reads settings
@@ -911,7 +915,9 @@ sends a text a second time by itself.
 
 A text that Hermes did not take stays in the list as `edited`, until you send it or throw it away with
 `d`. It is kept only as long as Talaria runs, in no file. On the way out Talaria says how many such
-texts there were. If the terminal is closed while your editor is open, the text is removed with its
+texts there were. If you choose a [remote gateway](remote-gateways.md#which-pages-work-remotely) while your editor
+is open, your text goes to neither Hermes: it stays in the tab, which opens again when you choose `local` in
+`/hosts`. If the terminal is closed while your editor is open, the text is removed with its
 file: keeping it private wins over keeping it. [Privacy](privacy.md#what-hermes-learned-about-you) says
 where the text is and is not.
 
@@ -929,6 +935,9 @@ The [keys](keybindings.md#what-hermes-has-learned) can be changed.
 `/cron add` opens the new-job form. The list includes paused jobs. Type to filter, use the
 arrow keys to select a job, and press Enter for its details and recent runs. Tab switches
 between details and run history; `o` opens a selected finished agent run when history has focus.
+On a [remote gateway](remote-gateways.md#which-pages-work-remotely) you see the jobs there and can add, pause,
+resume and remove them. Running a job now, stopping one, editing one and the run history work with the
+Hermes on this computer only.
 
 The `cron_*` bindings in the [configuration reference](configuration.md) apply on this screen
 ([all keys](keybindings.md#scheduled-jobs)). Ctrl+N opens the form and Ctrl+S saves it.
@@ -998,7 +1007,9 @@ the run opens:
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to
 apply saved changes. Typing filters, Enter opens a server with
-[its tools](#switch-single-tools-of-a-server), and Esc clears the filter before closing.
+[its tools](#switch-single-tools-of-a-server), and Esc clears the filter before closing. On a
+[remote gateway](remote-gateways.md#which-pages-work-remotely) everything here works except the switches of a server
+and of its tools.
 
 Ctrl+T tests, Ctrl+E switches a server on or off, Ctrl+K saves a key, Ctrl+O starts browser
 sign-in, Ctrl+D asks before removal, and Ctrl+N adds a remote or local server. A server that a
@@ -1060,7 +1071,8 @@ in force. Your switches are in your own filter then, and nothing else in it chan
 ## Connectors and messaging
 
 `/connectors` and `/messaging` open two tabs for the foreground profile. Settings links to the
-same screen through **Connectors and messaging**. `/platforms` keeps Hermes's own meaning.
+same screen through **Connectors and messaging**. `/platforms` keeps Hermes's own meaning. Both work
+with the Hermes on this computer only, and stay closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 Connectors use Nous Research's hosted tool gateway. Before the first connector call, Talaria
 checks the profile's local sign-in status and asks for consent. The card identifies a known
@@ -1118,6 +1130,9 @@ not a command. All merges providers by slug: catalogue-authenticated providers f
 needing setup next, and user endpoints last with `+ Add an endpoint` first in that group.
 Provider counts exclude endpoints and actions; partial inventories are labelled unknown.
 Two providers sharing a display name remain distinct. Keys retains its saved-first label order.
+On a [remote gateway](remote-gateways.md#which-pages-work-remotely), All shows the providers there and you can save
+and remove their keys. A key goes to that Hermes only, and Talaria does not check it first. Keys,
+Accounts and Endpoints work with the Hermes on this computer only.
 
 The shared picker frame places details below the list, or beside it at least 112×24. Below 60×16
 the list is compact; below 40×10 a size message retains Escape. Enter opens the provider's one
@@ -1199,7 +1214,8 @@ retain their existing Accounts landing and do not start sign-in automatically.
 
 Describe a change with `/configure <request>`, review the proposed rows, and confirm before applying.
 The dry-run command presents the same review without making changes. Selecting a memory provider
-opens `/memory-settings` so its owner can validate and activate it.
+opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
+on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 ## Workflows in the fleet
 

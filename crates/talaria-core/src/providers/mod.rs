@@ -5,6 +5,8 @@ mod model;
 pub mod sign_in_watch;
 pub mod text;
 pub use model::*;
+
+use crate::this_computer::OnlyHere;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -155,7 +157,11 @@ pub fn update(
     let starting_readback = readback.is_some();
     if let Some(readback) = readback {
         state.uncertain = true;
-        state.readback = readback;
+        state.readback = if state.remote.is_some() {
+            vec![OPTIONS]
+        } else {
+            readback
+        };
     }
     match input {
         ProvidersInput::Open {
@@ -382,8 +388,16 @@ pub fn update(
     }
     effects
 }
+/// The load of the providers and their models. The other three need the dashboard routes.
+const OPTIONS: usize = 1;
+
 fn load(state: &mut ProvidersState, index: usize, effects: &mut Vec<ProvidersEffect>) {
     let load = &mut state.loads[index];
+    if state.remote.is_some() && index != OPTIONS {
+        // There is nothing to wait for. The page says why.
+        load.done = true;
+        return;
+    }
     if load.running {
         load.again = true;
         return;
@@ -511,23 +525,17 @@ fn target(state: &mut ProvidersState, effects: &mut Vec<ProvidersEffect>) {
         state.selected = index;
         return;
     }
-    if let Some(p) = keys::option(state, &slug) {
-        if p.auth_type.as_deref() == Some("api_key")
-            && let Some(env) = p.key_env.as_ref().filter(|e| !e.is_empty())
-        {
-            let row = EnvRow {
-                env_var: env.clone(),
-                slug: slug.clone(),
-                label: if p.name.is_empty() {
-                    slug.clone()
-                } else {
-                    p.name.clone()
-                },
-                ..EnvRow::default()
-            };
+    if keys::option(state, &slug).is_some() {
+        if let Some(row) = browse::key(state, &slug) {
             keys::open(state, row, effects);
             return;
         }
+        if signs_in(state, &slug) && state.only_here(OnlyHere::AccountSignIn) {
+            return;
+        }
+        let Some(p) = keys::option(state, &slug) else {
+            return;
+        };
         let name = if p.name.is_empty() {
             slug.clone()
         } else {
@@ -549,6 +557,13 @@ fn target(state: &mut ProvidersState, effects: &mut Vec<ProvidersEffect>) {
         ))
     }
 }
+/// Whether Hermes says that this provider takes an account and not a key.
+fn signs_in(state: &ProvidersState, slug: &str) -> bool {
+    keys::option(state, slug)
+        .and_then(|provider| provider.auth_type.as_deref())
+        .is_some_and(|kind| kind.starts_with("oauth"))
+}
+
 fn open_method(
     state: &mut ProvidersState,
     slug: &str,
@@ -624,6 +639,7 @@ fn all_key(state: &mut ProvidersState, key: ProvidersKey, effects: &mut Vec<Prov
                 {
                     state.notice = Some("Setup methods are unknown. Ctrl+R retries.".into());
                 }
+                [] if signs_in(state, slug) && state.only_here(OnlyHere::AccountSignIn) => {}
                 [] => {
                     let warning = keys::option(state, slug)
                         .and_then(|p| p.warning.as_deref())
@@ -784,6 +800,14 @@ fn key_input(
     }
     if state.tab == ProvidersTab::All {
         all_key(state, key, effects);
+        return;
+    }
+    let changes = matches!(
+        key,
+        ProvidersKey::Enter | ProvidersKey::Action(ProvidersAction::Remove)
+    );
+    if changes && state.closed_tab().is_some() {
+        // The page itself says why.
         return;
     }
     match key {
@@ -1089,7 +1113,10 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
     let load = &state.loads[index];
     let visible = indices(state);
     let mut rows = Vec::new();
-    if !load.done {
+    let closed_tab = state.closed_tab();
+    if let Some(why) = &closed_tab {
+        rows.push(why.clone())
+    } else if !load.done {
         rows.push("Loading…".into())
     } else if let Some(error) = &load.error {
         let (tab, route) = match state.tab {
@@ -1178,7 +1205,9 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
             "enter edit · ctrl+d delete · ctrl+r reload · tab next tab".into()
         }
     };
-    if state.tab == ProvidersTab::Keys
+    if closed_tab.is_some() {
+        footer = "tab next tab · esc close".into();
+    } else if state.tab == ProvidersTab::Keys
         && let Some(error) = &state.loads[1].error
     {
         footer = format!(
@@ -1186,7 +1215,11 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
             text::sentence(&text::check_reason(error, "model.options"))
         )
     }
-    if state.tab == ProvidersTab::Endpoints && load.done && load.error.is_none() {
+    if state.tab == ProvidersTab::Endpoints
+        && closed_tab.is_none()
+        && load.done
+        && load.error.is_none()
+    {
         if !state.endpoints.current_provider.is_empty() {
             footer = format!(
                 "Default: {} on {} · {footer}",
@@ -1211,7 +1244,9 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
             "Enter set up · Esc close · F2/Ctrl+E details\nTab view · Ctrl+R reload · Ctrl+U clear"
                 .into();
     }
-    let banner = if !state.connected {
+    let banner = if closed_tab.is_some() {
+        closed_tab.clone()
+    } else if !state.connected {
         Some("Offline · Not connected to Hermes. Changes are off until Talaria reconnects.".into())
     } else if state.uncertain {
         Some("Outcome unknown; reloading without repeating the write. Ctrl+R retries.".into())
@@ -1242,7 +1277,11 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
         && browse.counts.providers == 0
         && state.filter.is_empty()
     {
-        Some("No providers listed. Ctrl+R reloads; Enter can add an endpoint.".into())
+        Some(if state.remote.is_some() {
+            "No providers listed. Ctrl+R reloads.".into()
+        } else {
+            "No providers listed. Ctrl+R reloads; Enter can add an endpoint.".into()
+        })
     } else {
         None
     };
@@ -1258,7 +1297,7 @@ pub fn view(state: &ProvidersState, now: Instant) -> ProvidersView {
         rows: rows.into_iter().map(|s| text::sanitize(&s)).collect(),
         selected: if state.tab == ProvidersTab::All {
             browse.selected
-        } else if load.done && load.error.is_none() {
+        } else if closed_tab.is_none() && load.done && load.error.is_none() {
             visible.iter().position(|i| *i == state.selected)
         } else {
             None
@@ -1308,10 +1347,20 @@ fn card_view(state: &ProvidersState, card: &Card, now: Instant) -> ProvidersCard
             None,
         ),
         Card::Key(card) => {
-            let mut lines = vec![format!(
-                "Destination: profile {} · {}",
-                state.profile, card.row.env_var
-            )];
+            let mut lines = vec![if card.row.env_var.is_empty() {
+                format!("Destination: profile {}", state.profile)
+            } else {
+                format!(
+                    "Destination: profile {} · {}",
+                    state.profile, card.row.env_var
+                )
+            }];
+            if let Some(remote) = &state.remote {
+                lines.push(format!(
+                    "It goes to {} and is saved there. Talaria does not check it first.",
+                    remote.name()
+                ));
+            }
             if card.empty && card.message.is_none() && card.row.is_set {
                 let saved = match card.row.tail.as_deref().filter(|s| s.chars().count() == 4) {
                     Some(tail) => format!("Saved key ends in {}", text::sanitize(tail)),
@@ -1468,7 +1517,11 @@ fn card_view(state: &ProvidersState, card: &Card, now: Instant) -> ProvidersCard
             Card::Key(_) => Some(
                 match state.busy {
                     Some(Busy::CheckKey) => "Step 2 of 3: Check key",
+                    Some(Busy::SaveKey(_)) if state.remote.is_some() => {
+                        "Step 2 of 2: Save and read back"
+                    }
                     Some(Busy::SaveKey(_)) => "Step 3 of 3: Save and read back",
+                    _ if state.remote.is_some() => "Step 1 of 2: Paste key",
                     _ => "Step 1 of 3: Paste key",
                 }
                 .into(),
