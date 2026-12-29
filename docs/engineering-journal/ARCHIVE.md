@@ -14,6 +14,13 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
+### I-088. Choose the provider of a toolset and enter its key
+
+`/capabilities` shows [the providers of a toolset](../terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), saves the
+choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
+and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
+nowhere and does not choose the models of image tools.
+
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations

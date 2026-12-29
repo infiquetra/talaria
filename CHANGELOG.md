@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Choose the provider of a toolset and enter its key](docs/terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key) in `/capabilities`: Enter on web search, images or voice shows which provider lacks what, what Hermes says about its costs, and which one is in use. The key is typed into a field that shows only dots, goes to your Hermes and is in no file of Talaria. Afterwards the page shows what Hermes really holds.
 - [Find a conversation by what was said in it](docs/terminal-ui.md#find-a-conversation-by-what-was-said-in-it). Press `/` in `/resume` and type words that you remember: below the titles come the conversations that have them in a message, archived ones too, each with the line they were found in. The titles are as quick as before. A line that does not have all your words says so, and what looks like a credential is hidden.
 - [Steer a session from the fleet view](docs/terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it): in the reply line, Alt+K hands your text to the turn that runs, and Enter queues it as before. If the turn ends before the agent has read it, the text comes back into the line and Enter sends it as a new prompt. The key is `fleet_steer` under `[keys]`.
 - The peek of a session in `/fleet` says [how far its plan is](docs/terminal-ui.md#how-far-a-session-is): `Plan: 1 of 3 done · Write the tests`.
@@ -85,6 +86,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- Enter in `/providers keys` works right after a start. When you typed a filter before the keys had arrived, it did nothing until you opened the page again.
 - What the agent had written no longer disappears from the conversation when you steer during its last answer.
 - Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
 

@@ -28,7 +28,9 @@ fn safe(text: &str) -> String {
     crate::history::sanitize(text).into_owned()
 }
 
-fn mask(len: usize) -> String {
+/// Dots in place of a secret, and no more than forty of them.
+#[must_use]
+pub fn mask(len: usize) -> String {
     let mut text = "•".repeat(len.min(40));
     if len > 40 {
         text.push('…');

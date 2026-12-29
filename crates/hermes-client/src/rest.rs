@@ -745,6 +745,16 @@ mod tests {
     use super::flight_route;
 
     #[test]
+    fn a_key_of_a_toolset_leaves_neither_its_route_nor_its_body() {
+        for route in ["env", "provider", "config?profile=work"] {
+            assert_eq!(
+                flight_route(&format!("/api/tools/toolsets/web/{route}")),
+                ("/[redacted]", false)
+            );
+        }
+    }
+
+    #[test]
     fn usage_totals_keep_their_route_and_never_their_body() {
         assert_eq!(
             flight_route("/api/analytics/usage?days=30"),

@@ -386,6 +386,7 @@ enum MaskedSurface {
     Configure,
     Peek,
     Provider,
+    Capability,
     Mcp(talaria_core::mcp::SecretSlot),
     Connector,
     Memory(talaria_core::memory::SecretEditorView),
@@ -400,6 +401,7 @@ impl MaskedSurface {
             Self::Configure => "configure_prompts",
             Self::Peek => "peek_prompts",
             Self::Provider => "providers",
+            Self::Capability => "capabilities",
             Self::Mcp(_) => "mcp",
             Self::Connector => "connectors",
             Self::Memory(_) => "memory",
@@ -575,6 +577,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_committed_cells: usize,
     workspace_renderer: talaria_tui::workspace::Workspace,
     providers: crate::providers_wiring::ProvidersWiring,
+    capability_keys: crate::capabilities_wiring::CapabilitiesWiring,
     providers_view: Option<ProvidersView>,
     /// Where the text of a learned entry stands while the editor has it.
     learned_folder: Option<talaria_app::learned_editor::EditFolder>,
@@ -4545,6 +4548,12 @@ impl<W: io::Write> TuiScreen<W> {
                 .as_ref()?
                 .secret_focus
                 .then_some(MaskedSurface::Provider),
+            "capabilities" => view
+                .capabilities
+                .as_ref()?
+                .secret
+                .is_some()
+                .then_some(MaskedSurface::Capability),
             "mcp" => self.mcp_view.as_ref()?.secret_focus.map(MaskedSurface::Mcp),
             "connectors" => matches!(
                 view.connectors.as_ref()?.screen,
@@ -4573,6 +4582,7 @@ impl<W: io::Write> TuiScreen<W> {
             MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Provider => self.providers.secret_len(),
+            MaskedSurface::Capability => self.capability_keys.secret_len(),
             MaskedSurface::Mcp(slot) => self.mcp_wiring.secret_len(slot),
             MaskedSurface::Connector => self.connectors_wiring.active_secret_len(),
             MaskedSurface::Memory(editor) => {
@@ -5440,6 +5450,14 @@ impl<W: io::Write> TuiScreen<W> {
                         .collect();
                 }
                 if let Some(capabilities) = &view.capabilities {
+                    if capabilities.secret.is_some() {
+                        return self
+                            .capability_keys
+                            .route_key(&Key::from(raw))
+                            .map(|input| UserAction::Capabilities(Box::new(input)))
+                            .into_iter()
+                            .collect();
+                    }
                     return talaria_tui::capabilities::route_capabilities_in_area(
                         capabilities,
                         &self.keymap,
@@ -6167,6 +6185,14 @@ impl<W: io::Write> TuiScreen<W> {
                 if let Some(capabilities) = &view.capabilities {
                     if self.terminal.is_released() || !capabilities.text_focus {
                         return Vec::new();
+                    }
+                    if capabilities.secret.is_some() {
+                        let input = self.capability_keys.route_paste(&text);
+                        text.zeroize();
+                        return input
+                            .map(|input| UserAction::Capabilities(Box::new(input)))
+                            .into_iter()
+                            .collect();
                     }
                     return text
                         .chars()
@@ -7158,6 +7184,17 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn forget_provider_secret(&mut self) {
         self.providers.forget();
+    }
+
+    fn take_capability_secret(
+        &mut self,
+        effect: &talaria_core::capabilities::CapEffect,
+    ) -> Option<zeroize::Zeroizing<String>> {
+        self.capability_keys.take(effect)
+    }
+
+    fn forget_capability_secret(&mut self) {
+        self.capability_keys.forget();
     }
 
     fn copy_provider_text(&mut self, text: &str) {
@@ -8251,9 +8288,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.close_overlay(Overlay::Memory);
         if let Some(capabilities) = &view.capabilities {
             self.open_overlay(Overlay::Capabilities);
+            let typed = self.capability_keys.shown(capabilities);
             let _ = self.terminal.draw_overlay(|area, buf| {
-                talaria_tui::capabilities::draw_capabilities_with_theme(
+                talaria_tui::capabilities::draw_capabilities_with_secret(
                     capabilities,
+                    &typed,
                     area,
                     buf,
                     &self.theme.views,
@@ -8262,6 +8301,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::Capabilities);
+        if self.capability_keys.secret_len() > 0 {
+            // The page is gone, and nothing asks for its key any more.
+            self.capability_keys.forget();
+        }
         if let Some(cron) = self.cron.clone() {
             if self.cron_dirty || self.overlay != Overlay::Cron {
                 self.open_overlay(Overlay::Cron);
@@ -10702,6 +10745,7 @@ fn session(
         in_tmux,
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
+        capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
         providers_view: None,
         learned_folder: None,
         guard: Some(guard),
@@ -17271,6 +17315,7 @@ mod tests {
             in_tmux: false,
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
+            capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
             providers_view: None,
             learned_folder: None,
             guard: None,
@@ -18719,6 +18764,7 @@ mod tests {
             in_tmux: false,
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
+            capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
             providers_view: None,
             learned_folder: None,
             guard: None,

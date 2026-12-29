@@ -2,6 +2,52 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A new key of a tool counts at its next call, but a tool that was missing waits for a new conversation
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model that searches, and a stand-in for the search service. In one open conversation,
+the search before the change went to another service, the one after the choice of Tavily reached the stand-in without a key, and the
+one after the key was saved carried exactly that key. With `web.keyless_fallback: false` and no key the model had no `web_search`. After the
+key was saved, the next turn of the same conversation still had none, and the first turn after `/new` had it. In the lab only Hermes's `.env`
+and the stand-in held the key afterwards, no file of Talaria.
+
+**Mechanism.** `tools/web_tools.py` reads the configuration and the key at each call, and saving a key puts it into the running
+process too. The list of tools is made when the agent of a conversation is, and a check drops the tools that lack something.
+
+**Generalizable rule.** "From when does it count" can have two answers, one for a tool that is there and one for a tool that was missing.
+Measure both.
+
+## 2026-12-29 — While no web provider is chosen, the one that Hermes names is not always the one that it asks
+
+**Evidence.** Stock Hermes v1.1.1 without any web setting. `active_search_backend` was `firecrawl`, no row had `is_active`, and the
+search went to Parallel (`Web search via parallel` in `agent.log`).
+
+**Mechanism.** Without a choice and a key, Hermes goes through its free services in turn, beginning at a cursor that moves.
+
+**Generalizable rule.** Mark something as in use only when the server marks it. Show a name that it gives beside that with its limits.
+
+## 2026-12-29 — A list that arrives after its filter was typed can mark one row and act on none
+
+**Evidence.** `/providers keys`, a filter and Enter right after a start did nothing in some starts. The keys had not arrived yet when
+the filter was typed. `enter_opens_the_marked_key_also_if_the_filter_was_typed_before_the_keys_came` in
+[`providers_keys.rs`](../../crates/talaria-core/tests/integration/providers_keys.rs) failed before the fix.
+
+**Mechanism.** The filter chose a row from an empty list, so the mark stayed on row 0. When the keys came, the filter hid row 0. The
+drawing then marked the first match by itself, while Enter looked at row 0 and returned without a word. The same mark serves all tabs, so
+the accounts could also move it in the keys.
+
+**Generalizable rule.** What is drawn as marked and what a key acts on must come from one place. When a list changes under a filter, choose
+the mark again.
+
+## 2026-12-29 — A look after a lost answer has to find the gateway again, not only wait for it
+
+**Evidence.** A gateway was killed while it saved a key, and started again. The look that should tell what became of the key ended
+at once: without a gateway the request fails when it asks for its ticket, which counted as an answer. Waiting alone would not have helped,
+because the new gateway has another instance and can have another port.
+`the_look_after_a_change_waits_for_a_gateway_that_starts_again` in
+[`capabilities_setup.rs`](../../crates/talaria-app/tests/integration/capabilities_setup.rs) holds the case.
+
+**Generalizable rule.** After a lost connection, retry from the discovery on. Test it by ending the server, not only the connection.
+
 ## 2026-12-29 — A search answer does not say how it found a row
 
 **Evidence.** A stock Hermes v1.1.1 in the lab with 155 conversations, asked through `/resume`. "quagga zebra", two words that no message

@@ -4,7 +4,9 @@ use super::text::{clean, long_text};
 use super::*;
 
 mod manage;
+mod toolset;
 use manage::{Manage, PluginUpdateWrite};
+use toolset::SetupWrite;
 
 fn index(tab: CapTab) -> usize {
     match tab {
@@ -84,6 +86,8 @@ enum WriteKind {
         sent: String,
     },
     UpdatePlugin(Box<PluginUpdateWrite>),
+    /// The provider or a key of a toolset.
+    Setup(Box<SetupWrite>),
 }
 impl WriteKind {
     fn tab(&self) -> CapTab {
@@ -92,7 +96,7 @@ impl WriteKind {
             | Self::InstallSkill(_)
             | Self::RemoveSkill(_)
             | Self::UpdateSkill { .. } => CapTab::Skills,
-            Self::Toolset { .. } => CapTab::Toolsets,
+            Self::Toolset { .. } | Self::Setup(_) => CapTab::Toolsets,
             _ => CapTab::Plugins,
         }
     }
@@ -107,6 +111,7 @@ impl WriteKind {
             | Self::UpdateSkill { name, .. } => name,
             Self::InstallSkill(item) => &item.name,
             Self::UpdatePlugin(update) => &update.name,
+            Self::Setup(write) => write.toolset(),
         }
     }
     fn removes(&self) -> bool {
@@ -256,6 +261,7 @@ impl CapabilitiesState {
         self.detail.clear();
         self.skill_metadata = None;
         self.detail_scroll = 0;
+        self.manage.page = toolset::Page::default();
     }
     fn read_detail(&mut self, result: Result<String, CapError>, name: &str) {
         self.clear_detail();
@@ -387,6 +393,20 @@ impl CapabilitiesState {
         }
     }
     pub fn update(&mut self, input: CapInput, now_ms: u64) -> Vec<CapEffect> {
+        let typing = self.manage.page.has_field();
+        let mut effects = self.react(input, now_ms);
+        // However the field went away: what was typed must not stay in the terminal.
+        if typing
+            && (!self.manage.page.has_field() || !self.open)
+            && !effects
+                .iter()
+                .any(|effect| matches!(effect, CapEffect::SaveKey { .. }))
+        {
+            effects.insert(0, CapEffect::ForgetKey);
+        }
+        effects
+    }
+    fn react(&mut self, input: CapInput, now_ms: u64) -> Vec<CapEffect> {
         let mut effects = Vec::new();
         match input {
             CapInput::DismissMessage => {
@@ -587,6 +607,14 @@ impl CapabilitiesState {
             CapInput::SourcesLoaded { generation, result } => {
                 self.sources_loaded(generation, result, &mut effects);
             }
+            CapInput::SetupLoaded { generation, result } => self.setup_loaded(generation, result),
+            CapInput::SetupReadBack {
+                op_id,
+                result,
+                rows,
+            } => self.setup_read_back(op_id, result, rows, &mut effects),
+            CapInput::SecretEdited => self.secret_edited(),
+            CapInput::SecretSubmitted { empty } => self.secret_submitted(empty, &mut effects),
             CapInput::ScrollDetail { key, max_offset } => {
                 if self.dialog.is_some() {
                     self.manage.message_scroll =
@@ -610,6 +638,10 @@ impl CapabilitiesState {
             return;
         }
         let kind = write.kind.clone();
+        if let WriteKind::Setup(write) = &kind {
+            self.setup_written(write, result, effects);
+            return;
+        }
         if let (WriteKind::InstallSkill(item), Some(remote)) = (&kind, &self.remote) {
             // The skills there can't be read back, so Hermes's own answer is all there is.
             let name = remote.name().to_owned();
@@ -1097,6 +1129,9 @@ impl CapabilitiesState {
         if self.manage.picker.is_some() && self.picker_key(&key, effects) {
             return;
         }
+        if self.page_key(&key, effects) {
+            return;
+        }
         let slot = &self.slots[index(self.tab)];
         if !self.catalog
             && (slot.loading || slot.failure.is_some())
@@ -1405,6 +1440,9 @@ impl CapabilitiesState {
                 });
             }
             return;
+        }
+        if self.tab == CapTab::Toolsets {
+            self.open_page(name.clone());
         }
         let path = self.selected_path();
         let slot = &mut self.slots[index(self.tab)];
@@ -2074,6 +2112,8 @@ impl CapabilitiesState {
             "Tab next tab  Esc close"
         } else if self.manage.picker.is_some() {
             "Enter choose  Esc back"
+        } else if let Some(hints) = self.setup_hints() {
+            hints
         } else if self.detail_focus {
             match self.tab {
                 CapTab::Skills => "Up/Down scroll  Space on/off  x remove  Esc back",
@@ -2115,6 +2155,9 @@ impl CapabilitiesState {
             message = Vec::new();
         } else if message.is_empty() {
             message.extend(closed);
+        }
+        if message.is_empty() {
+            message.extend(self.secret_help());
         }
         if message.is_empty()
             && self.manage.picker.is_none()
@@ -2170,7 +2213,7 @@ impl CapabilitiesState {
             detail_scroll: self.detail_scroll,
             message,
             input,
-            text_focus: self.input.is_some(),
+            text_focus: self.input.is_some() || self.manage.page.has_field(),
             filter: slot.filter.clone(),
             footer,
             hints,
@@ -2179,6 +2222,8 @@ impl CapabilitiesState {
             catalog: self.catalog || picking,
             dialog: self.dialog.is_some(),
             message_scroll: self.manage.message_scroll,
+            setup: self.setup_view(),
+            secret: self.secret_prompt(),
         }
     }
 }
