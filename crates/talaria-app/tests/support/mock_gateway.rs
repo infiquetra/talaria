@@ -5927,6 +5927,10 @@ struct StandaloneInfo {
     /// What `GET /api/config` answers, and every such request seen.
     config_reply: Mutex<Value>,
     config_seen: Mutex<Vec<DoctorHttpSeen>>,
+    /// The answer of the search in the messages. A gateway without one does not know the route.
+    search_reply: Mutex<Option<Value>>,
+    search_seen: Mutex<Vec<String>>,
+    search_held: std::sync::atomic::AtomicBool,
     doctor: Mutex<DoctorMockState>,
 }
 
@@ -6070,6 +6074,9 @@ impl StandaloneGateway {
                 json!({"compression":{"in_place":true},"agent":{"max_turns":null}}),
             ),
             config_seen: Mutex::new(Vec::new()),
+            search_reply: Mutex::new(None),
+            search_seen: Mutex::new(Vec::new()),
+            search_held: std::sync::atomic::AtomicBool::new(false),
         });
         lock(&shared).sess.profile_id = info.home.clone();
         let socket = home.join("gateway.sock");
@@ -6327,6 +6334,22 @@ impl StandaloneGateway {
         plain(&self.info.doctor).drop_restart = value;
     }
     /// Set what `GET /api/config` answers; the default is a healthy configuration.
+    pub fn set_search_reply(&self, reply: Value) {
+        *plain(&self.info.search_reply) = Some(reply);
+    }
+
+    /// Keep the answers of the search back, until this is called with `false`.
+    pub fn hold_search(&self, is_held: bool) {
+        self.info
+            .search_held
+            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The addresses that were searched.
+    pub fn searches(&self) -> Vec<String> {
+        plain(&self.info.search_seen).clone()
+    }
+
     pub fn set_config_reply(&self, reply: Value) {
         *plain(&self.info.config_reply) = reply;
     }
@@ -6640,6 +6663,7 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                     || target == "/api/messaging/platforms?profile=fixture"
                     || target.starts_with("/api/memory")
                     || target.starts_with("/api/learning/")
+                    || target.starts_with("/api/tools/toolsets")
                     || target.starts_with("/api/analytics/")
                     || target == "/api/curator"
                     || target.starts_with("/api/plugins/kanban/board?")
@@ -6678,6 +6702,8 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 doctor_http(stream, info).await;
             } else if head.starts_with("GET /api/config") {
                 config_http(stream, info).await;
+            } else if head.starts_with("GET /api/sessions/search") {
+                search_http(stream, info).await;
             } else if head.starts_with("DELETE /api/profiles/")
                 || head.starts_with("PATCH /api/profiles/")
             {
@@ -7388,6 +7414,44 @@ async fn config_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
         data.len(),
     );
     let _ = stream.write_all(response.as_bytes()).await;
+}
+/// `GET /api/sessions/search`, behind one unused `native-http` ticket.
+async fn search_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
+    let mut reader = BufReader::new(stream);
+    let mut target = String::new();
+    let mut is_allowed = false;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+            break;
+        }
+        if target.is_empty() {
+            target = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+        } else if let Some((name, value)) = line.trim_end().split_once(':')
+            && name.eq_ignore_ascii_case("x-hermes-gateway-ticket")
+        {
+            is_allowed = plain(&info.tickets)
+                .iter_mut()
+                .find(|t| t.value == value.trim() && !t.used && t.purpose == "native-http")
+                .is_some_and(|ticket| !std::mem::replace(&mut ticket.used, true));
+        }
+    }
+    plain(&info.search_seen).push(target);
+    while info.search_held.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (status, data) = match plain(&info.search_reply).clone() {
+        _ if !is_allowed => (401, json!({"detail": "Unauthorized"})),
+        Some(reply) => (200, reply),
+        None => (404, json!({"detail": "Not Found"})),
+    };
+    let data = data.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+        data.len(),
+    );
+    let _ = reader.into_inner().write_all(response.as_bytes()).await;
 }
 /// `PATCH` and `DELETE /api/profiles/<name>` as the pinned Hermes guards them
 /// (hermes_cli/dashboard_auth/native_http.py): only an unused `native-profile-registry`

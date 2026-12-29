@@ -33,6 +33,78 @@ One setting for both kinds: a person can want to see each call that may change s
 
 **Revisit when** Hermes says of a call that it was stopped, or stores the outcome of a call.
 
+### The page of a toolset says only what Hermes says
+
+**Decision.** [`toolset.rs`](../../crates/talaria-core/src/capabilities/toolset.rs) holds the answer of
+`GET /api/tools/toolsets/{name}/config`, and the page of `/capabilities` draws no conclusion that this answer doesn't have.
+
+- **"Ready" is shown as Hermes's word.** Tavily, Firecrawl and the free rows are ready without a key, and no key is ever tried. So the
+  provider has its state and each key has "set" or "not set" beside it.
+- **"In use" needs `is_active` or `active_provider`.** For web both can be missing although a search works, because Hermes then chooses by itself,
+  and two rows of Exa share one backend. The lines above the list then name the backend from
+  `active_search_backend` and `active_extract_backend`, and no row is marked.
+- **After every change the state is read back, and the message comes from that.** Hermes answers 200 to the choice of a provider that the
+  administrator's `config.yaml` overrides, and choosing a whole provider leaves `web.search_backend` and `web.extract_backend` as they are.
+  The receipt alone would report a success that isn't one.
+- **A lost answer is "not known"**, then the state is read. For up to 30 seconds Talaria looks for the gateway anew, because one that started again can have
+  another address. Nothing is sent a second time. For a key that was set
+  before, the state can't tell the old one from the new one, and the page says that.
+- **Costs come before the choice**: Enter in the list opens the page of a provider and chooses nothing.
+- **An install or a sign-in is a command to copy.** `post-setup` runs programs on the computer of Hermes, and its answer comes before its end.
+
+**Revisit when** Hermes says which row serves a use while nothing is chosen, or when it checks a key.
+
+### A typed key of a toolset is only in the field and in its request
+
+**Decision.** The terminal keeps what is typed in a `SecretField`
+([`capabilities_wiring.rs`](../../crates/talaria-cli/src/capabilities_wiring.rs)). The state of the page hears only that something was typed or
+sent, so no `Debug` output, message or recorded event of it can have the key. When the effect that saves runs, the
+screen hands the value over and keeps none. The state asks for the field to be erased whenever it goes away in another way, and so
+does the end of Talaria.
+
+**A refusal can quote the key.** Every part of the sentence that has six characters in a row of it is replaced before the sentence
+leaves the service, because the client cuts long sentences and can cut one inside the key.
+
+**An address stays readable.** A name that ends in `_URL` holds an address, and a typing mistake in it is found by reading. It takes the same
+way as a key otherwise.
+
+**Revisit when** Hermes marks in its answer which values are secret.
+
+### A hit in the messages is a message that Hermes names
+
+`GET /api/sessions/search` answers with ids first, then messages, then titles, in one list. For an id or a title it sends the first prompt
+as the text and no role. If no message has all words, it answers with messages that have any of them and does not say so.
+
+**Decision.** `/resume` lists what Hermes finds in messages below the titles, and says no more about it than Hermes does.
+
+1. **Only a row with a role is a hit in the messages.** The others are dropped: the first prompt is not the line it was found in, and the
+   list of titles has these conversations already, in the scope that the person chose.
+2. **Whether all words are there is read from the line itself.** A row without one of them stays and says "Not all words". That is true
+   for a relaxed answer, for words that are too far apart for one line, and for a word in a part that was hidden.
+3. **The heading says "in all folders".** No row names its folder, and the route takes none. A filter against the rows that are loaded
+   would hide what the person looks for, because the list holds one page.
+4. **The rows of a search stay together with it.** Each search has a number with the picker in it. An answer with another number changes
+   nothing. The core has no clock: it asks for a pause, and the answer to that names the search too.
+5. **The selection holds the conversation, not the place.** If a found conversation turns up among the titles under the id of its first
+   part, the selection goes there with it. Down loads the rest of the titles before it goes into the found ones, so nothing is pushed
+   in between.
+6. **Marks out, secrets hidden, marks in again.** The marks of Hermes can stand in the middle of a token and hide it from the scan. A half word
+   at a cut end goes when it could be the rest of a credential, since what it is known by may be cut off.
+7. **Words and lines are in no log.** The recorded request has the template of the route and no body, the errors carry no address, and the
+   types that hold words or lines print none of them. A full flight recording keeps keys, screens and the
+   request for the titles as it did, and privacy.md says so.
+
+The rules are in [`words.rs`](../../crates/talaria-core/src/directory/words.rs) of the core. The question to Hermes is in
+[`find_words.rs`](../../crates/talaria-app/src/app/find_words.rs) of the application.
+
+**Rejected.** One list with both kinds in the order of Hermes: the titles would wait for the messages, and move when they come. Ask with
+each key: a search of an unknown word reads through every message. Leave out rows without all words: two words that a person remembers
+can be in two messages of one conversation, and then nothing would be found.
+
+**Known limits.** Hermes gives 100 rows for a profile and no next page. It finds hidden sessions too, which no list shows.
+
+**Revisit when.** The route names the folder, or says which rows are relaxed.
+
 ### A steer is handed over until the turn takes a step, and unread words come back
 
 **Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more

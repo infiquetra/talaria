@@ -50,6 +50,8 @@ Other destinations depend on what you choose to do.
   signed-in `gh` to look up pull requests by repository and branch. A push or
   draft pull request can publish work. Avoid those actions and views to skip
   these requests.
+- **See what sessions have cost.** While the fleet view is open, Talaria asks your own Hermes gateway for its list of
+  sessions, which has their costs. It asks when the view opens and after a turn has ended. Nothing goes to anybody else.
 - **Post a review.** `talaria workflow post-review` uses `gh` to read the pull
   request, its reviews and its changed files, and the name of your account.
   After you type `yes` it sends the text it has shown you: the findings that AI
@@ -179,6 +181,18 @@ the editor ends, also when it failed or when Talaria was closed. If Talaria was 
 to the tab removes it. Your editor can keep copies in places of its own, such as an undo file or a
 backup. When you copy a text, it goes to the clipboard of your terminal.
 
+### Keys of toolsets
+
+A key that you type in the [Toolsets tab of `/capabilities`](terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key)
+goes to your Hermes gateway and to nobody else. Hermes stores it in the `.env` file of the profile and sends it to the
+provider when the tool runs. Talaria writes it to no file. It is not in the prompt history, a flight
+recording, a screen recording, a screen image or an error, also when Hermes refuses it: a recording has only how
+many characters were in the field. The field is not part of the message box, so undo there can't bring it
+back. Talaria erases the key from its memory when the request is made, when you leave the field and when it ends. It never asks
+Hermes for a stored key, only if there is one.
+
+An address, whose name ends in `_URL`, is readable on the screen while you type it. It is kept out of files in the same way.
+
 ### Instruction files
 
 Where your instruction files are is in no request log and no flight recording: the answer of Hermes is
@@ -200,6 +214,24 @@ When you say yes, Hermes keeps the conversation twice: as a read-only import, an
 the exact text, including anything secret in it. The new session is an ordinary one. From the moment
 you open it, its history is recorded like that of any other session. So is a read-only import that you open.
 To remove them, delete both sessions in Hermes.
+
+### What you search for
+
+A search in the [session picker](terminal-ui.md#find-a-conversation-by-what-was-said-in-it) goes to your
+Hermes gateway and nowhere else. Hermes looks through the stored messages of your profiles. Talaria keeps the
+lines that it finds only while the picker is open. The request for them is recorded with its name, without
+your words and without the answer.
+
+A flight recording with `mode = "full"` keeps what you type and what is on the screen. So your words are in
+it, also in the request for the titles, and the lines you saw can be in its screen playback and images, as
+titles are. Set `cast = false` and `snapshots = false` to leave the playback and the images out.
+
+A line can come from any message, also from a web page that a tool read. Talaria shows control characters
+as stand-ins and hides what looks like a credential. It can't know every secret: a password in an ordinary
+sentence is shown.
+
+Hermes writes a warning into its own log when a search takes longer than a second, and that line has your
+words.
 
 ## Before you share anything
 

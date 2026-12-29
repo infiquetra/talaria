@@ -291,6 +291,11 @@ never seen, keeps its row, named `talaria workflow run <script>` or `talaria wor
 JSON event, reads as the event and its label (`scheduler queued · fix-1`) instead of raw JSON.
 Every other background process row is unchanged.
 
+When a background process or a `/bg` task ends by itself, an alert tells you, by the
+[lists of `[notifications]`](configuration.md#notifications). It names the program, for example `cargo test ended with 1`,
+and nothing else of the command line. A process that you stopped gives none. If Hermes then starts a turn to report the
+end, that turn doesn't alert a second time.
+
 The model's thinking is drawn as one dim line per reasoning block. While a block streams, the
 line counts its lines in place, for example `∴ thinking… (+12 lines, Ctrl+O to view)`. When it
 ends, the line says how long it took, `∴ thought for 12s (+34 lines, Ctrl+O to view)`, or only
@@ -962,8 +967,9 @@ category as **Skills, toolsets and plugins**. Hermes's `/skills`, `/toolsets`, `
 `/plugins` commands retain their Hermes meanings.
 
 Tab and Shift+Tab change tabs; 1–4 select one directly. Arrow and page keys move through a list.
-Enter reads a skill, previews a hub item, or opens details. At narrower widths the detail replaces
-the list. Escape steps back through confirmations, details and inputs before closing the view.
+Enter reads a skill, previews a hub item, opens the providers of a toolset, or opens details. At
+narrower widths the detail replaces the list. The providers of a toolset take the whole page at every
+width. Escape steps back through confirmations, details and inputs before closing the view.
 
 Space toggles a skill, toolset or plugin. The view reads back the result and reports what Hermes
 now holds. A second change waits for the current one, including its read-back. Closing the view
@@ -988,6 +994,34 @@ settings show only set or not set.
 
 `r` refreshes a tab. There is no background polling. The view needs at least 40 columns by 10 rows.
 Browse keys can be changed in `[keys]`; text entry and confirmations use fixed controls.
+
+### Choose the provider of a toolset and enter its key
+
+Web search, images and voice need a provider, and many providers need a key. In Toolsets, Enter on such a toolset
+lists its providers. Each row has the state that Hermes gives it: ready, key missing, sign-in missing, not in your plan or
+needs an install. "In use" stands at a row only when Hermes marks it. For web, a row also says what the provider can do
+(search, read pages), and two lines above the list say what is used for which. When Hermes marks no row, these
+lines give the name that Hermes uses. While you have chosen none, Hermes can take another free service the next time.
+
+Enter on a provider shows what Hermes says about its costs, each key as set or not set, and what you can do:
+
+- **Use it for …** saves the choice for this profile. A web provider that can search and read pages can also be taken for
+  one of the two. Afterwards Talaria reads the state again and says what Hermes uses now. If that is not your
+  choice, something else fixes it, for example the settings of an administrator, and Talaria says so.
+- **Enter KEY** opens a field for the key. It shows a dot for each character. Enter sends it to Hermes, which keeps it,
+  Ctrl+U clears the field, and Esc leaves it. An empty field sends nothing. A key that is set can be replaced; its
+  value is never shown. An address, whose name ends in `_URL`, is no secret and stays readable while you type.
+
+"Ready" is Hermes's word. It means neither that a key is stored, because some providers work without one, nor that a key is
+right: nothing tries it. An open conversation uses the new provider and the new key from its next call of the tool. A
+tool that it didn't have, because the key was missing when it began, comes with a new conversation.
+
+What needs an install or a sign-in shows the command to run, and Talaria does not run it. When Hermes refuses a change,
+you see its sentence. When the connection is lost during a change, Talaria says that it is not known whether it was
+saved, waits up to 30 seconds for Hermes and reads the state again. It sends nothing a second time. An older Hermes
+without these requests gets one sentence that says so.
+
+Esc goes back one step. `r` reads the page again. [Privacy](privacy.md#keys-of-toolsets) says where a typed key can be.
 
 ### Remove a skill or a plugin
 
@@ -1412,6 +1446,42 @@ Describe a change with `/configure <request>`, review the proposed rows, and con
 The dry-run command presents the same review without making changes. Selecting a memory provider
 opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
 on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
+
+## Find a conversation by what was said in it
+
+Press `/` in `/resume` and type a word or two that you remember. The titles are filtered with each
+key, as before. When you stop typing for a moment and there are at least three letters or digits,
+Hermes searches the messages too, and what it finds comes below the titles:
+
+```text
+ In messages, in all folders (2)
+     Pipeline trouble                                          1d
+     You: …the marmalade zebra stopped the deploy on Friday…
+     Old rollout · archived                                    4w
+     Hermes: The deploy of zebra is finished, all four hosts answer.
+```
+
+- **The line below a title** is from the message that has your words, and they stand out in it. It
+  says who wrote it: you, Hermes, or a tool. When the line does not fit, it is cut around the words.
+- **"Not all words"** before a line means that not every word you typed is in the line that Hermes
+  sent. If no message has all your words, Hermes answers with messages that have some of them. If a
+  message is long and the words are far apart, it shows only one of the places.
+- **A word finds everything that begins with it**: `deploy` finds `deployment`. Put words in double
+  quotes to find them side by side.
+- **In all folders.** The titles can be those of this folder only. Hermes does not say in which folder
+  a message was found, so this part always covers all folders. The profile filter works for both.
+- **No conversation is listed twice.** One that is among the titles stays there. Archived
+  conversations are found too and say so. Runs of scheduled jobs, of other agents and of programs are
+  left out, as they are in no list of conversations. In the list of archived conversations, `/`
+  searches the titles only.
+- **There can be more.** Hermes gives the best 100 for a profile. The heading then says "there may be
+  more"; type another word to narrow it.
+
+The titles never wait for the messages, and the row that you selected stays selected when others come
+in. If a profile has more titles than are loaded, Down loads them first and goes on into this part
+then. A gateway without this search gets one line, "Messages not searched", and all else works as
+before. A [remote gateway](remote-gateways.md) searches its own conversations in the same way.
+[Privacy](privacy.md#what-you-search-for) says where your words go.
 
 ## End or archive a session
 

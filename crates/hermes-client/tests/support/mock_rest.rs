@@ -481,6 +481,7 @@ fn respond(
     let registered_profile_route = (path.starts_with("/api/memory")
         || path.starts_with("/api/curator")
         || path.starts_with("/api/learning/")
+        || path.starts_with("/api/tools/toolsets")
         || path.starts_with("/api/actions/"))
         && matching_route.is_some();
     let cron_route = path.starts_with("/api/cron/");

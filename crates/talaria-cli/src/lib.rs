@@ -4,6 +4,7 @@ pub mod attach_cmd;
 pub mod bench_replay;
 pub mod bg;
 pub mod capabilities_cmd;
+pub mod capabilities_wiring;
 pub mod completions_cmd;
 pub mod config_cmd;
 pub mod configure_cmd;

@@ -69,6 +69,8 @@ mod capabilities_manage;
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]
 mod capabilities_rows;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/capabilities_state.rs"]
 mod capabilities_state;
 #[path = "integration/capabilities_text.rs"]
@@ -297,6 +299,8 @@ mod permissions_saved_rules;
 mod permissions_state;
 #[path = "integration/picker_state.rs"]
 mod picker_state;
+#[path = "integration/picker_words.rs"]
+mod picker_words;
 #[path = "integration/pin_literals.rs"]
 mod pin_literals;
 #[path = "integration/presence.rs"]

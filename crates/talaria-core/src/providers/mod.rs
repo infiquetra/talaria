@@ -286,6 +286,7 @@ pub fn update(
             }
         }
         ProvidersInput::EnvLoaded(result) => {
+            let marked = state.selected;
             let error = result.as_ref().err().cloned();
             if let Ok(rows) = result {
                 state.env = rows
@@ -297,6 +298,7 @@ pub fn update(
                     .collect();
                 keys::rebuild(state)
             }
+            keep_marked(state, ProvidersTab::Keys, marked);
             loaded(state, 0, error, &mut effects)
         }
         ProvidersInput::OptionsLoaded(result) => {
@@ -307,6 +309,7 @@ pub fn update(
             loaded(state, 1, error, &mut effects)
         }
         ProvidersInput::OauthLoaded(result) => {
+            let marked = state.selected;
             let error = result.as_ref().err().cloned();
             if let Ok(accounts) = result {
                 let selected = state.accounts.get(state.selected).map(|a| a.id.clone());
@@ -319,9 +322,11 @@ pub fn update(
                     state.selected = state.selected.min(state.accounts.len().saturating_sub(1));
                 }
             }
+            keep_marked(state, ProvidersTab::Accounts, marked);
             loaded(state, 2, error, &mut effects)
         }
         ProvidersInput::EndpointsLoaded(result) => {
+            let marked = state.selected;
             let error = result.as_ref().err().cloned();
             if let Ok(list) = result {
                 let selected = state
@@ -338,6 +343,7 @@ pub fn update(
                     state.selected = state.selected.min(state.endpoints.endpoints.len());
                 }
             }
+            keep_marked(state, ProvidersTab::Endpoints, marked);
             loaded(state, 3, error, &mut effects)
         }
         ProvidersInput::KeyChecked(result) => keys::checked(state, result, &mut effects),
@@ -700,6 +706,21 @@ fn all_key(state: &mut ProvidersState, key: ProvidersKey, effects: &mut Vec<Prov
     }
 }
 
+/// Hold the marked row after a list came in. The tabs share one mark, so the list of another tab
+/// must not move it. A filter that was typed before the rows came can hide the row it is on: the
+/// page then shows the first match as marked, and Enter has to act on that one.
+fn keep_marked(state: &mut ProvidersState, list: ProvidersTab, before: usize) {
+    if state.tab != list {
+        state.selected = before;
+        return;
+    }
+    let shown = indices(state);
+    if !shown.contains(&state.selected)
+        && let Some(first) = shown.first()
+    {
+        state.selected = *first;
+    }
+}
 fn indices(state: &ProvidersState) -> Vec<usize> {
     match state.tab {
         ProvidersTab::All | ProvidersTab::Keys => state

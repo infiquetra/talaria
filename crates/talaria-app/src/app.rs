@@ -7,6 +7,7 @@
 
 mod approval_news;
 pub mod choice;
+mod find_words;
 mod fleet_costs;
 pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
@@ -863,6 +864,11 @@ pub trait Screen: ComposerDeadline + StatusHost {
         None
     }
     fn forget_provider_secret(&mut self) {}
+    /// The key typed for a toolset, only for the request that saves it. The screen keeps none.
+    fn take_capability_secret(&mut self, _effect: &CapEffect) -> Option<Zeroizing<String>> {
+        None
+    }
+    fn forget_capability_secret(&mut self) {}
     fn copy_provider_text(&mut self, _text: &str) {}
     fn sync_mcp(&mut self, _view: Option<&talaria_core::mcp::McpView>) {}
     /// The labels of the keys bound to the actions that the texts of `/mcp` name.
@@ -3742,6 +3748,8 @@ pub enum AppEffect {
         generation: u64,
         profiles: Vec<String>,
     },
+    /// The next step of the search in the messages.
+    FindWords(talaria_core::directory::words::WordsEffect),
     /// Read or copy a conversation of another program for this picker.
     OldConversation {
         picker: u64,
@@ -8077,6 +8085,8 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Removing ",
                     "Updating ",
                     "Updated ",
+                    "Hermes now uses ",
+                    "Hermes saved ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -8203,7 +8213,14 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
             generation,
             result: Err(error),
         },
-        CapEffect::ToggleSkill { op_id, .. }
+        CapEffect::ReadSetup { op_id, .. } => CapInput::SetupReadBack {
+            op_id,
+            result: Err(error),
+            rows: None,
+        },
+        CapEffect::ChooseProvider { op_id, .. }
+        | CapEffect::SaveKey { op_id, .. }
+        | CapEffect::ToggleSkill { op_id, .. }
         | CapEffect::ToggleToolset { op_id, .. }
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
@@ -13620,6 +13637,7 @@ fn picker_effects(
                     profiles: picker.served_profiles().to_vec(),
                 });
             }
+            PickerEffect::Words(effect) => effects.push(AppEffect::FindWords(effect)),
             PickerEffect::PutAway(order) => {
                 let (sent, effect) = put_away::send(state, *order);
                 let sent = PickerInput::PutAway(Box::new(sent));
@@ -20699,6 +20717,7 @@ struct Executor {
     /// Whether the side connection is open.
     side_open: Arc<AtomicBool>,
     old_conversations: crate::foreign_sessions::ForeignService,
+    searches: find_words::Searches,
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
@@ -20836,6 +20855,7 @@ impl Executor {
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
             old_conversations: crate::foreign_sessions::ForeignService::default(),
+            searches: find_words::Searches::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
             folder_looks: crate::cd_folders::FolderLooks::default(),
@@ -22285,6 +22305,11 @@ fn apply<S: Screen>(
                 socket,
                 effect,
             } => {
+                if effect == CapEffect::ForgetKey {
+                    screen.forget_capability_secret();
+                    continue;
+                }
+                let secret = screen.take_capability_secret(&effect);
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     if let CapEffect::ScheduleTick { after_ms } = effect {
@@ -22296,15 +22321,22 @@ fn apply<S: Screen>(
                         });
                         return;
                     }
-                    let service = match (service, socket) {
-                        (Some(service), _) => Some(service),
-                        (None, Some(socket)) => capabilities_service(local, socket).await,
-                        (None, None) => None,
+                    let connect = || {
+                        let (local, socket) = (local.clone(), socket.clone());
+                        async move { capabilities_service(local, socket?).await }
                     };
-                    let inputs = if let Some(service) = &service {
-                        service.execute(effect).await
+                    let (service, inputs) = if matches!(effect, CapEffect::ReadSetup { .. }) {
+                        crate::capabilities::read_setup_when_back(service, connect, effect).await
                     } else {
-                        capabilities_unavailable(effect)
+                        let service = match service {
+                            Some(service) => Some(service),
+                            None => connect().await,
+                        };
+                        let inputs = match &service {
+                            Some(service) => service.execute_with(effect, secret).await,
+                            None => capabilities_unavailable(effect),
+                        };
+                        (service, inputs)
                     };
                     for input in inputs {
                         let _ = sender.send(AppMessage::Capabilities {
@@ -24334,6 +24366,7 @@ fn apply<S: Screen>(
                 generation,
                 profiles,
             } => put_away::spawn_list(executor, state, generation, profiles),
+            AppEffect::FindWords(effect) => find_words::spawn(executor, state, effect),
             AppEffect::OldConversation { picker, effect } => {
                 spawn_old_conversation(executor, state, picker, *effect);
             }
@@ -24535,6 +24568,7 @@ fn apply<S: Screen>(
                     screen.commit_lines(vec![error]);
                 }
                 screen.forget_provider_secret();
+                screen.forget_capability_secret();
                 screen.forget_mcp_secrets();
                 bind_host_services(state, screen, executor);
                 attach_subagent_foreground(state);
@@ -27553,6 +27587,7 @@ async fn run_inner<S: Screen>(
         })
     });
     screen.forget_provider_secret();
+    screen.forget_capability_secret();
     let mut outcome = Outcome::default();
     if state
         .client_voice_worker

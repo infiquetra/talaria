@@ -4,10 +4,15 @@ mod rights;
 mod rows;
 mod state;
 mod text;
+mod toolset;
 pub use install::{classify_install_input, hide_paths, redact_paths};
 pub use rights::Rights;
 pub use state::CapabilitiesState;
 pub use text::{clean as clean_summary, format_text};
+pub use toolset::{
+    ProviderState, SecretPrompt, SetupInfo, SetupRow, SetupTone, SetupView, ToolsetKey,
+    ToolsetProvider, ToolsetSetup, WebUse,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CapTab {
@@ -334,6 +339,10 @@ pub struct WriteReceipt {
     pub cleared_memory_provider: bool,
     pub action: Option<Box<ActionEnd>>,
     pub update: Option<Box<PluginUpdateReply>>,
+    /// Hermes saved the provider and says that the Nous account can't use it.
+    pub needs_account: bool,
+    /// Hermes did not take the key, because there was nothing in it.
+    pub not_taken: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginLookup {
@@ -413,6 +422,22 @@ pub enum CapInput {
         generation: u64,
         result: Result<Vec<HubSource>, CapError>,
     },
+    /// The providers and keys of the toolset whose detail is open.
+    SetupLoaded {
+        generation: u64,
+        result: Result<ToolsetSetup, CapError>,
+    },
+    /// The same, read after a provider was chosen or a key was saved, with the list if it came.
+    SetupReadBack {
+        op_id: u64,
+        result: Result<ToolsetSetup, CapError>,
+        rows: Option<CapData>,
+    },
+    /// The field for a key changed. The value stays with the terminal.
+    SecretEdited,
+    SecretSubmitted {
+        empty: bool,
+    },
 }
 impl CapInput {
     /// Nobody answered at the address of the gateway. A gateway that starts again has another one.
@@ -426,6 +451,9 @@ impl CapInput {
             Self::ScanDone(result) => result.as_ref().err(),
             Self::UpdatesFound { result, .. } => result.as_ref().err(),
             Self::SourcesLoaded { result, .. } => result.as_ref().err(),
+            Self::SetupLoaded { result, .. } | Self::SetupReadBack { result, .. } => {
+                result.as_ref().err()
+            }
             _ => None,
         };
         matches!(error, Some(CapError::Connect | CapError::Ticket))
@@ -553,6 +581,29 @@ pub enum CapEffect {
         profile: String,
         generation: u64,
     },
+    ChooseProvider {
+        profile: String,
+        op_id: u64,
+        toolset: String,
+        provider: String,
+        /// Only one of the two uses of `web`, or `None` for the whole toolset.
+        only: Option<WebUse>,
+    },
+    /// Save a key. The terminal hands its value over when this is carried out.
+    SaveKey {
+        profile: String,
+        op_id: u64,
+        toolset: String,
+        key: String,
+    },
+    /// Read what Hermes holds after one of the two.
+    ReadSetup {
+        profile: String,
+        op_id: u64,
+        toolset: String,
+    },
+    /// The field for a key closed without saving: the terminal erases what was typed.
+    ForgetKey,
     ScheduleTick {
         after_ms: u64,
     },
@@ -620,6 +671,10 @@ pub struct CapView {
     /// The message is a question that waits for a yes.
     pub dialog: bool,
     pub message_scroll: usize,
+    /// The providers and keys of a toolset. They take the place of `detail`.
+    pub setup: Option<Box<SetupView>>,
+    /// A key is being typed. Its characters must not be sent here.
+    pub secret: Option<SecretPrompt>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapText {

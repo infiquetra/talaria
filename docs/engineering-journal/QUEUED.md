@@ -10,13 +10,6 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. Search in the text of all sessions
-
-- **Find a session by words in its messages**, from `/resume`. Hermes has `GET /api/sessions/search`; Talaria looks at titles
-  and ids only. M.
-
-The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
-
 #### Load the older part of a long session
 
 The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
@@ -76,10 +69,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 #### I-099. Show webhooks
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
-
-#### I-088. Choose the provider of a toolset and enter its key
-
-For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
 
 #### A screen for shell hooks (#217)
 

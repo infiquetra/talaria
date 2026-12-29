@@ -4,6 +4,7 @@ use crate::rest::{Method, RequestOpts, RestClient, RestError};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::time::Duration;
+use zeroize::Zeroize;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SkillDto {
@@ -95,6 +96,46 @@ pub struct ToolsetConfigDto {
     pub has_category: bool,
     pub active_provider: Option<String>,
     pub providers: Vec<Value>,
+    /// Only for the toolset `web`: what a search and a read of a page would use now.
+    #[serde(default)]
+    pub active_search_backend: Option<String>,
+    #[serde(default)]
+    pub active_extract_backend: Option<String>,
+    #[serde(default)]
+    pub search_via_nous: Option<bool>,
+    #[serde(default)]
+    pub extract_via_nous: Option<bool>,
+    /// Only for the toolset `stt`: what Hermes uses while nothing is chosen.
+    #[serde(default)]
+    pub stt_auto_provider: Option<String>,
+}
+/// What the choice of a provider answered. It does not prove what Hermes uses afterwards.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolsetProviderDto {
+    pub ok: bool,
+    /// The choice was saved and can't work with the account that is signed in.
+    #[serde(default)]
+    pub needs_nous_auth: Option<bool>,
+}
+/// What the saving of a key answered: names of keys, never a value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolsetEnvDto {
+    pub ok: bool,
+    #[serde(default)]
+    pub saved: Vec<String>,
+}
+/// The body of a request that carries a key. It is erased when the request is over.
+struct SecretBody(Value);
+impl Drop for SecretBody {
+    fn drop(&mut self) {
+        if let Some(values) = self.0["env"].as_object_mut() {
+            for value in values.values_mut() {
+                if let Value::String(value) = value {
+                    value.zeroize();
+                }
+            }
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginCatalogDto {
@@ -412,6 +453,55 @@ pub async fn toolset_config(
         30,
     )
     .await
+}
+/// Choose the provider of a toolset. `capability` is `search` or `extract`, and only for `web`.
+pub async fn toolset_provider(
+    rest: &RestClient,
+    profile: &str,
+    name: &str,
+    provider: &str,
+    capability: Option<&str>,
+) -> Result<ToolsetProviderDto, RestError> {
+    let mut body = json!({"provider":provider,"profile":profile});
+    if let Some(capability) = capability {
+        body["capability"] = capability.into();
+    }
+    let reply: ToolsetProviderDto = decode(
+        rest.request(
+            Method::Put,
+            &format!("/api/tools/toolsets/{}/provider", encode(name)),
+            Some(&body),
+            opts(60),
+        )
+        .await?,
+    )?;
+    if !reply.ok {
+        return Err(RestError::BadBody("unconfirmed provider choice".into()));
+    }
+    Ok(reply)
+}
+/// Save one key of a toolset. The recorder keeps neither the route nor the body.
+pub async fn toolset_key(
+    rest: &RestClient,
+    profile: &str,
+    name: &str,
+    key: &str,
+    value: &str,
+) -> Result<ToolsetEnvDto, RestError> {
+    let body = SecretBody(json!({"env":{key:value},"profile":profile}));
+    let reply: ToolsetEnvDto = decode(
+        rest.request(
+            Method::Put,
+            &format!("/api/tools/toolsets/{}/env", encode(name)),
+            Some(&body.0),
+            opts(30),
+        )
+        .await?,
+    )?;
+    if !reply.ok {
+        return Err(RestError::BadBody("unconfirmed key".into()));
+    }
+    Ok(reply)
 }
 pub async fn plugin_catalog(rest: &RestClient) -> Result<PluginCatalogDto, RestError> {
     read(rest, "/api/dashboard/plugins/catalog".into(), 30).await

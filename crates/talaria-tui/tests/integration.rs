@@ -68,6 +68,8 @@ mod background_view;
 mod capabilities_keys;
 #[path = "integration/capabilities_render.rs"]
 mod capabilities_render;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/checklist_keys.rs"]
 mod checklist_keys;
 #[path = "integration/checklist_render.rs"]
@@ -279,6 +281,8 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+#[path = "integration/session_picker_found.rs"]
+mod session_picker_found;
 
 #[path = "integration/session_picker_foreign.rs"]
 mod session_picker_foreign;

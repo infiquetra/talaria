@@ -10,8 +10,21 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
-[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none) and for
+[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-088. Choose the provider of a toolset and enter its key
+
+`/capabilities` shows [the providers of a toolset](../terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), saves the
+choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
+and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
+nowhere and does not choose the models of image tools.
+
+### I-131. Find a session by words in its messages
+
+The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
+stand below the titles, each with the line that it was found in. What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-029. Stage or discard one hunk in `/changes`
 
@@ -26,12 +39,12 @@ and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every
 review after a typed yes. DECISIONS.md has
 [the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
 
-### I-131, a part. One receipt for repeated calls of a tool server
+### I-131. One receipt for repeated calls of a tool server
 
 Consecutive successful calls of one tool of a tool server are
 [one receipt with their number](../terminal-ui.md#several-calls-of-one-tool-of-a-tool-server). DECISIONS.md has
-[what belongs together](DECISIONS.md#calls-of-a-tool-server-share-a-receipt-only-when-they-are-the-same-tool-and-all-succeeded). The
-search in the text of all sessions is still in [QUEUED.md](QUEUED.md#i-131-search-in-the-text-of-all-sessions).
+[what belongs together](DECISIONS.md#calls-of-a-tool-server-share-a-receipt-only-when-they-are-the-same-tool-and-all-succeeded).
+What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-149. A prompt typed while Hermes restarts
 
@@ -52,8 +65,8 @@ others. `/new` starts a new session as `/clear` does.
 
 ### I-131, a part. The time of each message
 
-[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. The other parts of
-I-131 stay in [QUEUED.md](QUEUED.md#can-be-built-now).
+[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. What is left of
+I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-106. A recording of `session.resume` after a turn that edited a file
 

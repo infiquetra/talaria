@@ -13,9 +13,11 @@ use talaria_core::directory::state::{
     ExportDialog, FolderScope, LineEditor, PickerMode, PickerState, ProfileFilter, ProfileLoad,
     WaitingFor,
 };
+use talaria_core::directory::words::Found;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use super::found;
 use super::window::{Lines, Window};
 use crate::chrome;
 use crate::history::{grapheme_width, sanitize, word_wrapped};
@@ -76,6 +78,8 @@ pub struct PickerTheme {
     pub(super) row: Style,
     divider: Style,
     running: Style,
+    /// A word of the search in a message.
+    pub(super) found: Style,
 }
 
 impl PickerTheme {
@@ -92,6 +96,7 @@ impl PickerTheme {
             row: Style::new(),
             divider: Style::new().dim(),
             running: Style::new().bold(),
+            found: Style::new().bold(),
         }
     }
 
@@ -114,6 +119,7 @@ impl PickerTheme {
             row: views.style(t::LIST_ROW, base.row),
             divider: views.style(t::LIST_DIVIDER, base.divider),
             running: views.style(t::LIST_RUNNING, base.running),
+            found: views.style(t::PICKER_ROW_MATCH, base.found),
         }
     }
 }
@@ -149,7 +155,8 @@ impl SessionPickerView {
             return None;
         }
         match body.get(window.offset + line) {
-            Some(BodyLine::Row(row)) => Some(&row.key),
+            Some(BodyLine::Row { row, .. }) => Some(&row.key),
+            Some(BodyLine::Found(found)) => Some(&found.row.key),
             _ => None,
         }
     }
@@ -226,7 +233,12 @@ impl SessionPickerView {
         let layout = DirectoryLayout::new(state, area, !rows.is_empty());
         let list = layout.list;
         let details = layout.details;
-        let rich = state.folder_filter() || rows.iter().any(|row| row.details.is_some());
+        // The rows below the titles come later and change nothing in the columns above.
+        let titles = match rows.len() - state.found().len() {
+            0 => &rows[..],
+            titles => &rows[..titles],
+        };
+        let rich = state.folder_filter() || titles.iter().any(|row| row.details.is_some());
         let columns = RowColumns::new(&rows, list.width, rich);
 
         draw_header(state, &rows, area, buf, theme, views);
@@ -294,7 +306,13 @@ impl SessionPickerView {
         for (index, line) in shown.enumerate() {
             let y = layout.rows.y + u16::try_from(index).unwrap_or(0);
             let row = Rect::new(list.x, y, list.width, 1);
-            let chosen = matches!(line, BodyLine::Row(row) if selected_key == Some(&row.key));
+            if let BodyLine::Found(found) = line {
+                let line = found::found_line(found, list.width, theme);
+                buf.set_line(list.x, y, &line, list.width);
+                continue;
+            }
+            let chosen =
+                matches!(line, BodyLine::Row { row, .. } if selected_key == Some(&row.key));
             if chosen && active_views.is_none() {
                 buf.set_style(row, theme.chosen);
             }
@@ -313,7 +331,17 @@ impl SessionPickerView {
         }
 
         if let Some(row) = selected.filter(|_| !details.is_empty()) {
-            draw_details(row, foreground.as_ref(), now, details, buf, theme, views);
+            let is_found = state.is_on_found();
+            draw_details(
+                row,
+                is_found,
+                foreground.as_ref(),
+                now,
+                details,
+                buf,
+                theme,
+                views,
+            );
         }
 
         let notice_row = area.bottom().saturating_sub(2);
@@ -383,12 +411,12 @@ fn body_window(
 ) -> Window {
     let are_sessions: Vec<bool> = body
         .iter()
-        .map(|line| matches!(line, BodyLine::Row(_)))
+        .map(|line| matches!(line, BodyLine::Row { .. }))
         .collect();
     let lines = Lines {
         are_sessions: &are_sessions,
         cursor,
-        has_tail: false,
+        has_tail: state.is_on_found(),
         has_more: state.has_more(),
     };
     let has_spare = matches!(state.mode(), PickerMode::List | PickerMode::Search)
@@ -579,7 +607,14 @@ enum BodyLine<'a> {
     /// A group header.
     Group(String),
     /// A session row.
-    Row(&'a DirectoryRow),
+    Row {
+        row: &'a DirectoryRow,
+        is_found: bool,
+    },
+    /// The line of a message, below its session.
+    Found(&'a Found),
+    /// What there is to say about the search in the messages.
+    Note(String),
     /// A profile whose list could not be read.
     Unavailable(String, RowOrigin, String),
     /// The empty state.
@@ -588,10 +623,11 @@ enum BodyLine<'a> {
 
 /// The body of the list, and the place of the cursor row in it.
 fn body_lines<'a>(
-    state: &PickerState,
+    state: &'a PickerState,
     rows: &[&'a DirectoryRow],
 ) -> (Vec<BodyLine<'a>>, Option<usize>) {
     let selected = state.selected().map(|row| row.key.clone());
+    let titles = &rows[..rows.len() - state.found().len()];
     let mut lines = Vec::new();
     let mut cursor = None;
     for (origin, label) in [
@@ -599,7 +635,7 @@ fn body_lines<'a>(
         (RowOrigin::Stored, "Earlier"),
         (RowOrigin::Archived, "Archived"),
     ] {
-        let group: Vec<&DirectoryRow> = rows
+        let group: Vec<&DirectoryRow> = titles
             .iter()
             .copied()
             .filter(|row| row.origin == origin)
@@ -612,16 +648,37 @@ fn body_lines<'a>(
             if selected.as_ref() == Some(&row.key) {
                 cursor = Some(lines.len());
             }
-            lines.push(BodyLine::Row(row));
+            lines.push(BodyLine::Row {
+                row,
+                is_found: false,
+            });
         }
     }
-    if rows.is_empty() {
+    let heading = found::heading(state, state.found().len());
+    if titles.is_empty() {
         lines.push(BodyLine::Empty(if state.shows_archived() {
             " No archived conversations."
+        } else if heading.is_some() && state.pending_profile().is_some() {
+            " Searching titles and IDs\u{2026}"
+        } else if heading.is_some() {
+            " No titles or IDs match."
         } else {
             " No sessions found."
         }));
     }
+    lines.extend(heading.map(BodyLine::Group));
+    for found in state.found() {
+        let row = &found.row;
+        if selected.as_ref() == Some(&row.key) {
+            cursor = Some(lines.len());
+        }
+        lines.push(BodyLine::Row {
+            row,
+            is_found: true,
+        });
+        lines.push(BodyLine::Found(found));
+    }
+    lines.extend(found::notes(state).into_iter().map(BodyLine::Note));
     let unavailable = state.unavailable();
     if !unavailable.is_empty() {
         lines.push(BodyLine::Group(" Unavailable".to_owned()));
@@ -659,10 +716,13 @@ fn draw_body_line(
             ))
             .style(theme.dim)
         }
-        BodyLine::Row(row) => {
+        BodyLine::Note(text) => Line::from(text.clone()).style(theme.dim),
+        BodyLine::Found(_) => Line::default(),
+        BodyLine::Row { row, is_found } => {
             let is_selected = selected == Some(&row.key);
             let is_foreground = foreground == Some(&row.key);
-            row_line(row, columns, is_selected, is_foreground, now, theme)
+            let mark = title_mark(row, *is_found, columns.title);
+            row_line(row, &mark, columns, is_selected, is_foreground, now, theme)
         }
     }
 }
@@ -670,6 +730,7 @@ fn draw_body_line(
 /// The line of one session row.
 fn row_line(
     row: &DirectoryRow,
+    mark: &str,
     columns: &RowColumns,
     is_selected: bool,
     is_foreground: bool,
@@ -703,7 +764,7 @@ fn row_line(
 
     let mut cells: Vec<Span<'static>> = Vec::new();
     cells.push(Span::styled(
-        title_cell(row, columns.title),
+        title_cell(row, mark, columns.title),
         if row.title.is_empty() && !is_selected {
             theme.dim
         } else {
@@ -762,21 +823,33 @@ fn imported_from(row: &DirectoryRow) -> Option<ForeignSource> {
     ForeignSource::of_import(row.source.as_deref()?)
 }
 
-/// The title, and for an import that it is one. A copy has the same title with an addition.
-fn title_cell(row: &DirectoryRow, width: usize) -> String {
+/// What the title does not say: that a conversation is archived, or an import. A copy has the same
+/// title with an addition.
+fn title_mark(row: &DirectoryRow, is_found: bool, width: usize) -> String {
+    let mut marks = Vec::new();
+    if let Some(source) = imported_from(row) {
+        marks.extend([
+            format!(" · read-only import from {}", source.label()),
+            " · read-only import".to_owned(),
+            " · import".to_owned(),
+        ]);
+    }
+    if is_found && row.origin == RowOrigin::Archived {
+        let archived = " · archived";
+        for mark in &mut marks {
+            mark.insert_str(0, archived);
+        }
+        marks.push(archived.to_owned());
+    }
+    marks
+        .into_iter()
+        .find(|mark| columns(mark) + 12 <= width)
+        .unwrap_or_default()
+}
+
+fn title_cell(row: &DirectoryRow, mark: &str, width: usize) -> String {
     let title = session_title(row);
-    let Some(source) = imported_from(row) else {
-        return cut(title, width);
-    };
-    let mark = [
-        format!(" · read-only import from {}", source.label()),
-        " · read-only import".to_owned(),
-        " · import".to_owned(),
-    ]
-    .into_iter()
-    .find(|mark| columns(mark) + 12 <= width)
-    .unwrap_or_default();
-    let used = columns(&sanitize(title)).min(width - columns(&mark));
+    let used = columns(&sanitize(title)).min(width - columns(mark));
     cut(&format!("{}{mark}", cut(title, used)), width)
 }
 
@@ -792,8 +865,10 @@ fn session_title(row: &DirectoryRow) -> &str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_details(
     row: &DirectoryRow,
+    is_found: bool,
     foreground: Option<&RowKey>,
     now: f64,
     mut area: Rect,
@@ -860,9 +935,10 @@ fn draw_details(
         "Running"
     } else {
         match row.origin {
+            RowOrigin::Archived => "Archived",
+            _ if is_found => "Found in its messages",
             RowOrigin::Live => "Live",
             RowOrigin::Stored => "Earlier",
-            RowOrigin::Archived => "Archived",
         }
     };
     let age = format_age(row.activity(), now);
@@ -1025,6 +1101,7 @@ fn draw_header(
 
 /// The header's right hand text, if any.
 fn right_text(state: &PickerState, rows: &[&DirectoryRow]) -> Option<String> {
+    let rows = &rows[..rows.len() - state.found().len()];
     if rows.is_empty() {
         return state
             .pending_profile()

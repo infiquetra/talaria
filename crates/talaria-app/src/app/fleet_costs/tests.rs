@@ -131,6 +131,31 @@ fn a_turn_that_was_never_seen_running_shows_in_the_number_of_messages() {
 }
 
 #[test]
+fn a_prompt_that_is_stored_before_its_turn_shows_is_no_end() {
+    let mut state = AppState::new("fixture");
+    open(&mut state);
+    show(&mut state, vec![row("a", "1", RowState::Idle, 1)]);
+    answered(&mut state, vec![answer("a", true)]);
+    let effects = show(&mut state, vec![row("a", "1", RowState::Idle, 2)]);
+    assert_eq!(asked(&effects), [], "only the prompt is there");
+    let effects = show(&mut state, vec![row("a", "1", RowState::Working, 2)]);
+    assert_eq!(asked(&effects), []);
+    let effects = show(&mut state, vec![row("a", "1", RowState::Done, 3)]);
+    assert_eq!(asked(&effects), [None]);
+}
+
+#[test]
+fn a_short_turn_that_was_seen_in_two_halves_is_one_end() {
+    let mut state = AppState::new("fixture");
+    open(&mut state);
+    show(&mut state, vec![row("a", "1", RowState::Idle, 1)]);
+    answered(&mut state, vec![answer("a", true)]);
+    show(&mut state, vec![row("a", "1", RowState::Idle, 2)]);
+    let effects = show(&mut state, vec![row("a", "1", RowState::Idle, 3)]);
+    assert_eq!(asked(&effects), [None]);
+}
+
+#[test]
 fn a_gateway_without_the_list_is_not_asked_again_while_the_view_is_open() {
     let mut state = AppState::new("fixture");
     open(&mut state);

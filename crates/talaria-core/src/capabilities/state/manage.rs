@@ -20,6 +20,7 @@ pub(super) struct Manage {
     pub(super) picker: Option<Picker>,
     sources_generation: u64,
     pub(super) message_scroll: usize,
+    pub(super) page: super::toolset::Page,
 }
 #[derive(Debug, Default)]
 pub(super) struct Picker {
@@ -123,7 +124,7 @@ impl CapabilitiesState {
         self.message_persistent = true;
     }
     /// A sentence for this screen only: it answers a key and changes nothing.
-    fn say(&mut self, text: &str) {
+    pub(super) fn say(&mut self, text: &str) {
         self.message = text.lines().map(str::to_owned).collect();
         self.message_persistent = false;
     }
