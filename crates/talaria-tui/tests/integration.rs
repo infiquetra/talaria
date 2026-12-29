@@ -252,10 +252,10 @@ mod replay_commit;
 mod reply_commit;
 #[path = "integration/resize_anchor.rs"]
 mod resize_anchor;
-#[path = "integration/review_hunks_render.rs"]
-mod review_hunks_render;
 #[path = "integration/resize_reader.rs"]
 mod resize_reader;
+#[path = "integration/review_hunks_render.rs"]
+mod review_hunks_render;
 #[path = "integration/review_render.rs"]
 mod review_render;
 #[path = "integration/rewind_render.rs"]
