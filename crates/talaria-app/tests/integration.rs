@@ -318,6 +318,8 @@ mod peek_wire;
 #[path = "integration/permissions_app.rs"]
 mod permissions_app;
 
+#[path = "integration/approval_truth.rs"]
+mod approval_truth;
 #[path = "integration/permissions_replay.rs"]
 mod permissions_replay;
 

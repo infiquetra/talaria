@@ -503,7 +503,8 @@ session approvals, smart approval, and interactive user approvals — are shown 
 and keep an interrupted suffix when the run was interrupted. Any unrecognised Hermes approval
 note is shown sanitized and length-bounded rather than dropped. When a shell command completes
 without a wire `approval` field while Talaria has confirmed that approvals are off for the
-session or profile, the receipt notes the source. The session-only note shares the
+session or profile, the receipt notes the source. A command that began while approvals were
+confirmed to be on gets no such note, also when they are off by its end. The session-only note shares the
 status bar warning when the whole warning fits. It returns under the receipt if
 the status bar drops that warning. Profile and combined profile and session notes
 stay inline, as do all notes sent by Hermes. When the wire field is absent and
@@ -512,11 +513,26 @@ approvals are on or unknown, Talaria draws no provenance line.
 Run `/permissions log` to inspect the current session's in-memory permissions log. It lists,
 in chronological order, approval cards settled locally, settled on another attached client, or
 withdrawn, commands with Hermes-reported approval provenance, shell commands run under a
-confirmed approvals-off mode, and confirmed approval mode changes. `/permissions log` reads
+confirmed approvals-off mode, and confirmed approval mode changes. It says of a change of the
+profile's mode when it was made outside this window. `/permissions log` reads
 local session state only: it makes no gateway calls, changes no settings, is bounded in
 memory, and is never persisted to disk or carried across a session switch. Its header states
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
+
+## When approvals change somewhere else
+
+`approvals: …` in the status line follows the profile's mode when it is changed in another window,
+in Hermes Desktop, with `hermes config set` or by hand, also while a turn runs. It takes a few
+seconds and no key. Until Hermes has confirmed the new mode, the line says nothing about
+approvals, never the old mode. A change to `off` also puts one line into the conversation:
+"Approvals were turned off for profile work outside this window." A card that is open stays open
+and waits for your answer.
+
+When your administrator manages the mode, `/permissions` says so: "Hermes refused the change:
+approvals.mode is managed by your administrator." Talaria then reads the mode again. See
+[Approvals and working folder](configuration.md#approvals-and-working-folder) for the commands and
+for what Hermes does not report.
 
 ## Saved approval rules
 

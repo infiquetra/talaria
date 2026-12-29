@@ -702,7 +702,7 @@ fn permission_line(error: &RpcError) -> String {
 
 /// The string `data.<key>` of a refusal as one line to show: its first line, without control or
 /// other neutralized characters and without a closing full stop. `None` when nothing is left.
-fn gateway_line(error: &RpcError, key: &str) -> Option<String> {
+pub(crate) fn gateway_line(error: &RpcError, key: &str) -> Option<String> {
     let text = error.data.as_ref()?.get(key)?.as_str()?;
     let first = text.lines().next()?;
     let clean = talaria_core::text::sanitize_with_options(

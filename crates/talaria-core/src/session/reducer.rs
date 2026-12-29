@@ -1232,7 +1232,7 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     if name != "tool.complete" {
         return;
     }
-    let confirmed_off = state.safety_log.confirmed_approvals_off();
+    let now_off = state.safety_log.confirmed_approvals_off();
     let mut completed_tool: Option<(String, Option<String>, Option<ApprovalsOffSource>)> = None;
     if let Cell::Tool(cell) = &mut state.cells[index] {
         if cell.status != ToolStatus::Running {
@@ -1258,6 +1258,8 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
         let is_terminal_producer = cell.name == "terminal"
             && payload["name"].as_str() == Some("terminal")
             && args_agree(&cell.args, &payload["args"]);
+        let began_on = cell.approval_origin == Some(ToolApprovalOrigin::BeganWithApprovalsOn);
+        let confirmed_off = now_off.filter(|_| !began_on);
         let parsed_result =
             process_tool_result(payload.get("result"), is_terminal_producer, confirmed_off);
         cell.result = parsed_result.result_text;
@@ -1303,6 +1305,7 @@ fn push_tool_cell(
 ) -> usize {
     let index = state.cells.len();
     state.tools.insert(id.to_owned(), index);
+    let began_on = state.safety_log.are_approvals_on();
     state.cells.push(Cell::Tool(ToolCell {
         id: state.next_id(),
         tool_id: id.to_owned(),
@@ -1320,7 +1323,7 @@ fn push_tool_cell(
         diff: None,
         duration_s: None,
         folder,
-        approval_origin: None,
+        approval_origin: began_on.then_some(ToolApprovalOrigin::BeganWithApprovalsOn),
     }));
     index
 }

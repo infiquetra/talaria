@@ -488,6 +488,14 @@ impl SessionState {
         self.safety_log.set_profile_approval_mode(profile);
     }
 
+    /// Record that the profile's approval mode was changed outside this window, if it is new here.
+    pub fn note_mode_elsewhere(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+    ) {
+        self.safety_log.note_mode_elsewhere(profile);
+    }
+
     /// Update only this session's bypass reading, preserving its shared profile approval mode.
     pub fn set_session_approval_mode(&mut self, session_off: crate::permissions::Reading<bool>) {
         self.safety_log.set_session_approval_mode(session_off);

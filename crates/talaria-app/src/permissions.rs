@@ -20,6 +20,7 @@ use talaria_core::permissions::{ApprovalMode, CallFailure, PermissionsEffect, Pe
 use talaria_core::settings::FailReason;
 use tokio::sync::OnceCell;
 
+use crate::appearance::gateway_line;
 use crate::local_hermes::LocalHermes;
 use crate::settings::SettingsService;
 
@@ -154,11 +155,22 @@ impl PermissionsService {
             CallError::NotConnected | CallError::Encode | CallError::InvalidTimeout => {
                 CallFailure::NotSent
             }
-            CallError::Rpc(rpc) => CallFailure::Refused {
-                reason: rpc.reason.clone().unwrap_or_default(),
-                rpc_code: rpc.code,
-                message: rpc.message.clone(),
-            },
+            CallError::Rpc(rpc) => {
+                let detail = (rpc.reason.as_deref() == Some("permission_denied"))
+                    .then(|| gateway_line(rpc, "detail"))
+                    .flatten();
+                match detail {
+                    Some(detail) => CallFailure::RefusedBecause {
+                        field: gateway_line(rpc, "field"),
+                        detail,
+                    },
+                    None => CallFailure::Refused {
+                        reason: rpc.reason.clone().unwrap_or_default(),
+                        rpc_code: rpc.code,
+                        message: rpc.message.clone(),
+                    },
+                }
+            }
             CallError::BadResult { .. } => CallFailure::Unreadable,
             CallError::TimedOut { .. } | CallError::Unknown { .. } => CallFailure::Unknown,
         }
