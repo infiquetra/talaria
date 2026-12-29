@@ -1084,6 +1084,14 @@ pub enum Action {
     PickerSource,
     /// Open the copy that an earlier yes made, in the question before a copy.
     PickerOpenCopy,
+    /// End the picked session, after a question.
+    PickerEnd,
+    /// Archive the picked conversation after a question, or take an archived one back.
+    PickerArchive,
+    /// Show the archived conversations, or the sessions again.
+    PickerArchived,
+    /// Take back the conversation that was just archived.
+    PickerUndo,
     /// Close the picker.
     PickerClose,
     /// Export as Markdown, in the export dialog.
@@ -1118,6 +1126,12 @@ pub enum Action {
     FleetReply,
     /// Stop the fleet row's running turn, after a confirmation.
     FleetStop,
+    /// End the fleet row's session, after a question.
+    FleetEnd,
+    /// Archive the fleet row's session, after a question.
+    FleetArchive,
+    /// Take back the session that was just archived.
+    FleetUndo,
     /// Answer the open card in the peek.
     FleetAnswer,
     /// Edit the fleet text filter.
@@ -1342,7 +1356,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 246] = [
+    pub const ALL: [Self; 253] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1463,6 +1477,10 @@ impl Action {
         Self::PickerRefresh,
         Self::PickerSource,
         Self::PickerOpenCopy,
+        Self::PickerEnd,
+        Self::PickerArchive,
+        Self::PickerArchived,
+        Self::PickerUndo,
         Self::PickerClose,
         Self::PickerFormatMarkdown,
         Self::PickerFormatJson,
@@ -1480,6 +1498,9 @@ impl Action {
         Self::FleetPeek,
         Self::FleetReply,
         Self::FleetStop,
+        Self::FleetEnd,
+        Self::FleetArchive,
+        Self::FleetUndo,
         Self::FleetAnswer,
         Self::FleetFilter,
         Self::FleetProfileNext,
@@ -1717,6 +1738,10 @@ impl Action {
             Self::PickerRefresh => "picker_refresh",
             Self::PickerSource => "picker_source",
             Self::PickerOpenCopy => "picker_open_copy",
+            Self::PickerEnd => "picker_end",
+            Self::PickerArchive => "picker_archive",
+            Self::PickerArchived => "picker_archived",
+            Self::PickerUndo => "picker_undo",
             Self::PickerClose => "picker_close",
             Self::PickerFormatMarkdown => "picker_format_markdown",
             Self::PickerFormatJson => "picker_format_json",
@@ -1734,6 +1759,9 @@ impl Action {
             Self::FleetPeek => "fleet_peek",
             Self::FleetReply => "fleet_reply",
             Self::FleetStop => "fleet_stop",
+            Self::FleetEnd => "fleet_end",
+            Self::FleetArchive => "fleet_archive",
+            Self::FleetUndo => "fleet_undo",
             Self::FleetAnswer => "fleet_answer",
             Self::FleetFilter => "fleet_filter",
             Self::FleetProfileNext => "fleet_profile_next",
@@ -2003,6 +2031,12 @@ impl Action {
             Self::PickerRefresh => "Refresh the view.",
             Self::PickerSource => "Switch between Hermes, Claude Code and Codex.",
             Self::PickerOpenCopy => "Open the copy that exists already.",
+            Self::PickerEnd => "End the selected session, after a question.",
+            Self::PickerArchive => {
+                "Archive the selected conversation after a question, or take an archived one back."
+            }
+            Self::PickerArchived => "Show the archived conversations, or the sessions again.",
+            Self::PickerUndo => "Take back the conversation that was just archived.",
             Self::PickerClose => "Close this view.",
             Self::PickerFormatMarkdown => "Export as Markdown.",
             Self::PickerFormatJson => "Export as JSON.",
@@ -2020,6 +2054,9 @@ impl Action {
             Self::FleetPeek => "Peek at the selected session.",
             Self::FleetReply => "Reply to the selected session.",
             Self::FleetStop => "Request that the selected session stop.",
+            Self::FleetEnd => "End the selected session, after a question.",
+            Self::FleetArchive => "Archive the selected session, after a question.",
+            Self::FleetUndo => "Take back the session that was just archived.",
             Self::FleetAnswer => "Answer the selected session’s prompt.",
             Self::FleetFilter => "Filter the list.",
             Self::FleetProfileNext => "Move to the next item.",
@@ -2293,6 +2330,10 @@ impl Action {
             | Self::PickerRefresh
             | Self::PickerSource
             | Self::PickerOpenCopy
+            | Self::PickerEnd
+            | Self::PickerArchive
+            | Self::PickerArchived
+            | Self::PickerUndo
             | Self::PickerClose => KeyContext::SessionPicker,
             Self::FleetViewOpen => KeyContext::Composer,
             Self::FleetUp
@@ -2306,6 +2347,9 @@ impl Action {
             | Self::FleetPeek
             | Self::FleetReply
             | Self::FleetStop
+            | Self::FleetEnd
+            | Self::FleetArchive
+            | Self::FleetUndo
             | Self::FleetAnswer
             | Self::FleetFilter
             | Self::FleetProfileNext
@@ -2551,6 +2595,10 @@ impl Action {
             Self::PickerRefresh => &["ctrl+r"],
             Self::PickerSource => &["s"],
             Self::PickerOpenCopy => &["o"],
+            Self::PickerEnd => &["X"],
+            Self::PickerArchive => &["A"],
+            Self::PickerArchived => &["a"],
+            Self::PickerUndo => &["u"],
             Self::PickerClose => &["q"],
             Self::PickerFormatMarkdown => &["m"],
             Self::PickerFormatJson => &["j"],
@@ -2568,6 +2616,9 @@ impl Action {
             Self::FleetPeek => &["space"],
             Self::FleetReply => &["r"],
             Self::FleetStop => &["x"],
+            Self::FleetEnd => &["shift+x"],
+            Self::FleetArchive => &["shift+a"],
+            Self::FleetUndo => &["u"],
             Self::FleetAnswer => &["a"],
             Self::FleetFilter => &["/"],
             Self::FleetProfileNext => &["tab"],
@@ -4053,7 +4104,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 246);
+        assert_eq!(Action::ALL.len(), 253);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4138,6 +4189,10 @@ mod tests {
                 | Action::PickerRefresh
                 | Action::PickerSource
                 | Action::PickerOpenCopy
+                | Action::PickerEnd
+                | Action::PickerArchive
+                | Action::PickerArchived
+                | Action::PickerUndo
                 | Action::PickerClose => KeyContext::SessionPicker,
                 Action::FleetUp
                 | Action::FleetDown
@@ -4150,6 +4205,9 @@ mod tests {
                 | Action::FleetPeek
                 | Action::FleetReply
                 | Action::FleetStop
+                | Action::FleetEnd
+                | Action::FleetArchive
+                | Action::FleetUndo
                 | Action::FleetAnswer
                 | Action::FleetFilter
                 | Action::FleetProfileNext
@@ -4345,6 +4403,10 @@ mod tests {
                 | Action::PickerRefresh
                 | Action::PickerSource
                 | Action::PickerOpenCopy
+                | Action::PickerEnd
+                | Action::PickerArchive
+                | Action::PickerArchived
+                | Action::PickerUndo
                 | Action::PickerClose => KeyContext::SessionPicker,
                 Action::FleetUp
                 | Action::FleetDown
@@ -4357,6 +4419,9 @@ mod tests {
                 | Action::FleetPeek
                 | Action::FleetReply
                 | Action::FleetStop
+                | Action::FleetEnd
+                | Action::FleetArchive
+                | Action::FleetUndo
                 | Action::FleetAnswer
                 | Action::FleetFilter
                 | Action::FleetProfileNext
@@ -4555,6 +4620,10 @@ mod tests {
             (Action::PickerRefresh, vec!["Ctrl+R"]),
             (Action::PickerSource, vec!["S"]),
             (Action::PickerOpenCopy, vec!["O"]),
+            (Action::PickerEnd, vec!["Shift+X"]),
+            (Action::PickerArchive, vec!["Shift+A"]),
+            (Action::PickerArchived, vec!["A"]),
+            (Action::PickerUndo, vec!["U"]),
             (Action::PickerClose, vec!["Q"]),
             (Action::PickerFormatMarkdown, vec!["M"]),
             (Action::PickerFormatJson, vec!["J"]),
@@ -4644,7 +4713,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (402, 402));
+        assert_eq!((listed.len(), distinct.len()), (409, 409));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4825,7 +4894,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 246);
+        assert_eq!(Action::ALL.len(), 253);
     }
 
     #[test]

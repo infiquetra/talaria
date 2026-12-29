@@ -19,6 +19,7 @@ use unicode_width::UnicodeWidthStr;
 use super::window::{Lines, Window};
 use crate::chrome;
 use crate::history::{grapheme_width, sanitize, word_wrapped};
+use crate::put_away::{Foot, PutAwayKeys, hints};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 /// The narrowest overlay that draws the list.
@@ -51,11 +52,6 @@ const SCOPE_NOTE_PREFIX: &str = "Showing only the profile";
 const SIDE_FAILURE_PREFIX: &str = "Could not reach Hermes to list sessions";
 const FOOTER: &str = "↑↓ move · Enter open · / search · Tab profile · Esc close";
 const FOOTER_NARROW: &str = "Enter open · / search · Esc close";
-const ACTIONS: &str = "r rename · b branch · e export · Ctrl+R refresh · s source";
-const ACTIONS_WIDE: &str = "r rename · b branch · e export · Ctrl+R refresh · s Claude Code, Codex";
-const ACTIONS_NARROW: &str = "r rename · b branch · e export · s source";
-/// The one action of a list without a session.
-const ACTION_SOURCE: &str = "s Claude Code, Codex";
 /// The footer of the search line.
 const FOOTER_SEARCH: &str = "type to filter \u{b7} Enter keep \u{b7} Esc clear";
 /// The footer of the rename editor.
@@ -166,22 +162,30 @@ impl SessionPickerView {
         now: f64,
         views: &ViewStyles,
     ) {
-        Self::draw_directory(
-            state,
-            area,
-            buf,
-            now,
-            &PickerTheme::resolve(views),
-            Some(views),
-        );
+        Self::draw_with_keys(state, area, buf, now, views, &PutAwayKeys::default());
+    }
+
+    /// Draw the picker and name the keys that a person has set.
+    pub fn draw_with_keys(
+        state: &PickerState,
+        area: Rect,
+        buf: &mut Buffer,
+        now: f64,
+        views: &ViewStyles,
+        keys: &PutAwayKeys,
+    ) {
+        let theme = PickerTheme::resolve(views);
+        Self::draw_directory(state, area, buf, now, &theme, Some(views), keys);
         views.finish(area, buf, t::LIST_BACKGROUND, true);
     }
 
     /// Draw the picker into the area. Nothing outside the area is touched.
     pub fn draw(state: &PickerState, area: Rect, buf: &mut Buffer, now: f64, theme: &PickerTheme) {
-        Self::draw_directory(state, area, buf, now, theme, None);
+        let keys = PutAwayKeys::default();
+        Self::draw_directory(state, area, buf, now, theme, None, &keys);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_directory(
         state: &PickerState,
         area: Rect,
@@ -189,6 +193,7 @@ impl SessionPickerView {
         now: f64,
         theme: &PickerTheme,
         views: Option<&ViewStyles>,
+        keys: &PutAwayKeys,
     ) {
         let area = area.intersection(buf.area);
         if area.is_empty() {
@@ -328,7 +333,10 @@ impl SessionPickerView {
                 draw_export_dialog(dialog, &rows, state.save_folder(), area, buf, theme, views);
             }
             None => {
-                if let Some(notice) = notice_line(state) {
+                let foot = foot(state, keys, area);
+                if let Some(foot) = &foot {
+                    foot.draw(area, buf, views, theme.notice);
+                } else if let Some(notice) = notice_line(state) {
                     let text = cut(&notice, usize::from(area.width) - 1);
                     buf.set_stringn(
                         area.x,
@@ -342,14 +350,16 @@ impl SessionPickerView {
                     && mark.is_none_or(|(_, y)| y != notice_row)
                 {
                     draw_hints(
-                        actions(state.selected().is_some(), area.width),
+                        &actions(state, keys, area.width - 1),
                         Rect::new(area.x + 1, notice_row, area.width - 1, 1),
                         views,
                         theme.footer,
                         buf,
                     );
                 }
-                if let Some(footer) = footer_text(state.mode(), area.width) {
+                if !foot.is_some_and(|foot| foot.asks())
+                    && let Some(footer) = footer_text(state.mode(), area.width)
+                {
                     let text = cut(footer, usize::from(area.width) - 1);
                     draw_hints(
                         &format!(" {text}"),
@@ -414,6 +424,12 @@ impl DirectoryLayout {
     fn new(state: &PickerState, area: Rect, has_rows: bool) -> Self {
         // The export dialog takes the notice row and the footer row, and one row more.
         let dialog_rows = u16::from(matches!(state.mode(), PickerMode::Export(_)));
+        // A question and a long sentence take rows from the list, so that the cursor stays in
+        // sight. The names of the keys make no difference in height that matters here.
+        let foot_rows = foot(state, &PutAwayKeys::default(), area).map_or(0, |foot| {
+            foot.height().saturating_sub(1 + u16::from(foot.asks()))
+        });
+        let dialog_rows = dialog_rows.max(foot_rows);
         let search = (area.width >= 48 && area.height >= 12)
             || !state.query().is_empty()
             || matches!(state.mode(), PickerMode::Search);
@@ -567,7 +583,7 @@ enum BodyLine<'a> {
     /// A profile whose list could not be read.
     Unavailable(String, RowOrigin, String),
     /// The empty state.
-    Empty,
+    Empty(&'static str),
 }
 
 /// The body of the list, and the place of the cursor row in it.
@@ -578,7 +594,11 @@ fn body_lines<'a>(
     let selected = state.selected().map(|row| row.key.clone());
     let mut lines = Vec::new();
     let mut cursor = None;
-    for (origin, label) in [(RowOrigin::Live, "Live"), (RowOrigin::Stored, "Earlier")] {
+    for (origin, label) in [
+        (RowOrigin::Live, "Live"),
+        (RowOrigin::Stored, "Earlier"),
+        (RowOrigin::Archived, "Archived"),
+    ] {
         let group: Vec<&DirectoryRow> = rows
             .iter()
             .copied()
@@ -596,7 +616,11 @@ fn body_lines<'a>(
         }
     }
     if rows.is_empty() {
-        lines.push(BodyLine::Empty);
+        lines.push(BodyLine::Empty(if state.shows_archived() {
+            " No archived conversations."
+        } else {
+            " No sessions found."
+        }));
     }
     let unavailable = state.unavailable();
     if !unavailable.is_empty() {
@@ -621,11 +645,12 @@ fn draw_body_line(
 ) -> Line<'static> {
     match line {
         BodyLine::Group(text) => Line::from(text.clone()).style(theme.group),
-        BodyLine::Empty => Line::from(" No sessions found.").style(theme.notice),
+        BodyLine::Empty(text) => Line::from(*text).style(theme.notice),
         BodyLine::Unavailable(profile, origin, reason) => {
             let scope = match origin {
                 RowOrigin::Live => "live",
                 RowOrigin::Stored => "earlier",
+                RowOrigin::Archived => "archived",
             };
             Line::from(format!(
                 "   {}: could not list {scope} sessions ({}).",
@@ -837,6 +862,7 @@ fn draw_details(
         match row.origin {
             RowOrigin::Live => "Live",
             RowOrigin::Stored => "Earlier",
+            RowOrigin::Archived => "Archived",
         }
     };
     let age = format_age(row.activity(), now);
@@ -968,7 +994,12 @@ fn draw_header(
         ""
     };
     let left = format!(
-        " Sessions \u{b7} {}{scope} \u{b7} {} shown",
+        " {} \u{b7} {}{scope} \u{b7} {} shown",
+        if state.shows_archived() {
+            "Archived conversations"
+        } else {
+            "Sessions"
+        },
         filter_text(state),
         rows.len()
     );
@@ -1073,14 +1104,85 @@ fn footer_text(mode: &PickerMode, width: u16) -> Option<&'static str> {
     }
 }
 
-/// The keys that work on the list, as many as fit.
-const fn actions(has_selection: bool, width: u16) -> &'static str {
-    match (has_selection, width) {
-        (false, _) => ACTION_SOURCE,
-        (true, 72..) => ACTIONS_WIDE,
-        (true, 60..) => ACTIONS,
-        (true, _) => ACTIONS_NARROW,
+/// The keys that work on the list, as many as fit. The key sheet has all of them.
+fn actions(state: &PickerState, keys: &PutAwayKeys, width: u16) -> String {
+    let some = |key: &str| Some(key.to_owned());
+    let (rename, branch, export) = (some("r"), some("b"), some("e"));
+    let (refresh, source) = (some("Ctrl+R"), some("s"));
+    let (end, archive, archived) = (&keys.end, &keys.archive, &keys.archived);
+    let lists: &[&[(&Option<String>, &str)]] = match (state.selected(), state.shows_archived()) {
+        (Some(_), false) => &[
+            &[
+                (&rename, "rename"),
+                (&branch, "branch"),
+                (&export, "export"),
+                (end, "end"),
+                (archive, "archive"),
+                (archived, "archived"),
+                (&refresh, "refresh"),
+                (&source, "Claude Code, Codex"),
+            ],
+            &[
+                (&rename, "rename"),
+                (&branch, "branch"),
+                (&export, "export"),
+                (end, "end"),
+                (archive, "archive"),
+                (archived, "archived"),
+                (&source, "source"),
+            ],
+            &[
+                (&export, "export"),
+                (end, "end"),
+                (archive, "archive"),
+                (archived, "archived"),
+                (&source, "source"),
+            ],
+            &[(end, "end"), (archive, "archive"), (archived, "archived")],
+        ],
+        (None, false) => &[&[(archived, "archived"), (&source, "Claude Code, Codex")]],
+        (Some(_), true) => &[
+            &[
+                (archive, "take it back"),
+                (archived, "back to the sessions"),
+                (&rename, "rename"),
+                (&export, "export"),
+                (&refresh, "refresh"),
+            ],
+            &[
+                (archive, "take it back"),
+                (archived, "back to the sessions"),
+            ],
+        ],
+        (None, true) => &[&[(archived, "back to the sessions")]],
+    };
+    let mut line = String::new();
+    for list in lists {
+        line = hints(list);
+        if columns(&line) <= usize::from(width) {
+            break;
+        }
     }
+    line
+}
+
+/// Whether all of the question before an end or an archive is on the screen.
+#[must_use]
+pub fn is_put_away_whole(state: &PickerState, area: Rect) -> bool {
+    area.width >= MIN_WIDTH
+        && area.height >= MIN_HEIGHT
+        && state
+            .put_away()
+            .question()
+            .is_some_and(|text| crate::put_away::shows_whole(&text, area))
+}
+
+/// The question or the sentence about an end or an archive, while the list is in front.
+fn foot(state: &PickerState, keys: &PutAwayKeys, area: Rect) -> Option<Foot> {
+    if !matches!(state.mode(), PickerMode::List) || state.foreign().is_some() {
+        return None;
+    }
+    Foot::of(state.put_away(), keys, area)
 }
 
 pub(super) fn draw_hints(

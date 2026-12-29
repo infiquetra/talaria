@@ -40,6 +40,7 @@ pub mod picker_frame;
 pub mod profiles;
 pub mod prompts;
 pub mod providers;
+pub mod put_away;
 pub mod queue;
 pub mod replay;
 pub mod reply_commit;

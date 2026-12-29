@@ -33,6 +33,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const NOW: f64 = 1_792_700_000.0;
 const FOOTER: &str = "enter open \u{b7} space peek \u{b7} r reply \u{b7} x stop \u{b7} v review \u{b7} / filter \u{b7} esc close \u{b7} o new pane";
+/// Above the footer while no notice is there.
+pub(super) const PUT_AWAY_KEYS: &str = "X end \u{b7} A archive";
 const FOOTER_ANSWER: &str = "enter open \u{b7} space peek \u{b7} r reply \u{b7} x stop \u{b7} a answer \u{b7} v review \u{b7} / filter \u{b7} esc close \u{b7} o new pane";
 
 fn workflow_run() -> RunRow {
@@ -605,6 +607,10 @@ fn expect_screen(spec: Expect<'_>) -> (Vec<String>, Marks) {
     } else {
         FOOTER
     };
+    // The row above the footer is empty until there is a notice, so it names two more keys.
+    if spec.snapshot && !spec.rows.is_empty() {
+        lines[spec.height - 2] = PUT_AWAY_KEYS.to_owned();
+    }
     // A footer wider than the screen is cut with an ellipsis, like every other value.
     lines[spec.height - 1] = fit(footer, spec.width).trim_end().to_owned();
     (lines, marks)
