@@ -17,6 +17,19 @@ differs from the commit, compared with what a checkout would write (`git cat-fil
 
 **Generalizable rule.** "Git says it is the same" is enough to join work, and not enough to delete a file.
 
+## 2026-12-29 — A stand-in that waits must go on with everything else
+
+**Evidence.** `a_change_outside_shows_without_a_key` in
+[`approval_truth.rs`](../../crates/talaria-cli/tests/integration/approval_truth.rs) failed once on the macOS runner: the old mode stayed in
+the status line. On a busy Linux machine it failed in 7 of 280 runs, and with the repaired stand-in gateway in 0 of 280, in turns.
+
+**Mechanism.** The test holds back the answers to `config.get` and then sends an event. On a slow machine one of the reads at the start came
+after the hold. The stand-in waited for the release inside its only loop for that connection, so it did not send the event either. Hermes
+sends events whatever it still has to answer. Now the stand-in writes while it holds an answer back
+([`mock_gateway.rs`](../../crates/talaria-app/tests/support/mock_gateway.rs)), and a test sends an event while a read is held for certain.
+
+**Generalizable rule.** What a stand-in holds back is one answer, never the connection.
+
 ## 2026-12-29 — A short silence does not show that nothing was asked
 
 **Evidence.** `with_the_hermes_of_this_computer_every_page_asks_it_as_before` in
