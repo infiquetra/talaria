@@ -22,7 +22,6 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
 [the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null), for
 [the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer), for
-[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none), for
 [folders whose files have landed](DECISIONS.md#a-folder-goes-without---force-when-all-its-files-have-landed) and for
 [the joined work of a swarm](DECISIONS.md#a-ref-holds-the-newest-joined-commit-of-a-swarm).
