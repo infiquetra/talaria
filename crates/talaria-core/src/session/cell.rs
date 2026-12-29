@@ -324,6 +324,9 @@ pub enum ToolApprovalOrigin {
     /// A live `terminal` completion arrived with no wire `approval` field while Talaria had
     /// confirmed approvals-off mode.
     ConfirmedApprovalsOff(super::safety_log::ApprovalsOffSource),
+    /// The command began while approvals were confirmed to be on. That they are off when it
+    /// ends says nothing about it.
+    BeganWithApprovalsOn,
 }
 
 /// One tool call. `diff` has terminal escapes removed.

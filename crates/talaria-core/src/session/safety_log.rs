@@ -211,6 +211,14 @@ impl SafetyLog {
         confirmed_approvals_off(self.profile, self.session_off)
     }
 
+    /// Whether both readings are confirmed and Hermes asks.
+    pub(super) fn are_approvals_on(&self) -> bool {
+        matches!(
+            (self.profile, self.session_off),
+            (Reading::Known(mode), Reading::Known(false)) if mode != ApprovalMode::Off
+        )
+    }
+
     /// Chronological retained entries (oldest first).
     #[must_use]
     pub fn entries(&self) -> &VecDeque<SafetyEvent> {

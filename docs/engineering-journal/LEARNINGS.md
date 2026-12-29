@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another
+terminal. The status line said `off` two seconds later, as it should. After the command was denied, its receipt said "You denied this
+command" and below it "Approvals off (profile)", and `/permissions log` listed it as run with approvals off. The case is now
+`a_command_that_began_before_approvals_went_off_does_not_name_them` in `crates/talaria-core/tests/integration/safety_log.rs`.
+
+**Mechanism.** The [reducer](../../crates/talaria-core/src/session/reducer.rs) makes that note when a command ends, from the mode that
+is confirmed at that moment. The mode was only read at the end of a turn before, so it was nearly always the one the command had
+begun with, and nobody had to say so.
+
+**Fix.** A command that began while approvals were confirmed to be on keeps that, and gets no such note at its end.
+
+**Generalizable rule.** When a value starts to change in the middle of something, look at everything that reads it at the end and
+means the beginning.
+
 ## 2026-12-28 — A list of suggestions shows a command before it is typed
 
 **Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
