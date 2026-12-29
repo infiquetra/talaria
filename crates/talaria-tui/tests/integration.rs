@@ -238,6 +238,8 @@ mod providers_frame_render;
 mod providers_input;
 #[path = "integration/providers_render.rs"]
 mod providers_render;
+#[path = "integration/put_away.rs"]
+mod put_away;
 #[path = "integration/queue_keys.rs"]
 mod queue_keys;
 #[path = "integration/queue_preview.rs"]
@@ -252,6 +254,8 @@ mod reply_commit;
 mod resize_anchor;
 #[path = "integration/review_hunks_render.rs"]
 mod review_hunks_render;
+#[path = "integration/resize_reader.rs"]
+mod resize_reader;
 #[path = "integration/review_render.rs"]
 mod review_render;
 #[path = "integration/rewind_render.rs"]

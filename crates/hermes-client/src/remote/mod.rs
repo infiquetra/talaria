@@ -328,9 +328,12 @@ pub fn validate_base(base: &Url) -> Result<(), RemoteError> {
     })
 }
 pub(crate) fn endpoint(base: &Url, path: &str) -> Url {
+    let (path, query) = path
+        .split_once('?')
+        .map_or((path, None), |(path, query)| (path, Some(query)));
     let mut url = base.clone();
     url.set_path(&format!("{}{}", base.path().trim_end_matches('/'), path));
-    url.set_query(None);
+    url.set_query(query);
     url.set_fragment(None);
     url
 }
@@ -381,6 +384,28 @@ pub async fn stored_child_session(
         http::Limits {
             max_body: 1024 * 1024,
             deadline,
+            profile: Some(profile),
+        },
+    )
+    .await
+}
+
+/// One page of the archived conversations of a profile.
+pub async fn archived_sessions(
+    cfg: &RemoteConfig,
+    store: &TokenStore,
+    profile: &str,
+    offset: usize,
+) -> Result<Value, RemoteError> {
+    request_authenticated(
+        cfg,
+        store,
+        "GET",
+        &crate::archived_api::path(offset),
+        None,
+        http::Limits {
+            max_body: crate::archived_api::MAX_BODY,
+            deadline: crate::archived_api::DEADLINE,
             profile: Some(profile),
         },
     )

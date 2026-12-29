@@ -196,6 +196,8 @@ pub struct SessionState {
     pub(crate) had_reasoning: bool,
     /// Folder reported by the snapshot or session.info for subsequent tool starts.
     pub(crate) tool_folder: Option<String>,
+    /// Where Hermes runs the commands of the session, as the snapshot named it.
+    pub(crate) terminal_backend: Option<String>,
     pub(crate) tools: HashMap<String, usize>,
     pub(crate) prompts: HashMap<PromptKey, usize>,
     /// Hermes's name for the latest turn, when it was seen to start.
@@ -293,6 +295,12 @@ impl SessionState {
         self.failed_turn.as_ref().map(|(_, turn)| turn)
     }
 
+    /// Where Hermes runs the commands of this session, such as `local` or `docker`. `None` from a
+    /// gateway that does not say.
+    pub fn terminal_backend(&self) -> Option<&str> {
+        self.terminal_backend.as_deref()
+    }
+
     pub fn failure_notice_id(&self) -> Option<CellId> {
         self.failed_turn.as_ref().map(|(id, _)| *id)
     }
@@ -347,6 +355,7 @@ impl SessionState {
             reasoning: None,
             had_reasoning: false,
             tool_folder: None,
+            terminal_backend: None,
             tools: HashMap::new(),
             prompts: HashMap::new(),
             turn_id: None,

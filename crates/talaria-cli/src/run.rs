@@ -64,6 +64,7 @@ use talaria_core::profiles::{
     KeyAction as ProfilesKey, Panel as ProfilesPanel, ProfilesInput, ProfilesView, RawEdit,
 };
 use talaria_core::providers::{ProvidersEffect, ProvidersView};
+use talaria_core::put_away::{Input as PutAwayInput, Place};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
@@ -114,8 +115,9 @@ use talaria_tui::prompts::{
     KeyOutcome, LiveMaskedTarget as ShownTarget, MaskedTarget as ShownMasked, MaskedView,
     PromptIntent, PromptStack,
 };
+use talaria_tui::put_away::PutAwayKeys;
 use talaria_tui::queue::{
-    QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys,
+    QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys, render_waiting,
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
 use talaria_tui::review_view::{
@@ -135,7 +137,7 @@ use talaria_tui::subagents::{
 };
 use talaria_tui::terminal::{
     InlineTerminal, InputThread, ScreenCast, ScrollbackZone, TerminalError, TerminalFeatures,
-    TerminalGuard, ZonedLines, probe_startup_full, spawn_input, terminal_size,
+    TerminalGuard, ZonedLines, probe_startup_full, spawn_input_at, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -183,6 +185,11 @@ pub enum ScreenInput {
         op: u64,
         result: talaria_core::memory::LearnedEdit,
     },
+    /// The external editor closed an instruction file. It worked on the file itself.
+    InstructionsEdited {
+        generation: u64,
+        result: talaria_core::instructions::Edited,
+    },
     /// The same for one text of a swarm charter.
     SwarmCharterEdited {
         target: swarm_charter::EditorTarget,
@@ -222,6 +229,8 @@ enum Overlay {
     Processes,
     /// The private saved approval rules and removal review.
     PermissionRules,
+    /// The instruction files of the session.
+    Instructions,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -264,6 +273,7 @@ impl Overlay {
             Self::Agents => "agents",
             Self::Processes => "processes",
             Self::PermissionRules => "permission_rules",
+            Self::Instructions => "instructions",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -1035,6 +1045,10 @@ fn picker_action(action: Action) -> Option<PickerAction> {
         Action::PickerRefresh => PickerAction::Refresh,
         Action::PickerSource => PickerAction::Source,
         Action::PickerOpenCopy => PickerAction::OpenCopy,
+        Action::PickerEnd => PickerAction::End,
+        Action::PickerArchive => PickerAction::Archive,
+        Action::PickerArchived => PickerAction::Archived,
+        Action::PickerUndo => PickerAction::Undo,
         Action::PickerClose => PickerAction::Close,
         Action::PickerFormatMarkdown => PickerAction::FormatMarkdown,
         Action::PickerFormatJson => PickerAction::FormatJson,
@@ -1131,6 +1145,9 @@ fn fleet_action(action: Action) -> Option<FleetAction> {
         Action::FleetPeek => FleetAction::Peek,
         Action::FleetReply => FleetAction::Reply,
         Action::FleetStop => FleetAction::Stop,
+        Action::FleetEnd => FleetAction::End,
+        Action::FleetArchive => FleetAction::Archive,
+        Action::FleetUndo => FleetAction::Undo,
         Action::FleetAnswer => FleetAction::Answer,
         Action::FleetFilter => FleetAction::Filter,
         Action::FleetProfileNext => FleetAction::ProfileNext,
@@ -1390,6 +1407,18 @@ struct StartGuard {
     discard: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
+    /// The question before a session is stopped, ended or archived that is on the screen.
+    put_away: Option<Asked>,
+}
+
+/// A question about a session, on the screen without a break.
+#[derive(Clone, Copy)]
+struct Asked {
+    place: Place,
+    number: u64,
+    /// Whether all of it is there. A yes counts only then.
+    is_whole: bool,
+    since: Instant,
 }
 
 /// The charter that asks for something that costs tokens, if one does.
@@ -1427,6 +1456,30 @@ impl StartGuard {
         self.key.map_or(shown, |last| shown.max(last + HELD_KEY))
     }
 
+    /// The question about a session was drawn. `before` is what the last frame had.
+    fn drew_question(&mut self, before: Option<Asked>, place: Place, number: u64, is_whole: bool) {
+        let is_same = |asked: &Asked| {
+            (asked.place, asked.number, asked.is_whole) == (place, number, is_whole)
+        };
+        self.put_away = before.filter(is_same).or_else(|| {
+            Some(Asked {
+                place,
+                number,
+                is_whole,
+                since: Instant::now(),
+            })
+        });
+    }
+
+    /// Whether a person has had time to see this question, and then whether it was all there. A
+    /// key that comes before was meant for something else.
+    fn has_seen(&self, place: Place, number: u64, now: Instant) -> Option<bool> {
+        self.put_away
+            .filter(|asked| asked.place == place && asked.number == number)
+            .filter(|asked| now >= asked.since + CONFIRMATION_GUARD)
+            .map(|asked| asked.is_whole)
+    }
+
     /// Whether this key answers the question about an old conversation. The Enter that led there
     /// is no answer, and it comes again while it is held. A letter in the middle of a word is no
     /// answer either: somebody types and has not seen the question.
@@ -1449,6 +1502,19 @@ impl StartGuard {
         let is_new =
             key.kind == KeyKind::Press && self.before.is_none_or(|last| now >= last + HELD_KEY);
         is_read && (is_new || !says_yes)
+    }
+}
+
+/// What a key says to the question before a session is ended or archived.
+fn put_away_answer(key: Key, seen: Option<bool>) -> Option<PutAwayInput> {
+    let is_whole = seen?;
+    if key.kind != KeyKind::Press || key.mods != Default::default() {
+        return None;
+    }
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y') => is_whole.then_some(PutAwayInput::Yes),
+        KeyCode::Esc | KeyCode::Char('n') => Some(PutAwayInput::No),
+        _ => None,
     }
 }
 
@@ -2220,8 +2286,13 @@ fn preview_text(text: &str, limit: usize) -> Option<String> {
 
 /// What the queue section draws for the open session (#232).
 fn queue_view(view: &View<'_>) -> Option<QueueView> {
-    view.state
-        .map(|state| state.queue.view(view.turn_running()))
+    let mut queue = view.state?.queue.view(view.turn_running());
+    queue.leave_out_own(&talaria_app::sessions::submission_ids_of(view.launch_id));
+    // A prompt that waits for Hermes is not being sent, and its own row says so.
+    if !view.waiting.rows.is_empty() {
+        queue.sending = 0;
+    }
+    Some(queue)
 }
 
 /// A queued message is selected or being edited, so the queue takes its keys, Esc among them,
@@ -2973,6 +3044,7 @@ impl<W: io::Write> TuiScreen<W> {
         let view_open = overlay_open
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3082,6 +3154,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
+            && view.instructions.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -3334,10 +3407,30 @@ impl<W: io::Write> TuiScreen<W> {
             };
             return vec![UserAction::Fleet(input)];
         }
+        let input = |input: FleetViewInput| vec![UserAction::Fleet(input)];
+        if let Some((number, _)) = fleet.question() {
+            let seen = self.start_guard.has_seen(Place::Fleet, number, now);
+            if fleet.focus() == &FleetFocus::PutAway {
+                return put_away_answer(key, seen)
+                    .map(|answer| UserAction::Fleet(FleetViewInput::PutAway(Box::new(answer))))
+                    .into_iter()
+                    .collect();
+            }
+            // The question before a stop: its key once more is the yes, any other key is the no.
+            let Some(is_whole) = seen.filter(|_| key.kind == KeyKind::Press) else {
+                return Vec::new();
+            };
+            let is_yes = self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetStop);
+            return match (is_yes, is_whole) {
+                (true, true) => input(FleetViewInput::Action(FleetAction::Stop)),
+                (true, false) => Vec::new(),
+                (false, _) if is_escape(&key) => input(FleetViewInput::Escape),
+                (false, _) => input(FleetViewInput::AnyOtherKey),
+            };
+        }
         if self.keymap.resolve_in(&key, KeyContext::Composer) == Some(Action::VoiceRecord) {
             return vec![UserAction::VoiceRecord];
         }
-        let input = |input: FleetViewInput| vec![UserAction::Fleet(input)];
         match fleet.focus() {
             FleetFocus::Answer => {
                 if is_escape(&key) {
@@ -3429,6 +3522,7 @@ impl<W: io::Write> TuiScreen<W> {
                     _ => Vec::new(),
                 }
             }
+            FleetFocus::PutAway => Vec::new(),
             FleetFocus::List | FleetFocus::ConfirmStop => {
                 if is_escape(&key) {
                     return input(FleetViewInput::Escape);
@@ -3688,8 +3782,9 @@ impl<W: io::Write> TuiScreen<W> {
     fn draw_session_picker(&mut self, state: &PickerState, mouse: bool) {
         let styles = &self.theme.views;
         let now = unix_now();
+        let keys = PutAwayKeys::of_the_picker(&self.keymap);
         let _ = self.terminal.draw_navigation_overlay(mouse, |area, buf| {
-            SessionPickerView::draw_with_theme(state, area, buf, now, styles);
+            SessionPickerView::draw_with_keys(state, area, buf, now, styles, &keys);
         });
     }
 
@@ -4210,6 +4305,9 @@ impl<W: io::Write> TuiScreen<W> {
                     && !self.mention_list_open()
                     && !self.composer.is_collecting_burst() =>
             {
+                if !view.waiting.rows.is_empty() {
+                    return Some(vec![UserAction::Queue(QueueIntent::EnterSelection)]);
+                }
                 handle_selection_key(raw, &queue, &self.keymap)?
             }
             Some(Action::ComposerSendNow | Action::ComposerSteer) => {
@@ -4305,7 +4403,11 @@ impl<W: io::Write> TuiScreen<W> {
             };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
-                Event::Paste(_) if view.permission_rules.is_some() || view.flight_why.is_some() => {
+                Event::Paste(_)
+                    if view.permission_rules.is_some()
+                        || view.instructions.is_some()
+                        || view.flight_why.is_some() =>
+                {
                     None
                 }
                 Event::Paste(text) => Some(flight_paste_input(
@@ -4340,6 +4442,7 @@ impl<W: io::Write> TuiScreen<W> {
         match () {
             _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
+            _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -4843,6 +4946,23 @@ impl<W: io::Write> TuiScreen<W> {
                         || review_fits(rules, self.terminal.screen_area())
                 })
                 .map(UserAction::PermissionRules)
+                .into_iter()
+                .collect();
+        }
+        if let Some(page) = view.instructions
+            && !matches!(event, Event::Resize(..))
+        {
+            use talaria_core::instructions::{InstructionsInput, InstructionsKey};
+            use talaria_tui::instructions_view::{handle_key, question_fits};
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            // A yes counts only for a path that is on the screen whole.
+            return handle_key(Key::from(raw))
+                .filter(|key| {
+                    *key != InstructionsKey::Yes || question_fits(page, self.terminal.screen_area())
+                })
+                .map(|key| UserAction::Instructions(InstructionsInput::Key(key)))
                 .into_iter()
                 .collect();
         }
@@ -5488,6 +5608,16 @@ impl<W: io::Write> TuiScreen<W> {
                         return Vec::new();
                     };
                     let key = Key::from(raw);
+                    let work = picker.put_away();
+                    if work.asks() {
+                        let seen = self.start_guard.has_seen(Place::Resume, work.asked(), now);
+                        return put_away_answer(key, seen)
+                            .map(|answer| {
+                                UserAction::Picker(PickerInput::PutAway(Box::new(answer)))
+                            })
+                            .into_iter()
+                            .collect();
+                    }
                     let input = if picker.foreign().is_some() {
                         old_conversation_input(
                             &self.keymap,
@@ -6866,6 +6996,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         flight.private_frame = masked
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some_and(|page| page.shows_a_path())
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
@@ -7299,6 +7430,47 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         None
     }
 
+    fn edit_instructions(
+        &mut self,
+        generation: u64,
+        target: talaria_core::instructions::Target,
+    ) -> Option<String> {
+        use talaria_core::instructions::Edited;
+        let template = self.config.editor.open_command.clone();
+        let argv = if template.trim().is_empty() {
+            match editor::resolve_editor(
+                Some(&self.config.editor.command),
+                &|key| std::env::var(key).ok(),
+                &executable_on_path,
+            ) {
+                Ok(argv) => argv,
+                Err(editor::EditorError::Parse(reason)) => {
+                    return Some(editor::parse_notice(&reason));
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            ));
+        }
+        let sender = self.sender.clone();
+        let edited = tokio::task::spawn_blocking(move || {
+            talaria_app::instructions::edit(&target, &argv, &template)
+        });
+        tokio::spawn(async move {
+            let result = edited
+                .await
+                .unwrap_or_else(|_| Edited::Failed("The editor stopped unexpectedly.".into()));
+            let _ = sender.send(ScreenInput::InstructionsEdited { generation, result });
+        });
+        None
+    }
+
     fn edit_hivecode_plan_field(
         &mut self,
         request: talaria_app::hivecode_plan::EditorRequest,
@@ -7571,6 +7743,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
             | ScreenInput::LearnedEdited { .. }
+            | ScreenInput::InstructionsEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 self.learned_folder = None;
@@ -7638,6 +7811,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if view.review.as_ref().is_some_and(asks_to_discard) {
             self.start_guard.discard = discard.or_else(|| Some(Instant::now()));
         }
+        let put_away = self.start_guard.put_away.take();
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -7707,6 +7881,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::PermissionRules);
+        if let Some(page) = view.instructions {
+            self.open_overlay(Overlay::Instructions);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                talaria_tui::instructions_view::render(page, area, buf, &self.theme.views);
+            });
+            return;
+        }
+        self.close_overlay(Overlay::Instructions);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -8236,11 +8418,29 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 if talaria_tui::session_picker::is_question_whole(state, area) {
                     self.start_guard.question = question.or_else(|| Some(Instant::now()));
                 }
+                let work = state.put_away();
+                if work.asks() {
+                    let is_whole = talaria_tui::session_picker::is_put_away_whole(state, area);
+                    let number = work.asked();
+                    self.start_guard
+                        .drew_question(put_away, Place::Resume, number, is_whole);
+                }
             }
             return;
         }
         if self.overlay == Overlay::Fleet {
             self.sync_fleet(view);
+            // Something else can stand in front of the list.
+            if let Some(fleet) = view.fleet
+                && view.review.is_none()
+                && self.launch_dialog.is_none()
+                && let Some((number, _)) = fleet.question()
+            {
+                let area = self.terminal.screen_area();
+                let is_whole = talaria_tui::fleet_view::is_question_whole(fleet, area);
+                self.start_guard
+                    .drew_question(put_away, Place::Fleet, number, is_whole);
+            }
             return;
         }
         let width = self.terminal.viewport().width;
@@ -8493,19 +8693,24 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         };
         let composer_gets_keys = self.composer_gets_keys(view);
         let queue_keys = QueueKeyLabels::from_keymap(&self.keymap);
-        let queue = MarkdownTailSection::new(
-            queue_view(view)
-                .map(|queue| {
-                    render_preview_with_keys(
-                        &queue,
-                        width,
-                        composer_gets_keys,
-                        &self.theme.views,
-                        &queue_keys,
-                    )
-                })
-                .unwrap_or_default(),
-        );
+        let mut queue_lines = queue_view(view)
+            .map(|queue| {
+                render_preview_with_keys(
+                    &queue,
+                    width,
+                    composer_gets_keys,
+                    &self.theme.views,
+                    &queue_keys,
+                )
+            })
+            .unwrap_or_default();
+        queue_lines.extend(render_waiting(
+            &view.waiting,
+            width,
+            &queue_keys,
+            &self.theme.views,
+        ));
+        let queue = MarkdownTailSection::new(queue_lines);
         // Measured before the composer section borrows the composer.
         let interrupt_reaches_turn =
             view.link == LinkView::Connected && self.interrupt_reaches_turn(view);
@@ -9314,6 +9519,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         record_ran_line(&mut self.composer, &mut self.history, text, has_session)
     }
 
+    fn keeps_prompt(&self, text: &str) -> bool {
+        self.history.keeps(text)
+    }
+
     fn command_usage(&self) -> talaria_core::commands::state::CommandUsage {
         self.history.command_usage()
     }
@@ -9339,6 +9548,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if self.composer.is_empty() && self.editing.is_none() {
             self.composer.load(text.to_string());
         }
+    }
+
+    fn complete_draft(&mut self, from: &str, to: &str) -> Option<(String, usize)> {
+        let is_same = self.composer.text() == from && !self.composer.is_collecting_burst();
+        if !is_same || self.composer.is_literal_draft() {
+            return None;
+        }
+        self.load_draft(to);
+        Some(self.reported.clone())
     }
 
     fn clear_submitted_draft(&mut self, text: &str) -> Option<(String, usize)> {
@@ -9901,6 +10119,13 @@ fn finish_editor_return(
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
             )]
+        }
+        ScreenInput::InstructionsEdited { generation, result } => {
+            use talaria_core::instructions::InstructionsInput;
+            vec![UserAction::Instructions(InstructionsInput::Edited {
+                generation,
+                result,
+            })]
         }
         ScreenInput::LearnedEdited { op, result } => {
             use talaria_core::memory::{LearnedInput, MemoryInput};
@@ -10550,7 +10775,9 @@ fn session(
     )
     .map_err(TerminalError::Io)?;
     suspend::catch_interrupts_while_released().map_err(TerminalError::Io)?;
-    screen.input = spawn_input(move |event| sender.send(ScreenInput::Terminal(event)).is_ok());
+    screen.input = spawn_input_at(Some(size), move |event| {
+        sender.send(ScreenInput::Terminal(event)).is_ok()
+    });
     let outcome = runtime.block_on(app::run_with_remote_audio(
         launch,
         setup,
@@ -10688,6 +10915,8 @@ mod tests {
         ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
         ThemeInputs,
     };
+
+    mod put_away;
 
     mod fleet_input {
         use super::*;
@@ -17804,6 +18033,144 @@ mod tests {
     #[test]
     fn permission_rules_modal_preserves_draft_and_scrubs_rule_text() {
         check_permission_recording(true);
+    }
+
+    /// The page keeps the draft, only its question is private, and a yes needs the whole path.
+    #[test]
+    fn the_path_of_an_instruction_file_is_in_no_recording() {
+        use talaria_app::app::Screen;
+        use talaria_app::config::FlightSettings;
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::context::breakdown::FileStatus;
+        use talaria_core::instructions::{
+            Files, InstructionFile, InstructionsInput, Phase, Place, Question, Reason, Standing,
+            Target, Verdict,
+        };
+        const PATH: &str = "/home/private-path-canary/AGENTS.md";
+
+        let folder = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            folder.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &settings));
+
+        let snapshot = serde_json::from_value(json!({
+            "session_id": "s", "stored_session_id": "stored", "messages": [],
+            "message_count": 0, "running": false, "authority_epoch": 1,
+            "replay_epoch": "epoch-1", "last_sequence": 0, "subscription_id": "sub",
+            "revision": 1, "execution_generation": 1, "pending": [], "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .unwrap();
+        let mut state = AppState::new("instructions-cast");
+        let opened = OpenedSession::from_snapshot(snapshot);
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        let answer = |input| AppMessage::User(UserAction::Instructions(input));
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/instructions".into())),
+        );
+        let generation = state.view().instructions.unwrap().generation();
+        let result = Ok(Files {
+            place: Place::Here,
+            is_read: true,
+            files: vec![InstructionFile {
+                label: "the-label.md".into(),
+                path: Some(PATH.into()),
+                tokens: None,
+                standing: Standing::Known(FileStatus::Loaded),
+            }],
+            can_create: false,
+        });
+        update(
+            &mut state,
+            answer(InstructionsInput::Read { generation, result }),
+        );
+        screen.load_draft("preserve my draft");
+        let mut press = |state: &mut AppState, code| {
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            let actions = screen.input(
+                super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+                    code,
+                    KeyModifiers::NONE,
+                ))),
+                &state.view(),
+                Instant::now(),
+            );
+            for action in actions {
+                update(state, AppMessage::ForegroundKey(action));
+            }
+            assert_eq!(screen.composer.text(), "preserve my draft");
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            screen.flight.as_ref().unwrap().private_frame
+        };
+        assert!(!press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Enter);
+        let ask = |state: &mut AppState, path: String| {
+            let generation = state.view().instructions.unwrap().generation();
+            let verdict = Verdict::Ask(Question {
+                reason: Reason::Outside,
+                target: Target {
+                    path: path.into(),
+                    name: "the-label.md".into(),
+                    identity: None,
+                },
+            });
+            update(
+                state,
+                answer(InstructionsInput::Checked {
+                    generation,
+                    verdict,
+                }),
+            );
+        };
+        ask(&mut state, format!("{PATH}/{}", "x".repeat(9_000)));
+        assert!(press(&mut state, KeyCode::Char('y')));
+        assert!(matches!(
+            state.view().instructions.unwrap().phase(),
+            Phase::Question(_)
+        ));
+        assert!(!press(&mut state, KeyCode::Char('n')));
+        press(&mut state, KeyCode::Enter);
+        ask(&mut state, PATH.to_owned());
+        assert!(press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Char('y'));
+        assert_eq!(state.view().instructions.unwrap().phase(), &Phase::Editing);
+
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, manifest) = flight_recorder::query::select(folder.path(), None).unwrap();
+        let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+        let read = |file| std::fs::read_to_string(recording.dir.join(file)).unwrap();
+        assert!(!read("events.jsonl").contains("canary"));
+        assert!(!read("terminal.cast").contains("canary"));
     }
 
     fn exercise_permission_rules<W: std::io::Write>(

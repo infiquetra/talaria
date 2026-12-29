@@ -97,8 +97,23 @@ pub fn file_status(status: &FileStatus) -> (&'static str, Option<String>) {
             "○",
             Some("not loaded — cwd fell back to the Hermes install tree".to_owned()),
         ),
-        FileStatus::Other(raw) => ("?", Some(format!("status {raw}"))),
+        FileStatus::Skipped => (
+            "✗",
+            Some("not loaded — outside the project or a protected file".to_owned()),
+        ),
+        FileStatus::Other(raw) => ("?", Some(format!("status {}", unknown_status(raw)))),
     }
+}
+
+/// A state that Talaria does not know, as it came: cut, and with nothing in it a terminal acts on.
+#[must_use]
+pub fn unknown_status(raw: &str) -> String {
+    const LONGEST: usize = 40;
+    let mut word: String = raw.chars().take(LONGEST).collect();
+    if word.len() < raw.len() {
+        word.push('…');
+    }
+    crate::text::sanitize(&word).into_owned()
 }
 
 /// A compaction is already running for this session.

@@ -79,6 +79,7 @@ impl OpenedSession {
         let revision = snapshot.revision;
         let execution_generation = snapshot.execution_generation;
         let effort = snapshot.info.reasoning_effort.clone();
+        let is_archived = snapshot.info.archived == Some(true);
         let cursor = Cursor {
             replay_epoch: snapshot.replay_epoch.clone(),
             last_sequence: u64::try_from(snapshot.last_sequence).unwrap_or(0),
@@ -112,11 +113,17 @@ impl OpenedSession {
             cursor,
             revision,
             execution_generation,
-            launch_notices: Vec::new(),
+            launch_notices: is_archived
+                .then(|| ARCHIVED.to_owned())
+                .into_iter()
+                .collect(),
             effort,
         }
     }
 }
+
+/// Said when an archived conversation opens. Hermes keeps it archived.
+pub const ARCHIVED: &str = "This conversation is archived, so /resume and /fleet do not list it. /resume has a page with the archived ones, and a key there takes it back.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
@@ -841,7 +848,13 @@ pub fn submit_frame(
 /// `talaria-<launch id>-<n>`, `n` counting from 1 within a launch.
 #[must_use]
 pub fn submission_id(launch_id: &str, n: u64) -> String {
-    format!("talaria-{launch_id}-{n}")
+    format!("{}{n}", submission_ids_of(launch_id))
+}
+
+/// How every submission id of this launch starts.
+#[must_use]
+pub fn submission_ids_of(launch_id: &str) -> String {
+    format!("talaria-{launch_id}-")
 }
 
 /// Point an `approval.cancelled` broadcast at the session named in its payload.

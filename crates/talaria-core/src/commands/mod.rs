@@ -4,6 +4,7 @@
 
 pub mod catalog;
 pub mod choice;
+pub mod folders;
 pub mod local;
 pub mod outcome;
 pub mod palette;
@@ -17,7 +18,9 @@ pub use catalog::{
 };
 pub use choice::{ChoiceEffect, ChoiceItem, ChoiceKey, ChoiceList};
 pub use local::{LOCAL_COMMANDS, LocalAction, LocalCommand, LocalCommandTable};
-pub use outcome::{CommandOutcome, ErrorView, describe_error, interpret_result};
+pub use outcome::{
+    CommandOutcome, ErrorView, describe_error, hermes_was_away, interpret_result, not_connected,
+};
 pub use palette::{
     CompleteResult, PaletteContext, PaletteEffect, PaletteInput, PaletteRow, PaletteStage,
     PaletteState, RowKind, SettingsSearch, update as palette_update,

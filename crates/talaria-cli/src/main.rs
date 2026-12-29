@@ -125,7 +125,7 @@ fn validate_launch(
     if let Some(name) = remote {
         hermes_client::remote::RemoteName::parse(name)
             .map_err(|e| usage(e.to_string(), "Run talaria remote list."))?;
-        if cli.worktree || cli.name.is_some() {
+        if cli.worktree || cli.name.is_some() || cli.base.is_some() {
             if cli.remote.is_some() && cli.worktree && !cli.bg && !cli.print {
                 return Err(usage(
                     talaria_cli::args::WORKTREE_WITH_REMOTE.into(),
@@ -138,7 +138,7 @@ fn validate_launch(
                 format!("[hermes] default_remote = \"{name}\"")
             };
             return Err(usage(
-                format!("--worktree (-w) and --name require a local gateway ({selected})."),
+                format!("--worktree (-w), --name and --base require a local gateway ({selected})."),
                 "Pass --local or set HERMES_HOME to use local Hermes.",
             ));
         }
@@ -273,7 +273,8 @@ fn dispatch(
                     return ExitCode::from(failure.exit_code);
                 }
             };
-            let interactive_mode = !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
+            let interactive_mode =
+                !cli.print && !cli.bg && !cli.worktree && cli.name.is_none() && cli.base.is_none();
             let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
             let target = if let Some(name) = cli.remote.clone() {
                 TargetResolution::Remote(name)

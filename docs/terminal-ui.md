@@ -33,7 +33,7 @@ the more used command first among those. That order holds for Talaria's commands
 Hermes's together, before and after Hermes answers. On a terminal at least 80 columns wide
 each match shows its source at the right edge; narrower terminals leave the source out.
 Page Up and Page Down move by the commands on screen, so no command falls between two
-pages.
+pages. What [this gateway does not run](#commands-that-this-gateway-does-not-run) comes last.
 
 `/help` opens the key sheet at Talaria's slash commands and sends nothing to Hermes.
 `/help hermes` shows Hermes's own command list, and `/help skills` or any other argument
@@ -100,6 +100,14 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `queue_select` or `composer_steer` under [`[keys]`](configuration.md), or use
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
+
+Another program, or another Talaria window, can put a prompt into the same queue. Its row says
+who sent it: `check the build · from build-bot`. Another window of Talaria shows as
+`from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
+the name is cut first and then the time it has waited. The name is what the program calls itself.
+
+While Hermes restarts, a prompt stands in the same place with the words `waits for Hermes to come back`. See
+[When Hermes restarts](guide.md#when-hermes-restarts).
 
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press
@@ -357,6 +365,13 @@ Four things to know:
 - A skill that has the name of a Hermes command, such as `review`, is not in the list.
   `/skill review` at the start of a message runs it.
 
+## Commands that this gateway does not run
+
+Hermes lists some commands that work only in its own terminal program, such as `/history` and `/save`.
+They stand after the others in their group, and after the other matches when you search. On a terminal at least 80 columns wide they
+have the mark `not available here`; on a narrower one they are only dimmed. You can still type one in full. Hermes
+then says what to use instead. `/new` starts a new session, as `/clear` does.
+
 ## Settings in the slash list
 
 A search such as `/theme` or `/bell` also finds the settings that `/config` shows, by key and
@@ -368,6 +383,48 @@ conversation. Enter without going down runs the command at the top, as before.
 Talaria reads the settings once, when you first search. If that fails, the list says that they are missing
 and shows the commands as usual. On a [remote gateway](remote-gateways.md#which-pages-work-remotely) the list has no
 settings, and a command whose page works with the Hermes on this computer only shows that as its description.
+
+## Folder names after `/cd`
+
+Type `/cd` and a space, and the list shows the folders in the session's folder. It narrows as you
+type. `~/` starts in your home and `/` at the top; a folder whose name starts with a dot is listed
+once you have typed the dot. Files are not listed, a link to a folder is.
+
+- **Tab** takes the only folder that fits, or as much as all that fit have in common, and puts a `/`
+  behind a whole name, so you can go on into it.
+- **Enter** moves to what the line says, whatever the list shows.
+- **Up and Down** choose a row. Enter then puts it into the line, and the next Enter moves.
+
+Typing never waits for the disk. If a folder is slow to read or can't be read, the list stays empty;
+of a very big one it shows the first 500 names and says that there are more. A name with control
+characters in it is shown and not completed. For a session on another machine there is no list,
+because Talaria reads only the disk of this computer.
+
+## Instruction files
+
+`/instructions` lists the files that steer this session, such as `AGENTS.md`, `CLAUDE.md`, `.hermes.md`
+and `SOUL.md`, and says what Hermes did with each: read it, cut it because it is long, or left it out, and
+why. **Enter** opens the chosen file in your [editor](configuration.md#editor), and Talaria comes back
+when you close it. **R** reads the list again, **Esc** closes it. `/context` shows the same files with
+their share of the context window.
+
+Hermes reads these files once, with the first message of a session. So after a change Talaria says: "This
+session keeps the text it started with. New sessions read the change." Before the first message the list
+shows what Talaria finds in the session's folder and above it up to the Git repository, and says that
+Hermes has not read them yet. If the session's folder and the folders above it have none, the last row
+offers to create `AGENTS.md`. Your editor makes that file when you save; Talaria writes nothing itself.
+
+The paths come from Hermes, so Talaria looks at a file before it opens it. It asks first, and shows the
+whole path, when the file
+
+- is a link; then the question shows where it leads,
+- is neither in the project nor directly in the folder of this Hermes profile,
+- has a name that Hermes does not give to instruction files, or a second name somewhere else on the disk,
+- was not read by Hermes yet, or does not exist yet.
+
+**Y** opens it, **N** or **Esc** goes back. Files with keys, such as `.env` and `auth.json`, never open
+from here. For a session on another machine you see the list, and nothing opens.
+[Privacy and data](privacy.md#instruction-files) says what a recording keeps.
 
 ## At session start
 
@@ -1304,6 +1361,48 @@ Describe a change with `/configure <request>`, review the proposed rows, and con
 The dry-run command presents the same review without making changes. Selecting a memory provider
 opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
 on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
+
+## End or archive a session
+
+A session stays open in Hermes when you leave it, so that it can go on working. Two things take it
+out of the way, in `/resume` and in `/fleet`. Neither deletes anything, and no key does.
+
+| | Shift+X: end | Shift+A: archive |
+| --- | --- | --- |
+| What it is for | You are done with it for now | You don't want to see it in the lists any more |
+| A turn that runs | Is stopped | Is a reason to refuse |
+| `/fleet` | The session leaves it | The session leaves it |
+| `/resume` | Stays, and opens again with everything in it | Is among the archived conversations |
+| Undo | Open it again | `u`, or Shift+A among the archived ones |
+
+Talaria first looks at how the session stands and then asks one question with its title. The question
+says what would be lost: a turn that is stopped, a question of Hermes that is dropped, queued
+prompts that never run. Y or Enter is yes, N or Esc is no. For the first quarter of a second no key
+counts, and in a window that is too small for the whole question only a no does. The question before
+a stop with `x` in `/fleet` waits the same quarter of a second.
+
+**An end.** Talaria removes the queued prompts that the question counted, stops the turn, ends the
+session and then looks whether the list of Hermes still has it. It says "Ended" only when the list
+does not. If a stop is refused, if a new prompt came in between, or if Hermes does not answer, it
+says so and sends nothing more. Hermes keeps a session that another client has open, and says
+nothing about it; Talaria then tells you that it is still open. The session that you are in can't be
+ended from its own window: open another one or type `/new` first.
+
+**An archive.** A session that works, waits for an answer or has queued prompts is not archived.
+Hermes would hide it and let it go on working and spending. Let it finish, or end it first. After an
+archive the notice names the key that takes it back, `u`. It works until your next action in that
+view; moving the cursor is none.
+
+**The archived conversations.** Press `a` in `/resume` to see those of the profiles that the list
+covers, also the ones that you archived another day or in another client. Shift+A takes the selected
+one back, Enter opens it, `/` searches the titles, and `a` goes back to the sessions. A conversation
+that you open there stays archived, and Talaria says so when it opens. The list holds the newest
+1,000 of each profile.
+
+A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from here, because Hermes
+does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
+`x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
+does not know these calls gets one sentence that says so.
 
 ## Workflows in the fleet
 

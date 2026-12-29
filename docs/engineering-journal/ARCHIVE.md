@@ -4,7 +4,13 @@
 
 ## Outcomes of 2026-12-29
 
-These left QUEUED.md because they are done.
+These left QUEUED.md because they are done. DECISIONS.md has the reasons for
+[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
+[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged), for
+[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
+for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
+[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
+[the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### I-029. Stage or discard one hunk in `/changes`
 
@@ -18,6 +24,48 @@ and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every
 [`talaria workflow post-review`](../workflows/builtins.md#post-the-findings-on-a-pull-request) shows the text and posts it as one comment
 review after a typed yes. DECISIONS.md has
 [the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
+
+### I-149. A prompt typed while Hermes restarts
+
+It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the
+connection broke before Hermes confirmed it. Esc takes it back. After two minutes, and at the end of Talaria, it goes back to the
+person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses is in
+[QUEUED.md](QUEUED.md#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
+
+### I-024. The commands that the shared gateway refuses
+
+[The slash list marks them from the start](../terminal-ui.md#commands-that-this-gateway-does-not-run) and shows them after the
+others. `/new` starts a new session as `/clear` does.
+
+### I-152, a part. Which program queued a row
+
+[A queued prompt of another program names it](../terminal-ui.md). When it was queued still
+[waits for Hermes](QUEUED.md#i-152-when-a-row-was-queued).
+
+### A resize that comes together with a key
+
+The reader of keys compares the size itself, so a change is on the screen also when the event library did not report it.
+
+### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
+
+[Shift+X and Shift+A](../terminal-ui.md#end-or-archive-a-session) in `/resume` and `/fleet`, each after one question. The archived
+conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
+end while a turn runs, and the turn goes on. So Talaria stops the turn first.
+
+### I-143. Folder names after `/cd`
+
+[The folders that fit](../terminal-ui.md#folder-names-after-cd) stand in the list while you type. Tab completes one, Enter moves to
+what is typed. `/add-dir`, the other half of the entry, still waits for Hermes.
+
+### I-151. Worktrees from another branch or a pull request
+
+[`--base`](../guide.md#start-from-another-branch-or-a-pull-request) for `-w` and `--bg -w`, a notice for empty submodules, and a
+warning when the commands of the session can't reach the worktree. Isolation inside a remote backend still waits for Hermes.
+
+### I-091. Open the instruction files of a session in your editor
+
+[`/instructions`](../terminal-ui.md#instruction-files) lists them with what Hermes did with each, and Enter opens one. `/context` names the
+command. The entry said nothing about recordings: they held the full path of each file, and no longer do.
 
 ## Outcomes of 2026-12-28
 

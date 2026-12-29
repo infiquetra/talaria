@@ -25,29 +25,12 @@ The model beside each reply and editing the task list [wait for Hermes](#i-131-t
 The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
 pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria uses it for subagents already. M.
 
-#### I-024. Mark the commands that the shared gateway refuses
+#### The prompt of a turn that began in the moment of the attach
 
-Hermes says which ones in `slash_exec` of `commands.catalog`. Talaria does not read it, so a person learns it from the refusal. S.
-
-#### I-143. Folder names after `/cd`
-
-Tab completes a folder. S to M.
-
-#### I-091. Open the instruction files of a session in your editor
-
-Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
-
-#### I-150. Close a session, and archive a conversation with undo
-
-From the session picker and the fleet view, through `session.mutate` with the operation `archive`. M. Rulings D-2 and D-8 of #215 ask
-for closing a session too, and an archived conversation also leaves `/resume`. Hermes 1.1 ends a session five minutes after the
-connection of its last viewer has closed; a session that Talaria only left by a switch stays live. So offer both: close, which ends the
-work and keeps the conversation in the list, and archive.
-
-#### I-149. Send a prompt again when Hermes was restarting
-
-When Hermes refuses a prompt because it restarts (`runtime_draining`), keep it and send it once when Hermes is back. Such a prompt
-was never admitted, so this can't send it twice. Slash commands are not repeated; their text goes back into the composer. M.
+After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
+stored its prompt, `session.resume` has the prompt only as a row of `pending` with the status `started`. The conversation then shows
+the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
+when no message has its `input_id`. S.
 
 #### I-036. Mark what finished while Talaria was closed
 
@@ -74,15 +57,6 @@ routes, and Talaria shows none of them. M.
 #### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
 
 Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
-
-#### I-151. Worktrees from another branch or a pull request
-
-`--base`, a notice when submodule folders are empty, and a warning when the terminal backend can't work in the worktree. S each.
-Isolation inside a remote backend [waits for Hermes](#i-151-a-worktree-inside-a-remote-backend).
-
-#### I-152. Which program queued a row
-
-`client` is on the row since Hermes 1.1. S. The time [waits for Hermes](#i-152-when-a-row-was-queued).
 
 #### I-050. Zellij: an automatic test of the full-screen workspace
 
@@ -135,12 +109,6 @@ names the bound keys. S.
 I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by
 hand. Record it with a scripted model and compare it with `fixtures/frames/tool-diff.jsonl`. S.
 
-#### A resize that comes together with a key can be lost
-
-`crossterm` 0.29.0, still so on its main branch: one poll can report the terminal and the signal of a changed window size, and the
-signal is dropped. Compare the size in the reader of keys and send the resize ourselves. In the other order a key can wait for the
-next one. S.
-
 #### I-130. Comments that call finished code a stub
 
 Five of them. With the next change beside each. S.
@@ -184,6 +152,14 @@ A session has exactly one folder. Look for a session setting with more than one.
 ### I-152. When a row was queued
 
 Look for `created_at` or `queued_at` on `CanonicalPendingAdmission`.
+
+### A prompt that Hermes loses in the moment of a stop
+
+In one series, prompts that Hermes had answered with `queued` in the last 50 ms before a stop were marked as completed without being
+stored or run. In 49 further tries [every one ran once](LEARNINGS.md#2026-12-29--a-prompt-that-hermes-took-right-before-a-stop-still-runs), before the
+exit or in the next process, so what makes the difference is not known. Talaria says nothing of it, because the same three signs are there for a prompt that ran: a
+receipt with `completed`, no event, and no stored message, after `/undo` or once older messages were summarized. Look for a receipt
+that says more than `completed`, such as the id of the stored message.
 
 ### I-046. A recording on the gateway after a lost connection
 

@@ -103,6 +103,7 @@ recorded.
 | Choose the reasoning level | `/effort` | `/model` | `/effort` |
 | Review changed files | `/diff` | `/diff` | `/changes`, on a local gateway |
 | Ask for a code review | `/review` | `/review` | `/second-opinion` asks other providers, on a local gateway. It shows the plan and cost first. |
+| See and edit the instruction files | `/memory` | your editor | [`/instructions`](terminal-ui.md#instruction-files) |
 | Manage approval rules | `/permissions` | `/permissions` | `/permissions` |
 | See usage and limits | `/usage` | `/usage` or `/status` | `/usage` |
 | Look at subagents | `/tasks` | `/subagents` | `/agents` or `/tasks` |
@@ -134,6 +135,9 @@ Hermes reads only one kind. If a project has both `AGENTS.md` and `CLAUDE.md`, H
 folder, but `CLAUDE.md` only from the working folder itself. This order was read in the source of
 Hermes v1.0.0.
 
+Type [`/instructions`](terminal-ui.md#instruction-files) to see which files Hermes read in this session, and
+to open one in your editor.
+
 ## Scripts
 
 | Task | Claude Code | Codex CLI | Talaria |
@@ -142,7 +146,7 @@ Hermes v1.0.0.
 | Reopen the latest session here | `claude -c` | `codex resume --last` | `talaria -c` |
 | Get JSON | `--output-format json` | `--json`, one event per line | `--output-format json` |
 | Check the answer against a schema | `--json-schema` with the schema as text | `--output-schema` with a file | `--json-schema` with a file |
-| Work in a new Git worktree | `claude -w` | `codex exec --worktree` | `talaria -w` |
+| Work in a new Git worktree | `claude -w` | `codex exec --worktree` | `talaria -w`; add [`--base`](guide.md#start-from-another-branch-or-a-pull-request) for another branch or a pull request |
 
 ```bash
 talaria -p "Summarize the changes" --output-format json

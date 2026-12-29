@@ -12,6 +12,7 @@ use super::{
 pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     let mut state = SessionState::empty(SessionId::new(snapshot.session_id));
     state.tool_folder = snapshot.info.cwd;
+    state.terminal_backend = snapshot.info.terminal_backend;
     // The usage view a resume carries is the same view `session.usage` nests, so the first frame
     // already has the context figure, the plan and the cache.
     if let Some(view) = &snapshot.info.usage {

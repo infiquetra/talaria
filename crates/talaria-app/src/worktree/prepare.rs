@@ -8,30 +8,36 @@ use std::time::Duration;
 use crate::bg::outcome::LaunchError;
 use crate::bg::request::{WorktreeNames, pick_names};
 use crate::bg::service::CancelToken;
+use crate::worktree::base::{Base, Start, foreign_code, is_pull_request, start_at};
 use crate::worktree::git::{
     GitError, GitOutput, GitRunner, error_line, interrupted_error, missing_error, run_failed,
     safe_text,
 };
 use crate::worktree::include::apply_include;
 use crate::worktree::record::{WorktreeRecord, tree_is_contained, write_record};
+use crate::worktree::submodules;
 
-const LOCAL: Duration = Duration::from_secs(10);
-const NETWORK: Duration = Duration::from_secs(30);
+pub(super) const LOCAL: Duration = Duration::from_secs(10);
+pub(super) const NETWORK: Duration = Duration::from_secs(30);
 const ADD: Duration = Duration::from_secs(120);
 
 /// The line added to the repository's local exclude list.
 const EXCLUDE_LINE: &str = "/.worktrees/";
 
-const FIX_AND_RETRY: &str = "Fix what git reports, then try again; nothing was started.";
+/// Put before a Git command that checks out somebody else's code. A hook of the person that installs
+/// packages would run what that code says, and one that links keys would bring them there.
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
+pub(super) const FIX_AND_RETRY: &str = "Fix what git reports, then try again; nothing was started.";
 
 /// Git calls for one preparation, stopped early when the launch is cancelled.
-struct Calls<'a> {
-    git: &'a GitRunner,
+pub(super) struct Calls<'a> {
+    pub(super) git: &'a GitRunner,
     cancel: Option<&'a CancelToken>,
 }
 
 impl Calls<'_> {
-    async fn read(
+    pub(super) async fn read(
         &self,
         cwd: &Path,
         args: &[&str],
@@ -47,7 +53,7 @@ impl Calls<'_> {
         }
     }
 
-    async fn write(
+    pub(super) async fn write(
         &self,
         cwd: &Path,
         args: &[&str],
@@ -80,6 +86,22 @@ pub async fn prepare_worktree(
     now_unix: i64,
     cancel: &CancelToken,
 ) -> Result<(WorktreeRecord, Vec<String>), LaunchError> {
+    prepare_worktree_from(git, folder, slug, profile, now_unix, None, cancel).await
+}
+
+/// As [`prepare_worktree`], from `base` in place of the default branch.
+///
+/// A tree with a pull request gets nothing of the person's own: no file of the include list, no
+/// upstream, and none of the hooks run while Git makes it.
+pub async fn prepare_worktree_from(
+    git: &GitRunner,
+    folder: &Path,
+    slug: &str,
+    profile: &str,
+    now_unix: i64,
+    base: Option<&Base>,
+    cancel: &CancelToken,
+) -> Result<(WorktreeRecord, Vec<String>), LaunchError> {
     let calls = Calls {
         git,
         cancel: Some(cancel),
@@ -88,9 +110,16 @@ pub async fn prepare_worktree(
     let main_root = find_repository(&calls, folder).await?;
     require_origin(&calls, &main_root).await?;
     calls.ensure_running()?;
-    let default_branch = default_branch(&calls, &main_root).await?;
-    let (base_commit, base_fetched, mut warnings) =
-        fresh_base(&calls, &main_root, &default_branch).await?;
+    let Start {
+        base_ref,
+        commit: base_commit,
+        is_fetched: base_fetched,
+        mut warnings,
+    } = match base {
+        Some(base) => start_at(&calls, &main_root, base).await?,
+        None => start_at_default(&calls, &main_root).await?,
+    };
+    let is_foreign = is_pull_request(&base_ref);
 
     calls.ensure_running()?;
     refuse_linked_trees_folder(&main_root)?;
@@ -104,7 +133,8 @@ pub async fn prepare_worktree(
         ),
         next_step: FIX_AND_RETRY.to_owned(),
     })?;
-    let (names, path) = add_worktree(&calls, &main_root, slug, names, &base_commit).await?;
+    let (names, path) =
+        add_worktree(&calls, &main_root, slug, names, &base_commit, is_foreign).await?;
     let landed = WorktreeRecord {
         main_root: main_root.clone(),
         path: path.clone(),
@@ -127,7 +157,7 @@ pub async fn prepare_worktree(
         main_root,
         path,
         branch: names.branch,
-        base_ref: format!("origin/{default_branch}"),
+        base_ref,
         base_commit,
         base_fetched,
         profile: profile.to_owned(),
@@ -138,8 +168,24 @@ pub async fn prepare_worktree(
         clean_partial(git, &record).await;
         return Err(error);
     }
-    warnings.extend(apply_include(git, &record.main_root, &record.path).await);
+    if is_foreign {
+        warnings.push(foreign_code(&record.base_ref));
+    } else {
+        warnings.extend(apply_include(git, &record.main_root, &record.path).await);
+    }
+    warnings.extend(submodules::notice(&calls, &record.path, is_foreign).await);
     Ok((record, warnings))
+}
+
+async fn start_at_default(calls: &Calls<'_>, main_root: &Path) -> Result<Start, LaunchError> {
+    let branch = default_branch(calls, main_root).await?;
+    let (commit, is_fetched, warnings) = fresh_base(calls, main_root, &branch).await?;
+    Ok(Start {
+        base_ref: format!("origin/{branch}"),
+        commit,
+        is_fetched,
+        warnings,
+    })
 }
 
 /// The main worktree that contains `folder`.
@@ -285,9 +331,9 @@ async fn default_branch(calls: &Calls<'_>, main_root: &Path) -> Result<String, L
     })
 }
 
-/// Whether a branch name that origin reported is safe to use: no control characters, no
+/// Whether a branch name that origin reported, or that a person typed, is safe to use: no control characters, no
 /// leading dash, and accepted by git's own ref-name rules.
-async fn usable_branch(
+pub(super) async fn usable_branch(
     calls: &Calls<'_>,
     main_root: &Path,
     branch: &str,
@@ -299,14 +345,14 @@ async fn usable_branch(
     let checked = calls
         .read(main_root, &["check-ref-format", &reference], LOCAL)
         .await
-        .map_err(|error| run_failed(error, "check the default branch name"))?;
+        .map_err(|error| run_failed(error, "check the name of the branch"))?;
     Ok(checked.status == 0)
 }
 
-/// Fetch the default branch and resolve the commit to branch from.
+/// Fetch a branch of origin and resolve the commit to branch from.
 ///
 /// A failed fetch falls back to the copy fetched earlier, with a warning.
-async fn fresh_base(
+pub(super) async fn fresh_base(
     calls: &Calls<'_>,
     main_root: &Path,
     branch: &str,
@@ -489,6 +535,7 @@ async fn add_worktree(
     slug: &str,
     mut names: WorktreeNames,
     base_commit: &str,
+    is_foreign: bool,
 ) -> Result<(WorktreeNames, PathBuf), LaunchError> {
     let mut retried = false;
     loop {
@@ -505,8 +552,8 @@ async fn add_worktree(
             session_id: None,
             created_at: 0,
         };
-        let taken = match claim_tree(calls, &partial).await? {
-            None => name_branch(calls, &partial).await?,
+        let taken = match claim_tree(calls, &partial, is_foreign).await? {
+            None => name_branch(calls, &partial, is_foreign).await?,
             taken => taken,
         };
         let Some(refusal) = taken else {
@@ -528,6 +575,7 @@ async fn add_worktree(
 async fn claim_tree(
     calls: &Calls<'_>,
     partial: &WorktreeRecord,
+    is_foreign: bool,
 ) -> Result<Option<GitOutput>, LaunchError> {
     // Git refuses a folder with anything in it and creates nothing, so such a folder is
     // never ours to clean, whatever language git words the refusal in.
@@ -537,7 +585,10 @@ async fn claim_tree(
     let added = calls
         .write(
             &partial.main_root,
-            &["worktree", "add", "--detach", &target, &partial.base_commit],
+            &checking_out(
+                &["worktree", "add", "--detach", &target, &partial.base_commit],
+                is_foreign,
+            ),
             ADD,
         )
         .await;
@@ -558,6 +609,11 @@ async fn claim_tree(
     }
 }
 
+fn checking_out<'a>(arguments: &[&'a str], is_foreign: bool) -> Vec<&'a str> {
+    let first: &[&str] = if is_foreign { &NO_HOOKS } else { &[] };
+    [first, arguments].concat()
+}
+
 /// Create the branch inside the tree this launch now owns.
 ///
 /// Returns git's refusal when the branch name is taken. Only the detached tree is removed
@@ -565,11 +621,12 @@ async fn claim_tree(
 async fn name_branch(
     calls: &Calls<'_>,
     partial: &WorktreeRecord,
+    is_foreign: bool,
 ) -> Result<Option<GitOutput>, LaunchError> {
     let switched = calls
         .write(
             &partial.path,
-            &["switch", "--no-track", "-c", &partial.branch],
+            &checking_out(&["switch", "--no-track", "-c", &partial.branch], is_foreign),
             ADD,
         )
         .await;

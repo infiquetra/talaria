@@ -9,6 +9,7 @@ use crate::fleet::{
     FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall, ProfileStatus,
     RowState, RunRow,
 };
+use crate::put_away::{self, Deed, Place, PutAway};
 use crate::session::PromptKey;
 
 /// The longest title a notice names before it is cut.
@@ -21,6 +22,8 @@ pub enum Focus {
     Filter,
     Reply,
     ConfirmStop,
+    /// The question before a session is ended or archived.
+    PutAway,
     Answer,
 }
 
@@ -38,6 +41,11 @@ pub enum FleetAction {
     Peek,
     Reply,
     Stop,
+    /// End the session: it leaves the fleet and stays in `/resume`.
+    End,
+    Archive,
+    /// Take the conversation back that was archived last.
+    Undo,
     Answer,
     Filter,
     ProfileNext,
@@ -146,6 +154,8 @@ pub enum FleetViewInput {
         outcome: StopOutcome,
     },
     AnswerFocusEnded,
+    /// A yes or a no, and what became of an end or an archive.
+    PutAway(Box<put_away::Input>),
     Notice(String),
     Resize {
         cols: u16,
@@ -175,6 +185,7 @@ pub enum FleetViewEffect {
     FocusAnswer,
     /// Open the review of this row's session folder.
     Review(RowKey),
+    PutAway(Box<put_away::Order>),
     Close,
 }
 
@@ -282,6 +293,7 @@ pub struct FleetViewState {
     in_flight: HashSet<RowKey>,
     unconfirmed: HashMap<RowKey, String>,
     stopping: HashSet<RowKey>,
+    put_away: Box<PutAway>,
     held_open_at: Option<RowKey>,
     titles: HashMap<RowKey, String>,
     dirty: bool,
@@ -320,6 +332,7 @@ impl FleetViewState {
             in_flight: HashSet::new(),
             unconfirmed: HashMap::new(),
             stopping: HashSet::new(),
+            put_away: Box::new(PutAway::new(Place::Fleet)),
             held_open_at: None,
             titles: HashMap::new(),
             dirty: true,
@@ -330,6 +343,23 @@ impl FleetViewState {
     #[must_use]
     pub fn focus(&self) -> &Focus {
         &self.focus
+    }
+
+    /// The end or the archive that a person started here.
+    #[must_use]
+    pub fn put_away(&self) -> &PutAway {
+        &self.put_away
+    }
+
+    /// The question in front and its number: before a stop, an end or an archive.
+    #[must_use]
+    pub fn question(&self) -> Option<(u64, String)> {
+        let text = match self.focus {
+            Focus::ConfirmStop => self.notice.clone()?,
+            Focus::PutAway => self.put_away.question()?,
+            _ => return None,
+        };
+        Some((self.put_away.asked(), text))
     }
 
     /// Stage the run rows for the next snapshot, subject to its version check.
@@ -620,7 +650,7 @@ impl FleetViewState {
             draft.push(' ');
         }
         draft.push_str(text);
-        if self.cursor.as_ref() == Some(key) {
+        if self.cursor.as_ref() == Some(key) && self.focus != Focus::PutAway {
             self.target = Some(key.clone());
             self.caret = draft.len();
             self.focus = Focus::Reply;
@@ -726,7 +756,10 @@ impl FleetViewState {
     /// `Reply to <title>: ` followed by the draft with line breaks drawn `↵`.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.put_away
+            .notice()
+            .filter(|_| self.focus == Focus::List)
+            .or(self.notice.as_deref())
     }
 
     #[must_use]
@@ -1045,6 +1078,10 @@ pub fn update(
     input: FleetViewInput,
     page: usize,
 ) -> Vec<FleetViewEffect> {
+    if let FleetViewInput::PutAway(input) = input {
+        state.dirty = true;
+        return put_away_input(state, *input);
+    }
     if is_key(&input) {
         state.dirty = true;
         if state.triage.is_some() && matches!(state.focus, Focus::List | Focus::Answer) {
@@ -1066,6 +1103,8 @@ pub fn update(
             Focus::Filter => filter_key(state, input),
             Focus::Reply => reply_key(state, input),
             Focus::ConfirmStop => confirm_key(state, input),
+            // Only a yes and a no count here, and they come in as such.
+            Focus::PutAway => Vec::new(),
             Focus::Answer => answer_key(state, input),
         };
     }
@@ -1304,7 +1343,27 @@ fn list_key(
     input: FleetViewInput,
     page: usize,
 ) -> Vec<FleetViewEffect> {
+    if state.put_away.looks()
+        && matches!(
+            input,
+            FleetViewInput::Enter | FleetViewInput::Action(FleetAction::Open)
+        )
+    {
+        return Vec::new();
+    }
     state.notice = None;
+    match input {
+        FleetViewInput::Action(
+            FleetAction::Up
+            | FleetAction::Down
+            | FleetAction::PageUp
+            | FleetAction::PageDown
+            | FleetAction::Top
+            | FleetAction::Bottom,
+        ) => state.put_away.cursor_moved(),
+        FleetViewInput::Action(FleetAction::End | FleetAction::Archive | FleetAction::Undo) => {}
+        _ => state.put_away.other_key(),
+    }
     let action = match input {
         FleetViewInput::Action(action) => action,
         FleetViewInput::Enter => FleetAction::Open,
@@ -1322,6 +1381,20 @@ fn list_key(
             | FleetAction::Review => return Vec::new(),
             _ => {}
         }
+    }
+    // It is on its way out, and the notice says so.
+    if state.put_away.works_on().is_some()
+        && state.put_away.works_on() == state.cursor.as_ref()
+        && matches!(
+            action,
+            FleetAction::Open
+                | FleetAction::OpenInPane
+                | FleetAction::Peek
+                | FleetAction::Reply
+                | FleetAction::Stop
+        )
+    {
+        return Vec::new();
     }
     let visible = state.visible_keys();
     let at = state
@@ -1361,6 +1434,12 @@ fn list_key(
         }
         FleetAction::Reply => return reply_start(state),
         FleetAction::Stop => return stop_start(state),
+        FleetAction::End => return put_away_start(state, Deed::End),
+        FleetAction::Archive => return put_away_start(state, Deed::Archive),
+        FleetAction::Undo => {
+            let step = state.put_away.undo();
+            return put_away_effects(step);
+        }
         FleetAction::Answer => return answer_start(state),
         // The app opens the launch dialog; the overlay itself does nothing.
         FleetAction::New | FleetAction::NewInWorktree => {}
@@ -1618,6 +1697,7 @@ fn stop_start(state: &mut FleetViewState) -> Vec<FleetViewEffect> {
         .is_some_and(|row| row.backend() == FleetBackend::Acp);
     state.target = Some(key);
     state.focus = Focus::ConfirmStop;
+    state.put_away.count_question();
     state.notice = Some(if external {
         format!(
             "Stop \"{title}\"? Open permissions will be cancelled. Press x again to stop, any other key to keep it running."
@@ -1626,6 +1706,85 @@ fn stop_start(state: &mut FleetViewState) -> Vec<FleetViewEffect> {
         confirm_text(&title)
     });
     Vec::new()
+}
+
+fn put_away_start(state: &mut FleetViewState, deed: Deed) -> Vec<FleetViewEffect> {
+    let Some(key) = state.cursor.clone() else {
+        return Vec::new();
+    };
+    let done = if deed == Deed::End {
+        "ended"
+    } else {
+        "archived"
+    };
+    if state.selected_run().is_some() {
+        state.put_away.other_key();
+        state.notice = Some(format!(
+            "This is a workflow run and no session, so it cannot be {done} here."
+        ));
+        return Vec::new();
+    }
+    let Some(row) = state.row(&key) else {
+        return Vec::new();
+    };
+    if row.backend() != FleetBackend::Hermes {
+        let title = state.title_of(&key);
+        state.put_away.other_key();
+        state.notice = Some(format!(
+            "Hermes does not run \"{title}\", so it cannot be {done} here. Stop works on it as before."
+        ));
+        return Vec::new();
+    }
+    let title = row.title.clone();
+    let is_in_front = state.is_foreground(&key);
+    let step = state.put_away.start(deed, key, &title, is_in_front);
+    put_away_effects(step)
+}
+
+fn put_away_input(state: &mut FleetViewState, input: put_away::Input) -> Vec<FleetViewEffect> {
+    let step = match input {
+        put_away::Input::Yes => {
+            let step = state.put_away.yes();
+            // A peek holds the session open. The application closes it before it asks Hermes.
+            if state.put_away.works_on().is_some()
+                && state.put_away.works_on() == state.peek.as_ref().map(|(key, _)| key)
+            {
+                state.peek = None;
+                state.external_peek = None;
+            }
+            step
+        }
+        put_away::Input::No => {
+            state.put_away.no();
+            put_away::Step::default()
+        }
+        put_away::Input::Sent(op) => {
+            state.put_away.awaits(op);
+            return Vec::new();
+        }
+        put_away::Input::Answered { op, outcome } => {
+            let step = state.put_away.answer(op, outcome).unwrap_or_default();
+            // The person went on to something else, so this is no moment for a question.
+            if state.put_away.asks() && (state.focus != Focus::List || state.triage.is_some()) {
+                state.put_away.no();
+                state.put_away.other_key();
+            }
+            step
+        }
+    };
+    if state.put_away.asks() {
+        state.focus = Focus::PutAway;
+    } else if state.focus == Focus::PutAway {
+        state.focus = Focus::List;
+    }
+    put_away_effects(step)
+}
+
+fn put_away_effects(step: put_away::Step) -> Vec<FleetViewEffect> {
+    step.order
+        .map(|order| FleetViewEffect::PutAway(Box::new(order)))
+        .into_iter()
+        .collect()
 }
 
 fn confirm_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetViewEffect> {

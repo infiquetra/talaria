@@ -1080,6 +1080,10 @@ impl Composer {
             | Action::PickerRefresh
             | Action::PickerSource
             | Action::PickerOpenCopy
+            | Action::PickerEnd
+            | Action::PickerArchive
+            | Action::PickerArchived
+            | Action::PickerUndo
             | Action::PickerClose
             | Action::PickerFormatMarkdown
             | Action::PickerFormatJson
@@ -1097,6 +1101,9 @@ impl Composer {
             | Action::FleetPeek
             | Action::FleetReply
             | Action::FleetStop
+            | Action::FleetEnd
+            | Action::FleetArchive
+            | Action::FleetUndo
             | Action::FleetAnswer
             | Action::FleetFilter
             | Action::FleetProfileNext
