@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{Event, KeyCode};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use talaria_tui::terminal::{TerminalGuard, spawn_input, terminal_size};
+use talaria_tui::terminal::{InputThread, TerminalGuard, spawn_input, terminal_size};
 
 const LIMIT: Duration = Duration::from_secs(20);
 const CHILD: &str = "TALARIA_TEST_RESIZE_READER";
@@ -57,6 +57,13 @@ fn reader() {
     // The first key shows that the reader listens, and with it the signal handler is there.
     let first = events.recv_timeout(LIMIT).expect("the first key");
     assert!(matches!(first, Event::Key(key) if key.code == KeyCode::Char('a')));
+    if order == "idle" {
+        say(&format!("CPU {}", idle_micros()));
+        std::process::exit(0);
+    }
+    if order == "burst" {
+        burst(&input, &events);
+    }
     for round in 0..5_u16 {
         input.pause().expect("pause");
         let before = terminal_size().expect("size");
@@ -104,6 +111,45 @@ fn reader() {
     std::process::exit(0);
 }
 
+/// The processor time of the quietest of some seconds in which nothing happens.
+fn idle_micros() -> i64 {
+    let used = || {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+        now.tv_sec * 1_000_000 + now.tv_nsec / 1_000
+    };
+    let second = |_| {
+        let before = used();
+        std::thread::sleep(Duration::from_secs(1));
+        used() - before
+    };
+    (0..4).map(second).min().expect("some seconds")
+}
+
+/// Several keys come with one read. All of them are here before anything else is typed, and so
+/// is a new size that the terminal had meanwhile.
+fn burst(input: &InputThread, events: &mpsc::Receiver<Event>) -> ! {
+    for _ in 0..20 {
+        input.pause().expect("pause");
+        say("BURST");
+        until("the keys", key_is_there);
+        input.resume();
+        let mut got = String::new();
+        while got.len() < 6 {
+            match events.recv_timeout(LIMIT) {
+                Ok(Event::Key(key)) => got.extend(key.code.as_char()),
+                Ok(_) => {}
+                Err(_) => {
+                    say(&format!("LOST after {got:?}"));
+                    std::process::exit(3);
+                }
+            }
+        }
+        assert_eq!(got, "bcdefg");
+    }
+    say("DONE");
+    std::process::exit(0)
+}
+
 fn resize(master: &dyn MasterPty, cols: u16, rows: u16) {
     let size = PtySize {
         rows,
@@ -114,7 +160,7 @@ fn resize(master: &dyn MasterPty, cols: u16, rows: u16) {
     master.resize(size).expect("resize");
 }
 
-fn drive(order: &str) {
+fn drive(order: &str) -> String {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -154,6 +200,8 @@ fn drive(order: &str) {
         let is_size_first = order == "size-first";
         if line.contains("READY") {
             key(b"a");
+        } else if line == "BURST" {
+            key(b"bcdefg");
         } else if line.starts_with("PAUSED") {
             width += 1;
             if is_size_first {
@@ -169,15 +217,28 @@ fn drive(order: &str) {
             }
         } else if line == "AGAIN" {
             key(b"c");
-        } else if line == "DONE" {
+        } else if line == "DONE" || line.starts_with("CPU ") {
             break;
         }
     }
     let status = child.wait().expect("the reader ends");
-    assert!(
-        seen.contains("DONE") && status.success(),
-        "{order}:\n{seen}"
-    );
+    let is_done = seen.contains("DONE") || seen.contains("CPU ");
+    assert!(is_done && status.success(), "{order}:\n{seen}");
+    seen
+}
+
+/// The reader looks forty times a second. It must not go round and round between two looks.
+#[test]
+fn a_reader_that_nobody_types_for_uses_almost_no_processor_time() {
+    let seen = drive("idle");
+    let (_, micros) = seen.rsplit_once("CPU ").expect("a number");
+    let micros: u64 = micros.trim().parse().expect("a number");
+    assert!(micros < 10_000, "{micros} microseconds in a second");
+}
+
+#[test]
+fn keys_that_come_with_one_read_do_not_wait_for_the_next_key() {
+    drive("burst");
 }
 
 #[test]
