@@ -10,9 +10,8 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. Time of each message, search in the text of all sessions, one line for repeated tool calls, task lists in the background
+#### I-131. Search in the text of all sessions, one line for repeated tool calls, task lists in the background
 
-- **Time of a message** in the transcript view. Hermes sends `timestamp` with each stored message; Talaria drops it. M.
 - **Find a session by words in its messages**, from `/resume`. Hermes has `GET /api/sessions/search`; Talaria looks at titles
   and ids only. M.
 - **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
@@ -103,11 +102,6 @@ The list of all workflow runs names the arrows, `enter` and `esc` at its bottom,
 names the bound keys. S.
 
 ### Records and tests
-
-#### Record a `session.resume` fixture after the tool-diff turn
-
-I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by
-hand. Record it with a scripted model and compare it with `fixtures/frames/tool-diff.jsonl`. S.
 
 #### I-130. Comments that call finished code a stub
 

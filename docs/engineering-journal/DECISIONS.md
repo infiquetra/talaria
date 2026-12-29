@@ -4,6 +4,50 @@
 
 ## 2026-12-29
 
+### A message shows a time that is true, or none
+
+Hermes stores a time with each message and sends none with a live event. Talaria dropped the stored one, and a stored time of the wrong
+type kept the whole session from opening.
+
+**Decision.** The transcript view shows a time beside each prompt and each reply. Which one depends on where Talaria knows it from:
+
+| When | A prompt | A reply |
+| --- | --- | --- |
+| Live | When it was sent. If it waited behind a turn, when its own turn began. | When its first words arrived. |
+| After a gap, a rewind, or a switch to another session and back | The same as before. | The same as before. |
+| After an opening | What Hermes stored: the beginning of the turn. | What Hermes stored: the end of the reply. |
+
+1. **A live time stays while this Talaria runs.** When a session is read again, each stored message is paired with the one that was shown:
+   first by the stored time that is known already, then by the text and the nearest time, then by the place in a turn of which the other
+   half is known. A pair keeps the live time. A message without a partner shows what Hermes stored.
+2. **None instead of a wrong one.** A message has no time if Hermes stored none, if the stored one is not a number, not after 1970, after
+   2100 or more than an hour ahead of this computer, if its event was replayed after a gap, or if the reply was already running when the
+   session was opened. The time of the opening is never used.
+3. **One bad row costs its own time only.** The generated type reads a time of the wrong type as absent
+   (`LENIENT_TIME_STRUCTS` in the generator).
+4. **The core has no clock.** The application gives it the time of arrival with each event, and it serves for that event only
+   ([`times.rs`](../../crates/talaria-core/src/session/times.rs)). The times are kept beside the messages and not in them, so nothing that
+   copies, exports, searches or prints a message can pick one up.
+5. **The time is painted over the row and is not part of the text.** At 75 columns and more the text gets seven columns less. Below that
+   the time stands in the row of the name, which has the room, so no text is laid out in fewer columns
+   ([`times.rs`](../../crates/talaria-tui/src/pager/times.rs) of the pager).
+6. **The zone is read from the system's own files**, each time the view opens ([`local_zone.rs`](../../crates/talaria-app/src/local_zone.rs)).
+   If it can't be read, no times are shown: a time in UTC would look like a local one.
+
+**Measured.** 4,000 stored messages, 400 keys and frames, an unoptimised build on a busy machine, medians of two rounds. A key took 0.49 and
+0.56 ms at 60 columns before and 0.63 and 0.64 ms with times; at 120 columns 0.58 and 0.73 before, 0.54 and 0.56 with times. The frame after it
+took 1.28 and 1.37 ms before and 1.46 and 1.49 with times at 60 columns, 1.76 and 2.09 before and 2.11 and 2.25 at 120. The `pager` benchmark
+has a row for it.
+
+**Rejected.** The time of the last word for a live reply, so that it is the same after an opening: it would change while the reply is
+written, and stand still at a wrong value when the link is lost. The time of arrival for what is replayed after a gap: it can be many
+minutes late. A crate for time zones: the rules that are needed are small, and the files are there.
+
+**Known limits.** A reply that began during a gap has no time until the session is opened anew. A look at another session from the fleet
+view shows no times.
+
+**Revisit when.** Hermes sends a time with its live events, or stores when a reply began.
+
 ### Nothing is posted at GitHub without a typed yes, and a run is posted once
 
 **Decision.** `talaria workflow post-review` puts the findings of a review on its pull request as one review of the kind `COMMENT`
@@ -5219,6 +5263,9 @@ and cannot tell a missing field from a zero reading.
 reads from raw JSON, or more than one session is driven at once (P3-01).
 
 ### The resume snapshot in the P1-05 tests is built from the contract, not from a recording
+
+> Since 2026-12-29 there is a recording as well, `fixtures/frames/edit-and-resume.jsonl`. The file described here stays for its approval
+> prompt, which the recording doesn't have.
 
 **Decision.** `crates/talaria-core/tests/data/resume_snapshot.jsonl` is a version 3 frame log whose
 `session.resume` result is a `CanonicalSnapshot` filled by hand. The rows are the wire example in

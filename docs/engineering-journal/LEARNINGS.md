@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,
+Talaria showed 16:08 for both. After a restart of Hermes, and after a switch to another session and back, it still showed 16:08 for the reply.
+A new start of Talaria showed 16:08 for the prompt and 16:10 for the reply, which is what Hermes had stored.
+
+**Mechanism.** The row of a prompt is written when its turn begins, the row of a reply when the reply is complete. A live event carries no
+time at all. A client that takes over the stored times when it reads a session again moves each reply by the length of its turn, and one that
+takes the time of the reading moves everything to now.
+
+**Generalizable rule.** Before you show a time of another program, find out which moment it names, and keep the one that you saw yourself.
+
+## 2026-12-29 — A recording that asks in another way than the program shows another answer
+
+**Evidence.** The first recording of `session.resume` asked with the session id only. Its tool row had `tool_name` and no `name`, no arguments and
+no `display_messages`, so the reopened edit was drawn without a name and without its change. Talaria itself, against the same Hermes, drew
+it right. With `display_projection: true`, which Talaria always sends, the recorded row has `name`, `args`, `context` and `content`, and
+`a_reopened_session_looks_like_the_live_one_except_for_these_differences` finds the same change in both views.
+
+**Mechanism.** Hermes prepares rows for a screen only when the request asks for them. Without that it sends the rows of the model.
+
+**Generalizable rule.** Copy the parameters of a recorded request from the code that sends it, and not from the shortest call that works.
+
 ## 2026-12-29 — `git apply -R` takes back an equal hunk elsewhere
 
 **Evidence.** A file with the same lines at two places, and the same change made at both. The first one is taken back by hand, and
