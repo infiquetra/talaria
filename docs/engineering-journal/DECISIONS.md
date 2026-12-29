@@ -22,6 +22,9 @@ A restart of Hermes takes 20 to 40 seconds. A prompt that was sent in that time 
 5. **One time for the next look, and none while nothing waits.** It is the earliest of the deadlines and, while the connection is up, of the
    next try. `runtime_draining` with a connection that stays is tried every ten seconds.
 6. **Commands are not repeated.** `/undo` or `/goal` can mean something else after a restart. The line goes back into the empty box.
+   A command that Talaria runs itself and that needs Hermes does not even start while Hermes is away. So there is one place for all of
+   them, and none can run and be in the box too.
+7. **What comes back by itself stays together.** The next prompt goes below one that came back before it, while nobody has touched that.
 
 The rules are in [`waiting.rs`](../../crates/talaria-core/src/queue/waiting.rs) of the core, without a clock and without a connection. What
 the application does with them is in [its own `waiting.rs`](../../crates/talaria-app/src/app/waiting.rs).
@@ -41,7 +44,7 @@ profile. If that takes more than two minutes, the text goes back to the person.
 `crossterm` waits for keys and for the signal of a new size at once. When both were there, its usual reader returned with the first and
 lost sight of the other: a new size stayed unseen, or a key waited for the next one.
 
-**Decision.** Two things together.
+**Decision.** Three things together.
 
 1. The program is built with the library's other reader, the feature `use-dev-tty`. It asks again for what it has not read, so neither
    waits. It reads the same terminal, and brings in one small crate that the tests had already.
@@ -49,6 +52,10 @@ lost sight of the other: a new size stayed unseen, or a key waited for the next 
    change itself, and drops the report of the library that can follow, so a change is handled once. This is for a change that brings no
    signal, such as one while a shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the
    first look afterwards finds the new size. A size that can't be read changes nothing.
+3. The wait of 25 milliseconds is ours, on standard input. The library is asked only when something is there to read, for a few looks after
+   each of its events, because it can hold more of them, and four times a second for a signal without a new size, with which a terminal asks
+   to be drawn again. Left to wait itself, that reader goes round without sleeping for the last part of a millisecond of every wait,
+   [which cost six times the processor time](LEARNINGS.md#2026-12-29--a-wait-that-is-cut-to-whole-milliseconds-does-not-sleep-at-its-end).
 
 **Rejected.** A signal handler of our own: two in one program, and the key would still wait. The size at each frame: a change without a
 frame would stay unseen, and an idle screen draws none.

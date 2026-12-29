@@ -16,6 +16,22 @@ together become one message with both texts and `submission_ids` for both. A loo
 **Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
 of it, and that can have another form.
 
+## 2026-12-29 — A wait that is cut to whole milliseconds does not sleep at its end
+
+**Evidence.** Talaria with an open session, nobody typing, a debug build, three times ten seconds of `/proc/<pid>/stat`: 330, 350
+and 350 milliseconds of processor time while the library waited itself, and 50, 50 and 60 since Talaria does. Both woke about 45 times a
+second.
+
+**Mechanism.** `crossterm` with `use-dev-tty` waits in a loop until its time is really over. `filedescriptor::poll` hands the rest of the
+time to the system in whole milliseconds, so a rest below one millisecond is a wait of zero, and the loop spins until it is over. The same
+number of wake-ups, the same screen, and no test of behaviour sees it.
+
+**Fix.** Talaria waits itself and gives the library 0.2 milliseconds when it has a reason to ask. `resize_reader` measures the processor
+time of a reader that nobody types for.
+
+**Generalizable rule.** After a change of what an idle program waits in, compare its processor time with the version before, not only
+its wake-ups and its frames.
+
 ## 2026-12-29 — One wait can report two things, and the event library reads one
 
 **Evidence.** `resize_reader` in `crates/talaria-tui/tests/integration/` changes the size of a pseudo-terminal and types a key while the
