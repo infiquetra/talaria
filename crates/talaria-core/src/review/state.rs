@@ -2,10 +2,14 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::diff::{DiffModel, parse_diff};
 use crate::directory::rows::RowKey;
 use crate::review::draft::DraftError;
+use crate::review::hunks::{
+    DiffHunks, FileDiff, FileHunks, HunkChange, HunkOp, HunkSide, SidedDiff, WholeOnly,
+};
 use crate::review::model::{
     BranchHead, ChangedFile, DIFF_MAX_LINES, FileStatus, REVIEW_FILE_CAP, ReviewCheckout,
 };
@@ -115,6 +119,13 @@ pub enum ReviewInput {
         /// The diff text, or the notice text.
         result: Result<String, String>,
     },
+    /// The uncommitted diff of a file arrived, with its hunks where one can be changed alone.
+    FileRead {
+        /// Which path it was read for.
+        path: String,
+        /// The diff, or the notice text.
+        result: Result<FileDiff, String>,
+    },
     /// A git action finished.
     ActionDone {
         /// Which action finished.
@@ -159,6 +170,14 @@ pub enum ReviewKey {
     PageUp,
     PageDown,
     ShowDiff,
+    /// Choose a hunk of the diff and the first row of it that is drawn. The screen knows how
+    /// much of a hunk fits.
+    Hunk {
+        /// The hunk, in the order of the screen.
+        index: usize,
+        /// The first row, counted over all hunks with one row for each header.
+        top: usize,
+    },
     /// The local file editor returned, or the selected file could not be opened.
     FileEditor(Result<(), &'static str>),
     Scope,
@@ -191,6 +210,8 @@ pub enum GitAction {
     Unstage(Vec<String>),
     /// Discard one row. The row kind picks the commands.
     Discard(ChangedFile),
+    /// Stage or unstage one hunk.
+    Hunk(HunkChange),
     /// Commit with a message, staging all first when asked.
     Commit {
         /// The commit message.
@@ -270,6 +291,8 @@ struct Notice {
 enum DiffBody {
     /// A parsed diff, with the number of lines cut past the limit.
     Parsed { model: DiffModel, cut: usize },
+    /// Both sides of the file, hunk by hunk.
+    Hunks(DiffHunks),
     /// A notice or an error in place of a diff.
     Text(String),
 }
@@ -280,6 +303,8 @@ struct LoadedDiff {
     path: String,
     scope: Scope,
     body: DiffBody,
+    /// Why no hunk of it can be changed alone.
+    whole: Option<WholeOnly>,
 }
 
 /// The review state. The reducer owns every field; the drawing borrows a view.
@@ -295,6 +320,10 @@ pub struct ReviewState {
     diff: Option<LoadedDiff>,
     diff_requested: Option<(String, Scope)>,
     diff_scroll: usize,
+    /// The chosen hunk, in the order of the screen.
+    hunk: usize,
+    /// What a running action does to a choice of hunks, for the notice at its end.
+    choice_note: Option<String>,
     focus: ReviewFocus,
     editor: String,
     last_draft: Option<String>,
@@ -335,6 +364,8 @@ impl ReviewState {
             diff: None,
             diff_requested: None,
             diff_scroll: 0,
+            hunk: 0,
+            choice_note: None,
             focus: ReviewFocus::List,
             editor: String::new(),
             last_draft: None,
@@ -376,6 +407,7 @@ impl ReviewState {
                 scope,
                 result,
             } => self.diff_loaded(path, scope, result),
+            ReviewInput::FileRead { path, result } => self.file_read(path, result),
             ReviewInput::ActionDone { action, result } => self.action_done(&action, result),
             ReviewInput::Drafted { seq, result } => self.drafted(seq, result),
             ReviewInput::PrStatus(status) => {
@@ -505,6 +537,7 @@ impl ReviewState {
         self.cursor_index = index;
         self.cursor_path = Some(self.files()[index].path.clone());
         self.diff_scroll = 0;
+        self.hunk = 0;
         self.ensure_diff(effects);
         effects.push(ReviewEffect::Redraw);
     }
@@ -558,10 +591,14 @@ impl ReviewState {
     }
 
     fn run(&mut self, action: GitAction) -> Vec<ReviewEffect> {
-        self.busy = Some(match action {
+        self.busy = Some(match &action {
             GitAction::Stage(_) => "staging",
             GitAction::Unstage(_) => "unstaging",
             GitAction::Discard(_) => "discard",
+            GitAction::Hunk(change) => match change.op {
+                HunkOp::Stage => "staging",
+                HunkOp::Unstage => "unstaging",
+            },
             GitAction::Commit { .. } => "commit",
             GitAction::Push => "push",
             GitAction::CreatePr { .. } => "pull request",
@@ -619,7 +656,17 @@ impl ReviewState {
         if scope != self.scope {
             return Vec::new();
         }
+        let before = self.cursor_path.clone();
         self.sync_cursor();
+        // Keys that were meant for one file never reach the next one.
+        if matches!(self.focus, ReviewFocus::DiffOnly) && self.cursor_path != before {
+            self.focus = ReviewFocus::List;
+            if self.notice.is_none()
+                && let Some(path) = before
+            {
+                self.notify(format!("{path} is no longer changed."));
+            }
+        }
         // The files changed, so the diff on screen may be stale.
         self.diff_requested = None;
         let mut effects = Vec::new();
@@ -640,10 +687,6 @@ impl ReviewState {
         if !on_cursor {
             return Vec::new();
         }
-        let same_file = self
-            .diff
-            .as_ref()
-            .is_some_and(|loaded| loaded.path == path && loaded.scope == scope);
         let body = match result {
             Ok(text) => {
                 let (kept, cut) = cut_lines(&text, DIFF_MAX_LINES);
@@ -654,17 +697,82 @@ impl ReviewState {
             }
             Err(text) => DiffBody::Text(text),
         };
+        self.show_diff(LoadedDiff {
+            path,
+            scope,
+            body,
+            whole: None,
+        })
+    }
+
+    fn file_read(&mut self, path: String, result: Result<FileDiff, String>) -> Vec<ReviewEffect> {
+        let file = match result {
+            Ok(FileDiff::Hunks(file)) => file,
+            Ok(FileDiff::Whole { why, text }) => {
+                let effects = self.diff_loaded(path, Scope::Uncommitted, Ok(text));
+                if !effects.is_empty()
+                    && let Some(diff) = &mut self.diff
+                {
+                    diff.whole = Some(why);
+                }
+                return effects;
+            }
+            Err(text) => return self.diff_loaded(path, Scope::Uncommitted, Err(text)),
+        };
+        if self.scope != Scope::Uncommitted
+            || self.cursor_file().is_none_or(|file| file.path != path)
+        {
+            return Vec::new();
+        }
+        let hunks = DiffHunks::new(file);
+        if let Some(shown) = self.hunks() {
+            if shown.file == hunks.file {
+                // The same bytes: the choice, the place and an open question stay.
+                return vec![ReviewEffect::Redraw];
+            }
+            let (chosen, scroll) = hunks.follow(shown, self.hunk, self.diff_scroll);
+            (self.hunk, self.diff_scroll) = (chosen, scroll);
+        }
+        self.show_diff(LoadedDiff {
+            path,
+            scope: Scope::Uncommitted,
+            body: DiffBody::Hunks(hunks),
+            whole: None,
+        })
+    }
+
+    /// Put another diff on the screen.
+    fn show_diff(&mut self, diff: LoadedDiff) -> Vec<ReviewEffect> {
+        let same_file = self
+            .diff
+            .as_ref()
+            .is_some_and(|loaded| loaded.path == diff.path && loaded.scope == diff.scope);
         if !same_file {
             self.diff_scroll = 0;
+            self.hunk = 0;
         }
-        self.diff = Some(LoadedDiff { path, scope, body });
+        self.diff = Some(diff);
         self.clamp_scroll();
         vec![ReviewEffect::Redraw]
+    }
+
+    /// The hunks on the screen, when they belong to the row of the cursor.
+    fn hunks(&self) -> Option<&DiffHunks> {
+        let loaded = self.diff.as_ref()?;
+        let here = self.cursor_file()?.path == loaded.path && loaded.scope == self.scope;
+        match &loaded.body {
+            DiffBody::Hunks(hunks) if here => Some(hunks),
+            _ => None,
+        }
     }
 
     fn clamp_scroll(&mut self) {
         let rows = match self.diff.as_ref().map(|loaded| &loaded.body) {
             Some(DiffBody::Parsed { model, .. }) => model.row_count() + model.notes.len(),
+            Some(DiffBody::Hunks(hunks)) => {
+                self.hunk = self.hunk.min(hunks.order.len().saturating_sub(1));
+                hunks.row_count()
+            }
             _ => 0,
         };
         self.diff_scroll = self.diff_scroll.min(rows.saturating_sub(1));
@@ -676,10 +784,11 @@ impl ReviewState {
         result: Result<String, String>,
     ) -> Vec<ReviewEffect> {
         self.busy = None;
+        let note = self.choice_note.take();
         let mut effects = Vec::new();
         match result {
             Ok(text) => {
-                self.notify(text);
+                self.notify(note.unwrap_or(text));
                 match action {
                     GitAction::Commit { .. } => {
                         self.editor.clear();
@@ -703,6 +812,10 @@ impl ReviewState {
         self.last_list_at = self.now;
         self.diff_requested = None;
         effects.push(ReviewEffect::List(self.scope));
+        if matches!(action, GitAction::Hunk(_)) {
+            // The listing can be equal to the one before: another hunk, the same counts.
+            self.ensure_diff(&mut effects);
+        }
         effects.push(ReviewEffect::Redraw);
         effects
     }
@@ -895,6 +1008,7 @@ impl ReviewState {
                     Scope::Branch => Scope::Uncommitted,
                 };
                 self.diff_scroll = 0;
+                self.hunk = 0;
                 self.sync_cursor();
                 self.last_list_at = self.now;
                 effects.push(ReviewEffect::List(self.scope));
@@ -922,6 +1036,7 @@ impl ReviewState {
             | ReviewKey::Newline
             | ReviewKey::Char(_)
             | ReviewKey::Backspace
+            | ReviewKey::Hunk { .. }
             | ReviewKey::Other => {}
         }
         effects
@@ -942,7 +1057,28 @@ impl ReviewState {
 
     fn diff_only_key(&mut self, key: ReviewKey) -> Vec<ReviewEffect> {
         let mut effects = Vec::new();
+        if let Some(count) = self.hunks().map(|hunks| hunks.order.len()) {
+            let index = match key {
+                ReviewKey::Up => Some(self.hunk.saturating_sub(1)),
+                ReviewKey::Down => Some((self.hunk + 1).min(count.saturating_sub(1))),
+                ReviewKey::Top => Some(0),
+                ReviewKey::Bottom => Some(count.saturating_sub(1)),
+                _ => None,
+            };
+            if let Some(index) = index {
+                let top = self.hunks().map_or(0, |hunks| hunks.first_row(index));
+                return self.choose_hunk(index, top);
+            }
+            if let ReviewKey::PageUp | ReviewKey::PageDown = key {
+                self.scroll_diff(key == ReviewKey::PageDown, DIFF_PAGE, &mut effects);
+                let top = self.diff_scroll;
+                self.hunk = self.hunks().map_or(0, |hunks| hunks.at_row(top));
+                return effects;
+            }
+        }
         match key {
+            ReviewKey::Hunk { index, top } => return self.choose_hunk(index, top),
+            ReviewKey::StageToggle => return self.hunk_toggle(),
             ReviewKey::FileEditor(_) => return self.list_key(key),
             ReviewKey::Up => self.scroll_diff(false, 1, &mut effects),
             ReviewKey::Down => self.scroll_diff(true, 1, &mut effects),
@@ -957,6 +1093,64 @@ impl ReviewState {
             _ => {}
         }
         effects
+    }
+
+    fn choose_hunk(&mut self, index: usize, top: usize) -> Vec<ReviewEffect> {
+        let Some(count) = self.hunks().map(|hunks| hunks.order.len()) else {
+            return Vec::new();
+        };
+        let before = (self.hunk, self.diff_scroll);
+        (self.hunk, self.diff_scroll) = (index.min(count.saturating_sub(1)), top);
+        self.clamp_scroll();
+        if before == (self.hunk, self.diff_scroll) {
+            return Vec::new();
+        }
+        vec![ReviewEffect::Redraw]
+    }
+
+    /// The hunk that a key in the diff acts on, or the notice why there is none.
+    fn chosen_hunk(&mut self) -> Option<(HunkSide, usize, Arc<FileHunks>)> {
+        if matches!(self.mutation_gate(), Gate::Refused) {
+            return None;
+        }
+        if let Some(hunks) = self.hunks()
+            && let Some((side, index)) = hunks.order.get(self.hunk)
+        {
+            return Some((*side, *index, Arc::clone(&hunks.file)));
+        }
+        let text = match self.diff_of_cursor() {
+            None => LOADING.to_owned(),
+            Some(diff) => diff.whole.map_or_else(
+                || "Stage or discard this file as a whole, in the list.".to_owned(),
+                WholeOnly::text,
+            ),
+        };
+        self.notify(text);
+        None
+    }
+
+    fn diff_of_cursor(&self) -> Option<&LoadedDiff> {
+        let path = &self.cursor_file()?.path;
+        self.diff
+            .as_ref()
+            .filter(|diff| diff.path == *path && diff.scope == self.scope)
+    }
+
+    fn hunk_toggle(&mut self) -> Vec<ReviewEffect> {
+        let Some((side, index, seen)) = self.chosen_hunk() else {
+            return vec![ReviewEffect::Redraw];
+        };
+        let op = match side {
+            HunkSide::Staged => HunkOp::Unstage,
+            HunkSide::Unstaged => HunkOp::Stage,
+        };
+        self.run(GitAction::Hunk(HunkChange { op, seen, index }))
+    }
+
+    /// How many files have some of their changes staged and some not.
+    fn in_part(&self) -> usize {
+        let part = |file: &&ChangedFile| file.staged && file.unstaged;
+        self.files().iter().filter(part).count()
     }
 
     /// The row a stage, unstage or discard key acts on, or the notice why not.
@@ -996,6 +1190,13 @@ impl ReviewState {
             return vec![ReviewEffect::Redraw];
         };
         let mut paths = vec![file.path.clone()];
+        if file.staged && file.unstaged {
+            self.choice_note = Some(format!(
+                "Staged the rest of {}: the whole file is staged now.",
+                file.path
+            ));
+            return self.run(GitAction::Stage(paths));
+        }
         if file.status == FileStatus::Renamed {
             paths.extend(file.orig_path.clone());
         }
@@ -1017,6 +1218,13 @@ impl ReviewState {
         if self.files().iter().all(|file| in_worktrees(&file.path)) {
             return Vec::new();
         }
+        let part = self.in_part();
+        if part > 0 {
+            self.choice_note = Some(format!(
+                "Staged everything, also the rest of {}.",
+                counted(part, "partly staged file")
+            ));
+        }
         // An empty path list means every change.
         self.run(GitAction::Stage(Vec::new()))
     }
@@ -1027,6 +1235,13 @@ impl ReviewState {
         }
         if !self.files().iter().any(|file| file.staged) {
             return Vec::new();
+        }
+        let part = self.in_part();
+        if part > 0 {
+            self.choice_note = Some(format!(
+                "Unstaged everything, also the hunks of {}.",
+                counted(part, "partly staged file")
+            ));
         }
         self.run(GitAction::Unstage(Vec::new()))
     }
@@ -1317,6 +1532,12 @@ impl ReviewState {
                 .body
             {
                 DiffBody::Text(text) => DiffContent::Message(Cow::Borrowed(text)),
+                DiffBody::Hunks(hunks) => DiffContent::Hunks(SidedDiff {
+                    path: &loaded.path,
+                    hunks,
+                    chosen: self.hunk,
+                    top: self.diff_scroll,
+                }),
                 DiffBody::Parsed { model, cut } => DiffContent::Diff {
                     path: &loaded.path,
                     model,
@@ -1348,7 +1569,14 @@ impl ReviewState {
             Some(listing) => {
                 let staged = listing.files.iter().filter(|file| file.staged).count();
                 if staged > 0 {
-                    format!("Commit {} on {branch}", counted(staged, "staged file"))
+                    let part = match self.in_part() {
+                        0 => String::new(),
+                        part => format!(", {part} of them in part"),
+                    };
+                    format!(
+                        "Commit {} on {branch}{part}",
+                        counted(staged, "staged file")
+                    )
                 } else {
                     format!(
                         "Nothing is staged: this commit will include all {} changed files on {branch}.",
@@ -1383,13 +1611,11 @@ impl ReviewState {
     fn notice_text(&self) -> Option<Cow<'_, str>> {
         match &self.focus {
             ReviewFocus::ConfirmDiscard(path) => {
-                let untracked = self
-                    .files()
-                    .iter()
-                    .find(|file| &file.path == path)
-                    .is_some_and(|file| file.status == FileStatus::Untracked);
-                let ask = if untracked {
+                let file = self.files().iter().find(|file| &file.path == path);
+                let ask = if file.is_some_and(|file| file.status == FileStatus::Untracked) {
                     format!("Delete untracked {path}?")
+                } else if file.is_some_and(|file| file.staged && file.unstaged) {
+                    format!("Discard all changes to {path}, the staged ones too?")
                 } else {
                     format!("Discard changes to {path}?")
                 };
@@ -1421,6 +1647,11 @@ impl ReviewState {
         if let Some(notice) = &self.notice {
             return Some(Cow::Borrowed(notice.text.as_str()));
         }
+        if self.focus == ReviewFocus::DiffOnly
+            && let Some(why) = self.diff_of_cursor().and_then(|diff| diff.whole)
+        {
+            return Some(Cow::Owned(why.text()));
+        }
         let listing = self.listing()?;
         (listing.total > listing.files.len()).then(|| {
             Cow::Owned(format!(
@@ -1438,13 +1669,36 @@ impl ReviewState {
                 Cow::Borrowed("↑↓ choose · Enter review · Esc back to files")
             }
             ReviewFocus::List => match self.scope {
-                Scope::Uncommitted => Cow::Borrowed(
-                    "Space stage \u{b7} a stage all \u{b7} c commit \u{b7} p push \u{b7} P pull request \u{b7} X discard \u{b7} Tab scope \u{b7} r refresh \u{b7} Esc close",
-                ),
+                Scope::Uncommitted => {
+                    let space = match self.cursor_file() {
+                        Some(file) if file.staged && file.unstaged => "Space stage the rest",
+                        Some(file) if file.staged => "Space unstage file",
+                        _ => "Space stage file",
+                    };
+                    let enter = if self.hunks().is_some() {
+                        "Enter hunks"
+                    } else {
+                        "Enter diff"
+                    };
+                    Cow::Owned(format!(
+                        "{space} \u{b7} {enter} \u{b7} X discard file \u{b7} a stage all \u{b7} c commit \u{b7} p push \u{b7} P pull request \u{b7} Tab scope \u{b7} r refresh \u{b7} Esc close",
+                    ))
+                }
                 Scope::Branch => Cow::Borrowed(
                     "Tab uncommitted \u{b7} o open pull request \u{b7} r refresh \u{b7} Esc close",
                 ),
             },
+            ReviewFocus::DiffOnly if self.hunks().is_some() => {
+                let staged = self
+                    .hunks()
+                    .and_then(|hunks| hunks.order.get(self.hunk))
+                    .is_some_and(|(side, _)| *side == HunkSide::Staged);
+                Cow::Borrowed(if staged {
+                    "\u{2191}\u{2193} hunk \u{b7} Space unstage hunk \u{b7} Esc back"
+                } else {
+                    "\u{2191}\u{2193} hunk \u{b7} Space stage hunk \u{b7} Esc back"
+                })
+            }
             ReviewFocus::DiffOnly => {
                 Cow::Borrowed("\u{2191}\u{2193} scroll \u{b7} Esc back to the list")
             }
@@ -1536,6 +1790,8 @@ pub enum DiffContent<'a> {
         /// The notice for a diff cut at the line limit.
         cut_note: Option<String>,
     },
+    /// Both sides of a file, hunk by hunk.
+    Hunks(SidedDiff<'a>),
 }
 
 /// The commit editor.
@@ -1613,6 +1869,11 @@ impl<'a> ReviewView<'a> {
         }
         if file.is_dir {
             return Err("Select a file instead of a folder.");
+        }
+        if let DiffContent::Hunks(diff) = &self.diff
+            && diff.path == file.path
+        {
+            return Ok((&file.path, diff.file_line(*self.focus != ReviewFocus::List)));
         }
         let mut first = None;
         if let DiffContent::Diff { model, path, .. } = &self.diff
@@ -2439,5 +2700,165 @@ mod tests {
             assert!(!state.view().footer.is_empty());
             let _ = press(&mut state, ReviewKey::Esc);
         }
+    }
+
+    // ----- hunks ---------------------------------------------------------
+
+    const TOP: &str = "@@ -1,2 +1,3 @@\n+0\n 1\n 2\n";
+    const END: &str = "@@ -20,2 +21,4 @@\n 20\n+x\n+y\n 21\n";
+
+    fn sided(staged: &str, unstaged: &str) -> Arc<FileHunks> {
+        let side = |body: &str, old: &str, new: &str| {
+            let (old, new) = (old.repeat(40), new.repeat(40));
+            let raw =
+                format!("diff --git a/a b/a\nindex {old}..{new} 100644\n--- a/a\n+++ b/a\n{body}");
+            let (_, side) = crate::review::parse_side(raw.as_bytes()).unwrap().unwrap();
+            side
+        };
+        Arc::new(FileHunks {
+            path: "a".into(),
+            mode: "100644".into(),
+            staged: (!staged.is_empty()).then(|| side(staged, "a", "b")),
+            unstaged: (!unstaged.is_empty()).then(|| side(unstaged, "b", "c")),
+        })
+    }
+
+    fn read(state: &mut ReviewState, file: &Arc<FileHunks>) -> Vec<ReviewEffect> {
+        state.update(ReviewInput::FileRead {
+            path: file.path.clone(),
+            result: Ok(FileDiff::Hunks(Arc::clone(file))),
+        })
+    }
+
+    /// The diff of `a` has the keys, and nothing is staged.
+    fn in_the_diff(file: &Arc<FileHunks>) -> ReviewState {
+        let mut state = loaded(true, vec![super::tests::file("a"), super::tests::file("b")]);
+        read(&mut state, file);
+        press(&mut state, ReviewKey::ShowDiff);
+        state
+    }
+
+    fn chosen(state: &ReviewState) -> (usize, HunkSide) {
+        let DiffContent::Hunks(diff) = state.view().diff else {
+            panic!("no hunks")
+        };
+        (diff.chosen, diff.hunks.order[diff.chosen].0)
+    }
+
+    fn hunk_run(effects: &[ReviewEffect]) -> Option<&HunkChange> {
+        effects.iter().find_map(|effect| match effect {
+            ReviewEffect::Run(GitAction::Hunk(change)) => Some(change),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn space_in_the_diff_stages_the_chosen_hunk_and_takes_it_back() {
+        let before = sided("", &format!("{TOP}{END}"));
+        let mut state = in_the_diff(&before);
+        assert_eq!(chosen(&state), (0, HunkSide::Unstaged));
+        press(&mut state, ReviewKey::Down);
+        press(&mut state, ReviewKey::Down);
+        assert_eq!(chosen(&state).0, 1, "the last one");
+        let effects = press(&mut state, ReviewKey::StageToggle);
+        let change = hunk_run(&effects).expect("a hunk").clone();
+        assert_eq!((change.op, change.index), (HunkOp::Stage, 1));
+        assert!(Arc::ptr_eq(&change.seen, &before));
+        assert!(hunk_run(&press(&mut state, ReviewKey::StageToggle)).is_none());
+        assert_eq!(notice(&state), "Wait for staging to finish.");
+
+        // The diff is read again, also when the list says the same as before.
+        let effects = state.update(ReviewInput::ActionDone {
+            action: GitAction::Hunk(change),
+            result: Ok("Staged lines 22\u{2013}23 of a.".into()),
+        });
+        assert!(effects.contains(&ReviewEffect::LoadDiff {
+            path: "a".into(),
+            scope: Scope::Uncommitted
+        }));
+        read(
+            &mut state,
+            &sided("@@ -20,2 +20,4 @@\n 20\n+x\n+y\n 21\n", TOP),
+        );
+        assert_eq!(chosen(&state), (1, HunkSide::Staged), "the same change");
+        assert_eq!(notice(&state), "Staged lines 22\u{2013}23 of a.");
+        assert!(state.view().footer.contains("Space unstage hunk"));
+        let effects = press(&mut state, ReviewKey::StageToggle);
+        let change = hunk_run(&effects).expect("a hunk");
+        assert_eq!((change.op, change.index), (HunkOp::Unstage, 0));
+    }
+
+    #[test]
+    fn keys_for_a_file_that_is_gone_do_not_reach_the_next_one() {
+        let mut state = in_the_diff(&sided("", TOP));
+        state.update(ReviewInput::Listed {
+            scope: Scope::Uncommitted,
+            result: Ok(listing(vec![file("b")])),
+        });
+        assert_eq!(*state.view().focus, ReviewFocus::List);
+        assert_eq!(notice(&state), "a is no longer changed.");
+    }
+
+    #[test]
+    fn a_file_without_hunks_says_why_and_does_nothing() {
+        let mut state = loaded(true, vec![file("a")]);
+        press(&mut state, ReviewKey::ShowDiff);
+        press(&mut state, ReviewKey::StageToggle);
+        assert_eq!(notice(&state), LOADING);
+        state.update(ReviewInput::FileRead {
+            path: "a".into(),
+            result: Ok(FileDiff::Whole {
+                why: WholeOnly::Binary,
+                text: "Binary files a/a and b/a differ\n".into(),
+            }),
+        });
+        state.notice = None;
+        let why = "This file is binary: stage or discard it as a whole, in the list.";
+        assert_eq!(notice(&state), why);
+        let effects = press(&mut state, ReviewKey::StageToggle);
+        assert_eq!(effects, [ReviewEffect::Redraw]);
+        assert_eq!(notice(&state), why);
+        assert_eq!(*state.view().focus, ReviewFocus::DiffOnly);
+        press(&mut state, ReviewKey::Esc);
+        state.notice = None;
+        assert_eq!(notice(&state), "");
+        assert!(state.view().footer.contains("Space stage file"));
+    }
+
+    #[test]
+    fn what_becomes_of_a_choice_of_hunks_is_said() {
+        let mut part = file("a");
+        part.staged = true;
+        let done = |state: &mut ReviewState| {
+            state.update(ReviewInput::ActionDone {
+                action: GitAction::Stage(Vec::new()),
+                result: Ok("Staged a.".into()),
+            });
+            notice(state)
+        };
+        let mut state = loaded(true, vec![part.clone(), file("b")]);
+        assert!(state.view().footer.contains("Space stage the rest"));
+        let effects = press(&mut state, ReviewKey::StageToggle);
+        assert!(effects.contains(&ReviewEffect::Run(GitAction::Stage(vec!["a".into()]))));
+        assert_eq!(
+            done(&mut state),
+            "Staged the rest of a: the whole file is staged now."
+        );
+        press(&mut state, ReviewKey::StageAll);
+        assert_eq!(
+            done(&mut state),
+            "Staged everything, also the rest of 1 partly staged file."
+        );
+        press(&mut state, ReviewKey::UnstageAll);
+        assert_eq!(
+            done(&mut state),
+            "Unstaged everything, also the hunks of 1 partly staged file."
+        );
+        press(&mut state, ReviewKey::Discard);
+        assert!(notice(&state).starts_with("Discard all changes to a, the staged ones too?"));
+        press(&mut state, ReviewKey::Esc);
+        press(&mut state, ReviewKey::Commit);
+        let header = state.view().editor.expect("the editor").header;
+        assert_eq!(header, "Commit 1 staged file on feature, 1 of them in part");
     }
 }

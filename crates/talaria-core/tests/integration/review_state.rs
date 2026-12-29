@@ -157,7 +157,8 @@ fn discard_needs_second_key() {
         result: Ok("Discarded changes to a.txt.".to_owned()),
     });
 
-    // Staging still refuses a conflicted row and unstages a half-staged one.
+    // Staging still refuses a conflicted row, and stages the rest of a half-staged one: to unstage
+    // it would throw away which hunks were chosen.
     let mut conflicted = file("clash.txt");
     conflicted.status = FileStatus::Conflicted;
     let mut half = file("half.txt");
@@ -172,13 +173,13 @@ fn discard_needs_second_key() {
     assert!(
         effects.iter().any(|effect| matches!(
             effect,
-            ReviewEffect::Run(GitAction::Unstage(paths)) if paths == &vec!["half.txt".to_owned()]
+            ReviewEffect::Run(GitAction::Stage(paths)) if paths == &vec!["half.txt".to_owned()]
         )),
-        "space unstages a half-staged row: {effects:?}"
+        "space stages the rest of a half-staged row: {effects:?}"
     );
     let _ = state.update(ReviewInput::ActionDone {
-        action: GitAction::Unstage(vec!["half.txt".to_owned()]),
-        result: Ok("Unstaged half.txt.".to_owned()),
+        action: GitAction::Stage(vec!["half.txt".to_owned()]),
+        result: Ok("Staged half.txt.".to_owned()),
     });
     let _ = state.update(ReviewInput::Key(ReviewKey::Down));
     for key in [ReviewKey::StageToggle, ReviewKey::Discard] {

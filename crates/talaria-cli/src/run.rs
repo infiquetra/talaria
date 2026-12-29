@@ -118,7 +118,9 @@ use talaria_tui::queue::{
     QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys,
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
-use talaria_tui::review_view::{draw_editable_review, draw_review_themed, review_editor_offset};
+use talaria_tui::review_view::{
+    draw_editable_review, draw_review_themed, review_editor_offset, review_hunk_step,
+};
 use talaria_tui::rewind::{RewindTheme, draw_rewind_with_theme, key_to_rewind, visible_rows};
 use talaria_tui::session_picker::SessionPickerView;
 use talaria_tui::side::{SideTasksSection, shell_mode_title};
@@ -3481,8 +3483,9 @@ impl<W: io::Write> TuiScreen<W> {
             }
             return self.start_review_editor(review);
         }
-        let mapped = action.and_then(review_action);
-        send(mapped.unwrap_or(ReviewKey::Other))
+        let mapped = action.and_then(review_action).unwrap_or(ReviewKey::Other);
+        let area = self.terminal.screen_area();
+        send(review_hunk_step(review, &self.tool_theme, area, mapped).unwrap_or(mapped))
     }
 
     /// `n` or `w` in the fleet list: the dialog starts from the foreground session's profile

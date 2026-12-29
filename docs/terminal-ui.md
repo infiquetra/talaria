@@ -606,6 +606,39 @@ text Hermes handed the agent. Only the turn Hermes marks as returned subagent re
 shortened. A notice that arrives before its card, or whose delegation Talaria cannot read from
 Hermes's text, keeps Hermes's own label.
 
+## Reviewing and staging changes
+
+On a local gateway, `/changes` shows what has changed in the folder the
+session works in: the worktree of `talaria -w`, and the folder you moved to
+with `/cd`. Press Tab for the commits of the branch, which can only be read.
+
+Each file of the uncommitted changes has a mark: `●` is staged, `◐` is staged
+in part, and no mark means that nothing of it is staged. In the list the keys
+act on whole files:
+
+- **Space** stages the file, or unstages it. On a file that is staged in part
+  it stages the rest and says so.
+- **a** stages every file and **A** unstages every file.
+- **X** discards a file's changes after a second press.
+- **c** opens the commit message. A commit takes what is staged.
+
+### Stage a single hunk
+
+Press Enter to go into the diff. `↑` and `↓` choose a hunk: it has a bar at
+its left side and `›` before its header. Each header says `● staged` or
+`○ not staged`. A file with both kinds shows both, also when the same line was
+changed twice. **Space** stages the chosen hunk or takes it out again, and the
+bottom line says which of the two. The result is what `git add -p` makes, also
+with a filter or `autocrlf` in your Git configuration. PageUp and PageDown
+scroll, and Esc goes back to the list.
+
+If the file or the index changed after the diff was read, nothing is staged.
+Talaria says so and shows the new diff.
+
+New, deleted, renamed, binary and conflicted files, a changed file mode,
+symbolic links, submodules, and diffs that are too long are staged as a whole.
+The screen says why.
+
 ## Reviewing changes across checkouts
 
 On a local gateway, `/changes` opens the session's checkout. You can review

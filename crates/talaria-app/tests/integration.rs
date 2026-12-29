@@ -388,6 +388,8 @@ mod review_gh;
 #[path = "integration/review_git.rs"]
 mod review_git;
 
+#[path = "integration/review_hunks.rs"]
+mod review_hunks;
 #[path = "integration/review_locate.rs"]
 mod review_locate;
 

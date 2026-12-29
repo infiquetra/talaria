@@ -1,6 +1,7 @@
 //! The review: diff, commit, push and draft pull request. Issue #245.
 
 pub mod draft;
+pub mod hunks;
 pub mod model;
 pub mod parse;
 pub mod pr;
@@ -8,6 +9,10 @@ pub mod ship;
 pub mod state;
 
 pub use draft::{DRAFT_DIFF_MAX_CHARS, DraftError};
+pub use hunks::{
+    DiffHunks, FileDiff, FileHunks, Hunk, HunkChange, HunkLine, HunkOp, HunkSide, SideDiff,
+    SidedDiff, WholeOnly, parse_side,
+};
 pub use model::{
     BranchHead, ChangedFile, DIFF_MAX_FILE_BYTES, DIFF_MAX_LINES, FileStatus, REVIEW_FILE_CAP,
     UNTRACKED_COUNT_MAX_BYTES,

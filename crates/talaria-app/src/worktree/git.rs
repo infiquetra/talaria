@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::bg::outcome::LaunchError;
@@ -28,6 +28,16 @@ pub struct GitOutput {
     pub status: i32,
     /// Standard output, lossy-decoded.
     pub stdout: String,
+    /// Standard error, lossy-decoded.
+    pub stderr: String,
+}
+
+/// Captured output of one git invocation whose standard output is content, byte for byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GitBytes {
+    /// The process status, or `-1` when git did not exit.
+    pub status: i32,
+    pub stdout: Vec<u8>,
     /// Standard error, lossy-decoded.
     pub stderr: String,
 }
@@ -138,6 +148,25 @@ impl GitRunner {
         self.execute(cwd, args, timeout, true, Some(cancel)).await
     }
 
+    /// A call that takes and gives content: standard input and output are bytes, and records of
+    /// child processes have only their size. `env` comes on top of the ordinary environment.
+    pub(crate) async fn run_bytes(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        env: &[(&str, &str)],
+        stdin: Option<Vec<u8>>,
+    ) -> Result<GitBytes, GitError> {
+        let mut base = self.base_env();
+        for (key, value) in env {
+            base.insert((*key).to_owned(), (*value).to_owned());
+        }
+        let content = Some(stdin.unwrap_or_default());
+        self.spawn_bytes(cwd, &[], args, timeout, false, &base, None, false, content)
+            .await
+    }
+
     async fn execute(
         &self,
         cwd: &Path,
@@ -168,6 +197,34 @@ impl GitRunner {
         cancel: Option<&CancelToken>,
         clear_env: bool,
     ) -> Result<GitOutput, GitError> {
+        let out = self
+            .spawn_bytes(
+                cwd, prefix, args, timeout, read_only, base, cancel, clear_env, None,
+            )
+            .await?;
+        Ok(GitOutput {
+            status: out.status,
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: out.stderr,
+        })
+    }
+
+    /// `content` is what the child reads. With it, its output is content as well.
+    #[allow(clippy::too_many_arguments)]
+    async fn spawn_bytes(
+        &self,
+        cwd: &Path,
+        prefix: &[String],
+        args: &[&str],
+        timeout: Duration,
+        read_only: bool,
+        base: &BTreeMap<String, String>,
+        cancel: Option<&CancelToken>,
+        clear_env: bool,
+        content: Option<Vec<u8>>,
+    ) -> Result<GitBytes, GitError> {
+        let counted = clear_env || content.is_some();
+        let content = content.filter(|content| !content.is_empty());
         if !cwd.is_dir() {
             return Err(GitError::Io("the folder does not exist".to_owned()));
         }
@@ -185,7 +242,11 @@ impl GitRunner {
         }
         command
             .envs(git_env(base, read_only))
-            .stdin(Stdio::null())
+            .stdin(if content.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
@@ -198,6 +259,12 @@ impl GitRunner {
             }
         })?;
         let pid = child.id();
+        if let (Some(mut stdin), Some(content)) = (child.stdin.take(), content) {
+            // A child that ends early closes the pipe; its status says why.
+            tokio::spawn(async move {
+                let _ = stdin.write_all(&content).await;
+            });
+        }
         let flight = crate::child_flight::ProcessCapture::spawned("git", "git", pid);
         let (out_count, err_count) = if flight.is_some() {
             (Some(ByteCount::default()), Some(ByteCount::default()))
@@ -256,11 +323,11 @@ impl GitRunner {
         if let Some(flight) = flight {
             use crate::child_flight::Stream;
             let stdout = match &output {
-                Ok((out, _)) if !clear_env => Stream::text(out, false),
+                Ok((out, _)) if !counted => Stream::text(out, false),
                 _ => Stream::counted(count(&out_count)),
             };
             let stderr = match &output {
-                Ok((_, err)) if !clear_env => Stream::text(err, false),
+                Ok((_, err)) if !counted => Stream::text(err, false),
                 _ => Stream::counted(count(&err_count)),
             };
             flight.exited(
@@ -271,9 +338,9 @@ impl GitRunner {
             );
         }
         let (out, err) = output?;
-        Ok(GitOutput {
+        Ok(GitBytes {
             status: status.and_then(|status| status.code()).unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out).into_owned(),
+            stdout: out,
             stderr: String::from_utf8_lossy(&err).into_owned(),
         })
     }

@@ -777,7 +777,8 @@ are copied into the tree, but folders listed there are links to the main checkou
 them are shared; uncommitted changes in the main checkout are not carried into the tree.
 `fleet_review` (`v`) on a fleet row, or `/changes` for the foreground session, opens a review of
 the session's folder: `review_scope` switches between uncommitted changes and the branch's
-commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage,
+commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage
+([one hunk at a time](terminal-ui.md#stage-a-single-hunk) in the diff),
 `review_discard` discards one file on a second press, `review_commit` opens a message editor
 (`commit_submit` commits, `commit_draft` asks the session's own model for a message),
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and

@@ -21,6 +21,12 @@ use crate::keys::{Action, KeyMap};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::{ToolTheme, WrapRows, cut_to, text_width};
 
+mod hunks;
+
+pub use hunks::review_hunk_step;
+
+/// The most rows that a notice takes. A question says what it would throw away.
+const NOTICE_ROWS: u16 = 3;
 /// The narrowest window that draws the review.
 const MIN_WIDTH: u16 = 60;
 /// The shortest window that draws the review.
@@ -110,16 +116,12 @@ fn draw_review_inner(
     );
     put(buf, area.x, area.y + 1, &scope_text(view), width, text);
     let footer_y = area.y + area.height - 1;
-    let notice_y = footer_y - 1;
+    let notice_y = footer_y - notice_rows(view, width);
     if let Some(notice) = &view.notice {
-        put(
-            buf,
-            area.x,
-            notice_y,
-            &sanitize(notice),
-            width,
-            views.style(t::DIALOG_TEXT, theme.output),
-        );
+        let style = views.style(t::DIALOG_TEXT, theme.output);
+        notice_text(notice)
+            .style(style)
+            .render(Rect::new(area.x, notice_y, width, footer_y - notice_y), buf);
     }
     let footer = match editor_key {
         Some(key)
@@ -157,7 +159,7 @@ fn draw_review_inner(
         return;
     }
     let tall = area.height >= SPLIT_HEIGHT;
-    if *view.focus == ReviewFocus::DiffOnly && !tall {
+    if diff_has_keys(view) && !tall {
         draw_diff_panel(view, theme, body, buf, styles);
     } else if tall {
         let list_height = body.height / 2;
@@ -174,12 +176,33 @@ fn draw_review_inner(
             list,
             buf,
             views,
-            matches!(view.diff, DiffContent::Diff { .. }),
+            matches!(view.diff, DiffContent::Diff { .. } | DiffContent::Hunks(_)),
         );
         draw_diff_panel(view, theme, panel, buf, styles);
     } else {
         draw_list(view, theme, body, buf, views, false);
     }
+}
+
+/// Whether the keys are for the diff.
+fn diff_has_keys(view: &ReviewView<'_>) -> bool {
+    matches!(view.focus, ReviewFocus::DiffOnly)
+}
+
+/// The notice over as many lines as it needs.
+fn notice_text(notice: &str) -> Paragraph<'static> {
+    Paragraph::new(sanitize(notice).into_owned()).wrap(Wrap { trim: true })
+}
+
+/// The rows between the body and the footer. One is there also without a notice.
+fn notice_rows(view: &ReviewView<'_>, width: u16) -> u16 {
+    let rows = view
+        .notice
+        .as_ref()
+        .map_or(1, |notice| notice_text(notice).line_count(width));
+    u16::try_from(rows)
+        .unwrap_or(NOTICE_ROWS)
+        .clamp(1, NOTICE_ROWS)
 }
 
 fn checkout_window(view: &ReviewView<'_>, height: u16) -> (usize, usize) {
@@ -625,7 +648,16 @@ fn draw_diff_panel(
     let views = styles.unwrap_or(&fallback);
     if let Some(file) = view.cursor.and_then(|index| view.files.get(index)) {
         let glyph = styles.map_or("\u{2500}", |styles| styles.divider_symbol("\u{2500}"));
-        let rule = format!("{glyph}{glyph} {} {glyph}{glyph}", sanitize(&file.path));
+        let mut rule = format!("{glyph}{glyph} {} {glyph}{glyph}", sanitize(&file.path));
+        if let DiffContent::Hunks(diff) = &view.diff {
+            let title = format!(
+                " {} {glyph}{glyph}",
+                hunks::title(diff, diff_has_keys(view))
+            );
+            let room = usize::from(area.width).saturating_sub(text_width(&title));
+            rule = cut_to(&rule, room);
+            rule.push_str(&title);
+        }
         // Only added and removed lines own a tint in the diff pane.
         let style = views.inline(t::DIFF_FILE, theme.meta);
         put(buf, area.x, area.y, &rule, area.width, style);
@@ -644,6 +676,21 @@ fn draw_diff_panel(
         DiffContent::Message(text) => {
             let style = views.inline(t::DIFF_NOTE, theme.meta);
             put(buf, body.x, body.y, &sanitize(text), body.width, style);
+        }
+        DiffContent::Hunks(diff) => {
+            let tints = styles.map(|styles| styles.diff_tints()).unwrap_or_default();
+            let diff_theme = match styles {
+                Some(styles) if styles.color() => styles.diff_theme(theme.clone()),
+                _ => theme.clone(),
+            };
+            let choosing = diff_has_keys(view);
+            let look = hunks::Look {
+                theme,
+                diff_theme,
+                tints,
+                views,
+            };
+            hunks::draw(*diff, choosing, look, body, buf);
         }
         DiffContent::Diff {
             model,
@@ -775,7 +822,7 @@ pub fn review_editor_offset(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect
     if *scroll == 0 || area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         return 0;
     }
-    let mut height = area.height - 4;
+    let mut height = area.height - 3 - notice_rows(view, area.width);
     if area.height >= SPLIT_HEIGHT {
         if *view.focus == ReviewFocus::List && !view.worktrees.is_empty() {
             let (start, capacity) = checkout_window(view, height);

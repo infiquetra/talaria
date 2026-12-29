@@ -4,6 +4,28 @@
 
 ## 2026-12-29
 
+### A hunk is one of two diffs, and it is told apart by everything that was read
+
+**Decision.** The diff of a file with uncommitted changes is read as two: `HEAD` to index, and index to file
+([`hunks.rs`](../../crates/talaria-app/src/review/hunks.rs)). A key acts on "hunk number n of this side" together with both diffs as the
+person saw them. Before anything changes, both are read again, and any difference means: do nothing, say so, show the new diff. The
+names of the contents are in the diffs (`--full-index`), so equal diffs mean equal contents.
+
+**The new content is made in memory.** Nothing goes through `git apply`. All hunks of a side have to give exactly the bytes that Git has;
+otherwise no hunk is offered, and the whole file can still be staged. The bytes of the diff are never turned into text and back. The
+new index entry is written into Git's own `index.lock`, which Talaria holds from before the comparison, and takes effect by a rename.
+
+**Only a plain change of one regular file has hunks.** New, deleted, renamed, conflicted, binary and very long files, changed modes, links
+and submodules have the actions of the whole file, with one sentence why.
+
+**The list.** Space on a file that is staged in part stages the rest. It unstaged the file before, which threw the choice of hunks away
+without a word. An action on all files says how many such choices it ended.
+
+**Rejected.** One diff against `HEAD`: its hunks do not fit the index, and it cannot show both sides of one line. `git apply --cached`:
+it looks for a hunk that has moved, and the person's configuration changes what it does.
+
+**Revisit when.** Somebody wants to split a hunk or to choose single lines.
+
 ### `/changes` follows the folder that the session works in, inside the repositories of the launch folder
 
 **Decision.** `/changes` opens the folder of the last `/cd`, and else the one that the session was opened with. A record of a worktree
