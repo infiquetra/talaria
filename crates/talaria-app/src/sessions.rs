@@ -841,7 +841,13 @@ pub fn submit_frame(
 /// `talaria-<launch id>-<n>`, `n` counting from 1 within a launch.
 #[must_use]
 pub fn submission_id(launch_id: &str, n: u64) -> String {
-    format!("talaria-{launch_id}-{n}")
+    format!("{}{n}", submission_ids_of(launch_id))
+}
+
+/// How every submission id of this launch starts.
+#[must_use]
+pub fn submission_ids_of(launch_id: &str) -> String {
+    format!("talaria-{launch_id}-")
 }
 
 /// Point an `approval.cancelled` broadcast at the session named in its payload.

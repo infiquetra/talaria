@@ -1207,3 +1207,47 @@ fn the_selection_waits_for_the_changed_prompt() {
     desk.list(&[A, C, ("b2", "sub-1", "bravo two", "queued")]);
     assert_eq!(desk.state.queue.selection, aid("b2"));
 }
+
+/// A row names the program that sent it, and never this window.
+#[test]
+fn a_row_names_the_program_that_sent_it() {
+    let row = |id: &str, input: &str, client: Value| {
+        let mut row = wire(0, &(id, input, "hello", "queued"));
+        row["client"] = client;
+        row
+    };
+    let mut result = row("result", "in-4", json!({"name": "build-bot"}));
+    result["automation"] = json!(true);
+    let pending = [
+        row(
+            "bot",
+            "in-1",
+            json!({"name": "build-bot", "version": "1.0", "kind": "webapp"}),
+        ),
+        row(
+            "own",
+            "talaria-0123-7",
+            json!({"name": "talaria", "kind": "tui"}),
+        ),
+        row(
+            "window",
+            "talaria-4567-1",
+            json!({"name": "talaria", "kind": "tui"}),
+        ),
+        row("plain", "in-3", Value::Null),
+        result,
+    ];
+    let mut desk = Desk::new();
+    desk.info(json!({"pending": pending, "running": true}));
+    let mut view = desk.state.queue.view(true);
+    view.leave_out_own("talaria-0123-");
+    let named: Vec<(&str, &str)> = view
+        .sent_by
+        .iter()
+        .map(|(id, name)| (id.0.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(named, [("bot", "build-bot"), ("window", "talaria")]);
+    // A row that left takes its name along.
+    desk.list(&[]);
+    assert!(desk.state.queue.view(true).sent_by.is_empty());
+}

@@ -2196,8 +2196,9 @@ fn preview_text(text: &str, limit: usize) -> Option<String> {
 
 /// What the queue section draws for the open session (#232).
 fn queue_view(view: &View<'_>) -> Option<QueueView> {
-    view.state
-        .map(|state| state.queue.view(view.turn_running()))
+    let mut queue = view.state?.queue.view(view.turn_running());
+    queue.leave_out_own(&talaria_app::sessions::submission_ids_of(view.launch_id));
+    Some(queue)
 }
 
 /// A queued message is selected or being edited, so the queue takes its keys, Esc among them,

@@ -24,6 +24,10 @@ const FULL_HINT: u16 = 100;
 const GAP: usize = 2;
 /// Leave room for a wide character and the ellipsis before adding a shortcut.
 const MIN_PROMPT_WIDTH: usize = 3;
+/// The age of a row is left out before its prompt gets shorter than this.
+const PROMPT_BEFORE_AGE: usize = 16;
+/// The name of the sender is left out when it has no more columns than this.
+const MIN_SENDER_WIDTH: usize = 6;
 
 const STEERING_PREFIX: &str = "↳ steering into the running turn: ";
 const LOST_ROW: &str = "⚠ lost in a gateway restart · d to discard";
@@ -271,6 +275,7 @@ fn push_preview(
             "",
             row,
             view.waiting_ages.get(&row.admission_id),
+            view.sent_by.get(&row.admission_id).map(String::as_str),
             styles.row(row),
             room,
         ));
@@ -314,6 +319,7 @@ fn push_selection(
             prefix,
             row,
             view.waiting_ages.get(&row.admission_id),
+            view.sent_by.get(&row.admission_id).map(String::as_str),
             style,
             room,
         ));
@@ -361,6 +367,7 @@ fn row_line(
     prefix: &str,
     row: &QueuedRow,
     age: Option<&WaitingAge>,
+    sender: Option<&str>,
     style: Style,
     columns: usize,
 ) -> Line<'static> {
@@ -368,30 +375,62 @@ fn row_line(
         return body_line(prefix, LOST_ROW, "", style, columns);
     }
     let extra = row.text.lines().count().saturating_sub(1);
-    let mut suffix = if extra > 0 {
+    let more = if extra > 0 {
         format!(" (+{extra} lines)")
     } else {
         String::new()
     };
-    if row.status == RowStatus::Queued
-        && !row.steering
-        && let Some(age) = age
-    {
-        let elapsed = if age.minutes < 60 {
-            format!("{}m", age.minutes)
-        } else {
-            format!("{}h{:02}m", age.minutes / 60, age.minutes % 60)
-        };
-        let minimum = if age.minimum { "+" } else { "" };
-        suffix.push_str(&format!(" · waiting {elapsed}{minimum}"));
+    let age = age
+        .filter(|_| row.status == RowStatus::Queued && !row.steering)
+        .map_or_else(String::new, age_text);
+    let text = first_line(row);
+    let fixed = text_width(prefix) + text_width(&more);
+    let room = columns.saturating_sub(fixed + text_width(&text) + text_width(&age));
+    let from = sender.map_or_else(String::new, |name| sender_text(name, room));
+    // A long prompt gives way to its age, but not so far that nobody can tell which one it is.
+    let least = text_width(&text).min(PROMPT_BEFORE_AGE);
+    let age = if fixed + least + text_width(&age) <= columns {
+        age
+    } else {
+        String::new()
+    };
+    let suffix = format!("{more}{from}{age}");
+    body_line(prefix, &text, &suffix, style, columns)
+}
+
+fn age_text(age: &WaitingAge) -> String {
+    let elapsed = if age.minutes < 60 {
+        format!("{}m", age.minutes)
+    } else {
+        format!("{}h{:02}m", age.minutes / 60, age.minutes % 60)
+    };
+    let minimum = if age.minimum { "+" } else { "" };
+    format!(" · waiting {elapsed}{minimum}")
+}
+
+/// The program that sent a row, in the room that the prompt and its age leave. A name that has
+/// no room for its first letters is left out.
+fn sender_text(name: &str, room: usize) -> String {
+    let name = sanitize(name.lines().next().unwrap_or(""));
+    let lead = " · from ";
+    let left = room.saturating_sub(text_width(lead));
+    if text_width(&name) <= left {
+        format!("{lead}{name}")
+    } else if left > MIN_SENDER_WIDTH {
+        format!("{lead}{}", cut_to(&name, left))
+    } else {
+        String::new()
     }
-    body_line(prefix, &first_line(row), &suffix, style, columns)
 }
 
 /// The first line of a row's text with controls and direction marks made visible.
 fn first_line(row: &QueuedRow) -> String {
-    let first = row.text.lines().next().unwrap_or("");
-    sanitize(first).into_owned()
+    first_words(&row.text)
+}
+
+/// The first line of a text with controls and direction marks made visible.
+pub(super) fn first_words(text: &str) -> String {
+    sanitize(text.lines().next().unwrap_or("")).into_owned()
 }
 
 /// `prefix`, `text` and `suffix` in one line. The text gives way with `…` when they do not

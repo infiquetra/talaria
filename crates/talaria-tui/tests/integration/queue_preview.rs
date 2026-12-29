@@ -40,6 +40,7 @@ fn row(id: &str, text: &str, seq: i64) -> QueuedRow {
 
 fn view(rows: Vec<QueuedRow>, selected: Option<usize>, paused: bool, running: bool) -> QueueView {
     QueueView {
+        sent_by: Default::default(),
         waiting_ages: Default::default(),
         rows,
         steering: Vec::new(),
@@ -455,4 +456,79 @@ fn waiting_age_wording_at_operator_screen_sizes() {
         assert_eq!(rows[..3], expected);
         assert!(rows[3..].iter().all(String::is_empty));
     }
+}
+
+/// The first line of a preview without its label, for a row that another program sent.
+fn sent_row(text: &str, sender: &str, minutes: Option<u64>, width: u16) -> String {
+    let mut shown = view(
+        vec![row("own", "mine", 1), row("theirs", text, 2)],
+        None,
+        false,
+        true,
+    );
+    shown
+        .sent_by
+        .insert(AdmissionId("theirs".into()), sender.to_owned());
+    if let Some(minutes) = minutes {
+        let minimum = false;
+        shown.waiting_ages.insert(
+            AdmissionId("theirs".into()),
+            WaitingAge { minutes, minimum },
+        );
+    }
+    let lines = render_preview(&shown, width, false);
+    assert!(!lines_text(&lines[..1]).contains("from"));
+    lines_text(&lines[1..2])
+}
+
+#[test]
+fn a_row_of_another_program_names_it() {
+    for width in [60, 120] {
+        assert_eq!(
+            sent_row("Check the nightly build", "build-bot", None, width),
+            "Check the nightly build · from build-bot"
+        );
+        assert_eq!(
+            sent_row("Check the nightly build", "talaria", Some(3), width),
+            "Check the nightly build · from talaria · waiting 3m"
+        );
+    }
+    assert_eq!(
+        sent_row("One\nTwo", "build-bot", None, 60),
+        "One (+1 lines) · from build-bot"
+    );
+}
+
+#[test]
+fn the_name_gives_way_before_the_age_and_both_before_the_prompt() {
+    let text = "Check the nightly build and say what broke";
+    let long = "a-program-with-a-long-name";
+    assert_eq!(
+        sent_row(text, long, Some(3), 120),
+        format!("{text} · from {long} · waiting 3m")
+    );
+    // 60 columns: the prompt and its age fit, the name does not.
+    assert_eq!(
+        sent_row(text, long, Some(3), 60),
+        format!("{text} · waiting 3m")
+    );
+    // Without an age the first letters of the name fit.
+    assert_eq!(
+        sent_row(text, long, None, 60),
+        format!("{text} · from a-program…")
+    );
+    // Very narrow: the prompt stays.
+    assert_eq!(
+        sent_row(text, long, Some(3), 24),
+        "Check the nightly build…"
+    );
+}
+
+#[test]
+fn the_name_of_a_program_is_shown_as_plain_text() {
+    let shown = sent_row("Hello", "evil\u{1b}[31m\nname", None, 120);
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\n'),
+        "{shown:?}"
+    );
 }

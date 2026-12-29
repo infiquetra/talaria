@@ -101,6 +101,11 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
 
+Another program, or another Talaria window, can put a prompt into the same queue. Its row says
+who sent it: `check the build · from build-bot`. Another window of Talaria shows as
+`from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
+the name is cut first and then the time it has waited. The name is what the program calls itself.
+
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press
 another key or paste again. Pause briefly and press Enter again to submit.

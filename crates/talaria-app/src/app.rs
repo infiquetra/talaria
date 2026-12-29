@@ -528,6 +528,8 @@ pub struct View<'a> {
     pub private_draft: bool,
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
+    /// This run of Talaria. Its prompts have ids that start with it.
+    pub launch_id: &'a str,
     pub menu_fleet_enabled: bool,
     /// The remote Hermes that is the target, for the menu's reasons.
     pub menu_remote: Option<talaria_core::this_computer::Remote>,
@@ -2005,6 +2007,7 @@ impl AppState {
             first_reply: is_first_reply_waiting(self),
             private_draft: old_conversation::has_private_draft(self),
             corrections: correction_views(self),
+            launch_id: &self.launch_id,
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote: self.chosen_remote(),
             menu_remote_gateway: self.remote_gateway,
