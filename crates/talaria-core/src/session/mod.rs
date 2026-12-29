@@ -20,6 +20,7 @@ pub mod safety_log;
 pub mod snapshot;
 pub mod state;
 pub mod text;
+pub mod times;
 pub mod tool_view;
 pub mod turn_cost;
 pub mod usage;
@@ -50,6 +51,7 @@ pub use state::{
     ConnectionCard, ConnectionChoice, ReplayCursor, SessionState, StatusNote, TodoState,
     TurnOutcome, TurnState, Usage,
 };
+pub use times::MessageTimes;
 pub use tool_view::{
     AskedQuestion, OutcomeView, OutputView, ToolView, format_duration, format_progress,
     shorten_middle, tool_view,

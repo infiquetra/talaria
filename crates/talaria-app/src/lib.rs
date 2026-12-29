@@ -37,6 +37,7 @@ pub mod kanban;
 pub mod launch;
 pub mod learned_editor;
 pub mod local_hermes;
+pub mod local_zone;
 pub mod mcp;
 pub mod model_roles;
 pub mod models;

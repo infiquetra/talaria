@@ -176,6 +176,8 @@ pub struct SessionState {
     pub(crate) cells: Vec<Cell>,
     /// Cells pruned from the transcript. Their ids stay allocated.
     pub(crate) removed_cells: u64,
+    /// When each prompt and each reply was said. In a box, like `side`.
+    pub(super) times: Box<super::MessageTimes>,
     pub(crate) final_prefix: usize,
     pub(crate) turn: TurnState,
     pub(crate) turn_start: usize,
@@ -341,6 +343,7 @@ impl SessionState {
             session_id,
             cells: Vec::new(),
             removed_cells: 0,
+            times: Box::default(),
             final_prefix: 0,
             turn: TurnState::Idle,
             turn_start: 0,
@@ -987,8 +990,10 @@ impl SessionState {
         text: String,
         expanded_paste: Option<std::sync::Arc<str>>,
     ) {
+        let id = self.next_id();
+        self.times.note_prompt(id);
         self.cells.push(Cell::User(UserCell {
-            id: self.next_id(),
+            id,
             text,
             expanded_paste,
         }));
@@ -1097,6 +1102,7 @@ impl SessionState {
     pub(crate) fn begin_turn(&mut self) {
         self.seal_read_run();
         self.dismiss_failure();
+        self.times.reply_over();
         self.turn_id = None;
         self.suggestion = None;
         self.turn_started_ms = None;

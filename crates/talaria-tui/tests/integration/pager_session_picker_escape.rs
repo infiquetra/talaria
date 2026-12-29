@@ -45,6 +45,7 @@ fn pager_buffer(title: &str, cols: u16, rows: u16) -> Buffer {
         needs_answer: false,
         connection: ConnectionBanner::Connected,
         history_truncated: false,
+        times: None,
     };
     let mut index = SearchIndex::new();
     let mut pager = Pager::open(&ctx, cols, rows, &mut index);
@@ -129,6 +130,7 @@ fn pager_search_footer_draws_separators_as_stand_ins() {
         needs_answer: false,
         connection: ConnectionBanner::Connected,
         history_truncated: false,
+        times: None,
     };
     let mut index = SearchIndex::new();
     let mut pager = Pager::open(&ctx, 80, 12, &mut index);

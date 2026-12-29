@@ -9,7 +9,8 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged), for
 [a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
-[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
+[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
+[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### I-029. Stage or discard one hunk in `/changes`
@@ -41,6 +42,17 @@ others. `/new` starts a new session as `/clear` does.
 
 [A queued prompt of another program names it](../terminal-ui.md). When it was queued still
 [waits for Hermes](QUEUED.md#i-152-when-a-row-was-queued).
+
+### I-131, a part. The time of each message
+
+[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. The other parts of
+I-131 stay in [QUEUED.md](QUEUED.md#can-be-built-now).
+
+### I-106. A recording of `session.resume` after a turn that edited a file
+
+`fixtures/frames/edit-and-resume.jsonl`, from stock Hermes v1.1.1 with a scripted model. The scenario `edit-and-resume` of
+`record-fixture` makes it again. `a_reopened_session_looks_like_the_live_one_except_for_these_differences` compares both views of the
+session and names what differs.
 
 ### A resize that comes together with a key
 

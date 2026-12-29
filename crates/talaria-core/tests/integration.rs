@@ -243,6 +243,8 @@ mod memory_state;
 mod memory_view;
 #[path = "integration/mention_query.rs"]
 mod mention_query;
+#[path = "integration/message_times.rs"]
+mod message_times;
 #[path = "integration/messaging_edit.rs"]
 mod messaging_edit;
 #[path = "integration/messaging_pairing.rs"]

@@ -103,7 +103,7 @@ use talaria_tui::mention::MentionSection;
 use talaria_tui::model_picker::{ModelConfirmSection, Readiness};
 use talaria_tui::pager::{
     ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerOutcome,
-    SearchIndex, SearchInput,
+    PagerTimes, SearchIndex, SearchInput,
 };
 use talaria_tui::palette::{
     ChoiceSection, EffortScaleSection, PaletteSection, sample_lines, scale_key_labels,
@@ -1969,6 +1969,8 @@ struct Transcript {
     pager: Pager,
     index: SearchIndex,
     dirty: bool,
+    /// The zone of this computer, read when the transcript opened.
+    zone: Option<talaria_core::local_zone::LocalZone>,
 }
 
 /// Presentation-only commit order. Local output does not have a session cell, so
@@ -6288,7 +6290,9 @@ impl<W: io::Write> TuiScreen<W> {
                     {
                         transcript.pager.handle_search_input(
                             SearchInput::Paste(text),
-                            &transcript_context(view).with_cells(&transcript_cells(view)),
+                            &transcript_context(view)
+                                .with_cells(&transcript_cells(view))
+                                .with_times(message_times(view, &transcript.zone)),
                             &mut transcript.index,
                         );
                     }
@@ -6392,7 +6396,19 @@ fn transcript_context<'a>(view: &'a View<'a>) -> PagerContext<'a> {
         needs_answer,
         connection,
         history_truncated,
+        times: None,
     }
+}
+
+/// When the messages were said. Without a zone the transcript shows no times.
+fn message_times<'a>(
+    view: &View<'a>,
+    zone: &'a Option<talaria_core::local_zone::LocalZone>,
+) -> Option<PagerTimes<'a>> {
+    Some(PagerTimes {
+        times: view.state?.times(),
+        zone: zone.as_ref()?,
+    })
 }
 
 /// The terminal key of an application key.
@@ -6714,7 +6730,9 @@ impl<W: io::Write> TuiScreen<W> {
             );
             let outcome = transcript.pager.handle_action_with_renderer(
                 action,
-                &transcript_context(view).with_cells(&transcript_cells(view)),
+                &transcript_context(view)
+                    .with_cells(&transcript_cells(view))
+                    .with_times(message_times(view, &transcript.zone)),
                 &mut transcript.index,
                 &renderer,
             );
@@ -6759,13 +6777,17 @@ impl<W: io::Write> TuiScreen<W> {
             match action {
                 TranscriptAction::Open => {
                     let cells = transcript_cells(view);
-                    let ctx = transcript_context(view).with_cells(&cells);
+                    let zone = talaria_app::local_zone::read();
+                    let ctx = transcript_context(view)
+                        .with_cells(&cells)
+                        .with_times(message_times(view, &zone));
                     let mut index = SearchIndex::new();
                     let pager = Pager::open(&ctx, width, height, &mut index);
                     self.transcript = Some(Transcript {
                         pager,
                         index,
                         dirty: false,
+                        zone,
                     });
                 }
                 TranscriptAction::Close => self.transcript = None,
@@ -6795,7 +6817,9 @@ impl<W: io::Write> TuiScreen<W> {
                         continue;
                     };
                     let cells = transcript_cells(view);
-                    let ctx = transcript_context(view).with_cells(&cells);
+                    let ctx = transcript_context(view)
+                        .with_cells(&cells)
+                        .with_times(message_times(view, &transcript.zone));
                     if transcript.pager.is_typing_search() {
                         let input = pager_search_input(key);
                         if let Some(input) = input {
@@ -6833,7 +6857,9 @@ impl<W: io::Write> TuiScreen<W> {
             return;
         };
         let cells = transcript_cells(view);
-        let ctx = transcript_context(view).with_cells(&cells);
+        let ctx = transcript_context(view)
+            .with_cells(&cells)
+            .with_times(message_times(view, &transcript.zone));
         if transcript.dirty {
             transcript
                 .pager

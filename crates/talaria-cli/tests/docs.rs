@@ -435,8 +435,8 @@ fn corrected_records_match_the_code() {
         (&archive, "~~Add the sub-agent monitor~~"),
         (&archive, "~~Attach to a remote (gated) gateway~~"),
         (
-            &queued,
-            "### Record a `session.resume` fixture after the tool-diff turn",
+            &archive,
+            "### I-106. A recording of `session.resume` after a turn that edited a file",
         ),
         (
             &queued,

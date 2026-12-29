@@ -83,6 +83,7 @@ pub(crate) fn rebuild_after_rewind(
         fresh.state.carry_ticks_from(&old.state);
         fresh.state.queue.carry_waiting_from(&old.state.queue);
         fresh.carry_background_from(old);
+        fresh.state.carry_times_from(&old.state);
     }
     let shown: &[Cell] = old.as_ref().map_or(&[], |old| {
         &old.state.cells()[..state.committed_cells.min(old.state.cells().len())]
@@ -335,6 +336,7 @@ pub(crate) fn recovered(
             Some(kept + unsent)
         })
     });
+    fresh.state.carry_times_from(&old.state);
     if let Some(kept) = kept {
         state.committed_cells = kept;
     } else {
@@ -447,6 +449,7 @@ pub(crate) fn recover_retained(
     fresh.state.carry_ticks_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
+    fresh.state.carry_times_from(&old.state);
     fresh.state.queue.observe_time(now_ms);
     let mut effects = vec![AppEffect::Resync {
         session_id: fresh.session_id.clone(),

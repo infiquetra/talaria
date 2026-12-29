@@ -26,6 +26,7 @@ pub mod hosts;
 pub mod instructions;
 pub mod kanban;
 pub mod layout;
+pub mod local_zone;
 pub mod mcp;
 pub mod memory;
 pub mod model_roles;

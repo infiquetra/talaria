@@ -102,9 +102,11 @@ impl OpenedSession {
             snapshot.stored_session_id.clone()
         };
         let subscription_id = snapshot.subscription_id.clone();
+        // The core extracts the startup report before consuming snapshot.info.
+        let mut state = SessionState::from_snapshot(snapshot);
+        state.forget_times_after(crate::app::latest_stored_ms());
         Self {
-            // The core extracts the startup report before consuming snapshot.info.
-            state: SessionState::from_snapshot(snapshot),
+            state,
             session_id,
             stored_session_id,
             subscription_id,

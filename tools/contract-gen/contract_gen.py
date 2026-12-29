@@ -855,6 +855,11 @@ ARCHIVED_TRUNCATED_FIELD = (
     "pub archived_truncated: ::std::option::Option<bool>,"
 )
 
+# Hermes tui_gateway/session_history.py:405-421 checks the time of a display row, but passes the stored
+# time of every other row on as it is. A time that is no number must not fail the whole session.
+LENIENT_TIME_STRUCTS = ("TranscriptMessage", "StoredTranscriptRow")
+LENIENT_TIME = '#[serde(default, deserialize_with = "crate::overrides::deserialize_timestamp", '
+
 # Builders were three quarters of schemas.rs, and every build of the workspace compiled them.
 TYPIFY_ARGUMENTS = ("-d", "PartialEq", "--no-builder")
 
@@ -883,7 +888,7 @@ DEFAULT_KEY_OMISSIONS = (
 
 
 def postprocess_schemas_rs(schemas):
-    """Apply the received transcript field and default-wire-key omission rules."""
+    """Apply the received transcript fields and default-wire-key omission rules."""
     if "pub mod builder {" in schemas:
         raise ContractError("typify wrote builders; run it with --no-builder")
     for struct, field, default_attr, rust_type, skip_fn in DEFAULT_KEY_OMISSIONS:
@@ -910,6 +915,7 @@ def postprocess_schemas_rs(schemas):
             raise ContractError(
                 "expected one {}.{} {} default; update the override".format(struct, field, rust_type)
             )
+    schemas = read_times_leniently(schemas)
     declared = re.search(r"pub struct TranscriptMessage\s*\{[^}]*\}", schemas)
     if not declared:
         return schemas
@@ -920,6 +926,23 @@ def postprocess_schemas_rs(schemas):
         raise ContractError("expected one TranscriptMessage site for archived_truncated, found {}".format(len(sites)))
     end = sites[0].end()
     return schemas[:end] + "\n" + ARCHIVED_TRUNCATED_FIELD + schemas[end:]
+
+
+def read_times_leniently(schemas):
+    """Read a row time of the wrong type as absent in the structs of LENIENT_TIME_STRUCTS."""
+    for struct in LENIENT_TIME_STRUCTS:
+        if "pub struct " + struct + " {" not in schemas:
+            continue
+        pattern = (
+            r"(pub struct " + struct + r" \{[^}]*?)#\[serde\((?:default, )?"
+            r"(skip_serializing_if = \"[^\"]+\"\)\]\s*pub timestamp: ::std::option::Option<f64>,)"
+        )
+        schemas, count = re.subn(
+            pattern, lambda match: match.group(1) + LENIENT_TIME + match.group(2), schemas, count=1
+        )
+        if count != 1:
+            raise ContractError("expected one optional {}.timestamp number; update the override".format(struct))
+    return schemas
 
 
 def generate(contract_path=CONTRACT, out=OUT, hermes_checkout=None, pin=None, owner_file=OWNER_FILE):

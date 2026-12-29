@@ -103,6 +103,43 @@ fn transcript_rows_read_archived_truncated_as_a_boolean_or_absent() {
 }
 
 #[test]
+fn a_row_time_of_the_wrong_type_reads_as_absent_and_never_fails_the_row() {
+    use hermes_contract::schemas::{StoredTranscriptRow, TranscriptMessage};
+    use serde_json::{Value, json};
+
+    let cases = [
+        (Some(json!(1_798_502_400.25)), Some(1_798_502_400.25)),
+        (Some(json!(1_798_502_400)), Some(1_798_502_400.0)),
+        (Some(json!("2026-12-29")), None),
+        (Some(json!("1798502400")), None),
+        (Some(json!(true)), None),
+        (Some(json!([1_798_502_400])), None),
+        (Some(json!({"at": 1})), None),
+        (Some(Value::Null), None),
+        (None, None),
+    ];
+    for (time, expected) in cases {
+        let mut row = json!({"role": "user", "text": "hello", "row_kind": "message"});
+        if let Some(time) = &time {
+            row["timestamp"] = time.clone();
+        }
+        let message: TranscriptMessage =
+            serde_json::from_value(row.clone()).expect("a resumed row decodes");
+        assert_eq!(message.timestamp, expected, "{time:?}");
+        assert_eq!(message.text.as_deref(), Some("hello"));
+        let stored: StoredTranscriptRow =
+            serde_json::from_value(row).expect("a stored row decodes");
+        assert_eq!(stored.timestamp, expected, "{time:?}");
+        let written = serde_json::to_value(&message).expect("the row serialises");
+        assert_eq!(
+            written.get("timestamp").and_then(Value::as_f64),
+            expected,
+            "{time:?}"
+        );
+    }
+}
+
+#[test]
 fn archived_truncated_is_written_only_when_present() {
     use hermes_contract::overrides::TranscriptMessageOverride;
     use hermes_contract::schemas::TranscriptMessage;

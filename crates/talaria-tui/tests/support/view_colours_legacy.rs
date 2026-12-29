@@ -421,6 +421,7 @@ fn pager(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         needs_answer: true,
         connection: ConnectionBanner::Disconnected,
         history_truncated: true,
+        times: None,
     };
     let mut pager = Pager::open(&context, 80, 24, &mut SearchIndex::default());
     fixtures.push(draw("pager", "pager", true, |area, buffer| {

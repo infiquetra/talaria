@@ -155,6 +155,18 @@ where
     })
 }
 
+/// Keep a numeric row `timestamp` and read any other value as absent.
+///
+/// Hermes `tui_gateway/session_history.py:405-421` at v1.1.1 checks the time of a display row
+/// but passes the stored time of every other row on as it is.
+pub fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <Option<serde_json::Value> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.as_ref().and_then(serde_json::Value::as_f64))
+}
+
 /// Whether Hermes left earlier archived history out before this row.
 pub fn transcript_archived_truncated(message: &crate::schemas::TranscriptMessage) -> Option<bool> {
     message.archived_truncated

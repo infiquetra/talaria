@@ -458,6 +458,7 @@ fn send(state: &mut AppState, id: &str) -> Vec<AppEffect> {
         session.queue.ledger.contains_key(&prompt.id)
             || prompt.maybe_ran && ends_with_prompt(session, &expanded)
     });
+    let wall_ms = state.wall_at(state.now_ms);
     let mut effects = vec![AppEffect::Redraw];
     if is_drawn {
         let effect = Effect::SendPrompt {
@@ -479,6 +480,7 @@ fn send(state: &mut AppState, id: &str) -> Vec<AppEffect> {
         effects.extend(reduce(state, submit));
         effects.extend(reference_notice(expanded.reference_count).map(notice_lines));
     } else if let Some(retained) = state.retained_sessions.get_mut(&owner) {
+        retained.state.observe_wall(wall_ms);
         let produced = talaria_core::session::update(&mut retained.state, submit);
         effects.extend(route(state, produced, None));
     }
