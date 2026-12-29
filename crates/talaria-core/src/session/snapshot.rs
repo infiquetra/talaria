@@ -61,6 +61,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         });
+        state.times.stored(row.timestamp);
         match row.role.as_str() {
             "user" => {
                 let steer = row.display_kind.as_deref() == Some("steer");
@@ -112,8 +113,10 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                     }));
                 }
                 if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                    let id = state.next_id();
+                    state.times.note_reply(id);
                     state.cells.push(Cell::Assistant(AssistantCell {
-                        id: state.next_id(),
+                        id,
                         text,
                         sealed: true,
                         interim: false,
@@ -152,6 +155,10 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
             }
             _ => {}
         }
+    }
+    state.times.over();
+    if snapshot.running {
+        state.times.read_while_running();
     }
     // A turn still running has not ended in its reasoning yet.
     let finished = if snapshot.running {

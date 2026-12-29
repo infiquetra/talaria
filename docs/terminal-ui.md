@@ -500,6 +500,27 @@ No row appears for a council that ends while you look at another session, or whi
 down. Hermes also sends nothing about the advisors of subagents and of background sessions.
 After `/reasoning hide` it sends nothing about any advisor, and the turn looks like every other one.
 
+## When each message was written
+
+The transcript view (Ctrl+O) shows the local time beside each of your prompts and each reply, and a row with the date where the
+day changes, such as `── Tue 29 Dec 2026 ──`. When that row has left the screen, the top row names the day.
+
+| Which message | What its time means |
+| --- | --- |
+| One of this window | When you sent the prompt, or when the first words of the reply arrived. For a prompt that waited behind a turn, when its own turn began. The time stays after a lost connection and when you come back to the session, for as long as this Talaria runs. |
+| One of a session that you opened | What Hermes stored: for a prompt the beginning of its turn, for a reply its end. |
+
+A message has no time when Talaria doesn't know it: Hermes stored none or an impossible one, the reply was already
+running when you opened the session, or it came while the connection was lost and Talaria caught up later. Opening the session
+again after a new start of Talaria shows what Hermes stored.
+
+In a window with at least 75 columns the time stands at the right edge. From 42 to 74 it stands beside the name, and no text gets
+less room for it. In a narrower one it shows only where the first row leaves room. Search, copies and exports never contain the
+times, and the scrollback of your terminal doesn't show them.
+
+Talaria uses the time zone of the computer that it runs on, or the variable `TZ` if you have set it. If it can't read the zone, it
+shows no times.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as

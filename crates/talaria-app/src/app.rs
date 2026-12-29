@@ -9,6 +9,8 @@ mod approval_news;
 pub mod choice;
 mod folders;
 mod instructions;
+mod message_times;
+pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -9777,10 +9779,12 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
+    let wall_ms = state.wall_at(state.now_ms);
     let Some(opened) = state.opened.as_mut() else {
         refresh_fleet_warning_count(state);
         return effects;
     };
+    opened.state.observe_wall(wall_ms);
     let produced = talaria_core::session::update(&mut opened.state, event);
     effects.extend(route(state, produced, None));
     effects.extend(observed);
@@ -16552,11 +16556,13 @@ fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec
         }
         Admit::Retained { connected } => {
             let owner = ticket.owner;
+            let wall_ms = state.wall_at(state.now_ms);
             let Some(retained) = state.retained_sessions.get_mut(&owner) else {
                 return Vec::new();
             };
             let mut produced = Vec::new();
             for event in events {
+                retained.state.observe_wall(wall_ms);
                 produced.extend(talaria_core::session::update(&mut retained.state, event));
             }
             if !connected || retained.state.reclaimed() {
@@ -16919,6 +16925,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 if hub_changed {
                     hub_effects.push(AppEffect::Redraw);
                 }
+                let wall_ms = state.wall_at(arrived_ms);
                 let session = inbound.raw.get("session_id").and_then(Value::as_str);
                 let (epoch, seq) = event_position(&inbound.raw);
                 if let Some(session_id) = session
@@ -16963,6 +16970,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                         inbound.frame,
                         inbound.raw,
                         (!replayed).then_some(arrived_ms),
+                        wall_ms.filter(|_| !replayed),
                     );
                     if points_to_learned {
                         point_to_learned(&mut opened.state, cells_before);
@@ -17104,6 +17112,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                     inbound.frame,
                     inbound.raw,
                     (!replayed).then_some(arrived_ms),
+                    wall_ms.filter(|_| !replayed),
                 );
                 if points_to_learned {
                     point_to_learned(&mut opened.state, cells_before);
@@ -17893,6 +17902,7 @@ fn opened_session(
             && old.stored_session_id == opened.stored_session_id
     }) {
         opened.carry_startup_viewed_from(old);
+        opened.state.carry_times_from(&old.state);
         let old = SessionId::new(old.session_id.clone());
         state
             .hivecode
@@ -17940,6 +17950,7 @@ fn opened_session(
             opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
+            opened.state.carry_times_from(&old.state);
         } else {
             old.state.dismiss_failure();
             state.list_title = None;
@@ -17969,6 +17980,7 @@ fn opened_session(
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
+        opened.state.carry_times_from(&old.state);
     }
     update_replayed_prompts(
         &mut state.replayed_prompts,
@@ -19016,7 +19028,7 @@ pub fn apply_inbound(
     frame: EventFrame,
     raw: Value,
 ) -> Vec<Effect> {
-    apply_inbound_at(state, session_id, frame, raw, None)
+    apply_inbound_at(state, session_id, frame, raw, None, None)
 }
 
 /// After a background review said what it kept, name the place to see and correct it.
@@ -19032,14 +19044,17 @@ fn point_to_learned(state: &mut SessionState, cells_before: usize) {
     }
 }
 
-/// Only a live delivery has an arrival time on this application's monotonic clock.
+/// Only a live delivery has an arrival time: `live_ms` on this application's monotonic clock and
+/// `wall_ms` on the wall clock.
 fn apply_inbound_at(
     state: &mut SessionState,
     session_id: &str,
     frame: EventFrame,
     raw: Value,
     live_ms: Option<u64>,
+    wall_ms: Option<i64>,
 ) -> Vec<Effect> {
+    state.observe_wall(wall_ms);
     let event = Event::Session {
         session_id: SessionId::new(session_id),
         frame,

@@ -54,6 +54,10 @@ Unknown discriminator sites or received
 constrained string types require a deliberate generator change. Schema root
 references include every definition. No method summaries enter generated code.
 
+`postprocess_schemas_rs` lets the `timestamp` of a stored message (`LENIENT_TIME_STRUCTS`) read as absent
+when it is not a number, through `crate::overrides::deserialize_timestamp`. One bad row would otherwise
+keep the whole session from opening. A missing or reshaped field fails generation.
+
 `postprocess_schemas_rs` also applies `DEFAULT_KEY_OMISSIONS` to generated
 request parameter structs so unset defaults stay off the wire for older gateways
 whose parameter models forbid unknown keys (and for `model.options` flags):

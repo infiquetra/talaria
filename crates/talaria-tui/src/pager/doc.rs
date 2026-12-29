@@ -1,7 +1,7 @@
 //! Per-cell render cache for final transcript cells. Issue 222.
 //!
 //! A final cell never changes, so its rendered lines are kept by cell id, entry position,
-//! width and detail level.
+//! layout and detail level.
 //! A cell that is still live is drawn again every time, because it may still grow.
 //!
 //! Movement and drawing share the same rendered lines.
@@ -13,12 +13,13 @@ use ratatui::text::Line;
 use talaria_core::session::{Cell, CellId};
 
 use super::render::Details;
+use super::times::RowLayout;
 use crate::history::{CellLines, sanitize_line};
 
 /// The rendered lines of the cells of one session.
 #[derive(Debug, Default)]
 pub struct Document {
-    drawn: HashMap<(CellId, usize, u16, u8), Vec<Line<'static>>>,
+    drawn: HashMap<(CellId, usize, RowLayout, u8), Vec<Line<'static>>>,
 }
 
 impl Document {
@@ -33,14 +34,14 @@ impl Document {
         self.drawn.clear();
     }
 
-    /// The lines of one cell, with the blank line that separates it from the one before.
+    /// The lines of one cell, with the blank lines that separate it from the one before.
     ///
-    /// The blank line belongs to the cell, so a position inside a cell can point at it.
+    /// The blank lines belong to the cell, so a position inside a cell can point at them.
     pub fn cell_lines(
         &mut self,
         cell: &Cell,
         index: usize,
-        width: u16,
+        layout: RowLayout,
         details: Details,
         tool: &dyn CellLines,
         own: &dyn CellLines,
@@ -52,12 +53,12 @@ impl Document {
         } else {
             own
         };
-        let make = || Self::prepare(cell, index, width, details, render);
+        let make = || Self::prepare(cell, layout, details, render);
         if cell.is_final()
             && let Some(id) = cell_id(cell)
         {
             // Workspace histories can reuse an id at another position.
-            let key = (id, index, width, detail_key(details));
+            let key = (id, index, layout, detail_key(details));
             Cow::Borrowed(self.drawn.entry(key).or_insert_with(make))
         } else {
             Cow::Owned(make())
@@ -67,12 +68,11 @@ impl Document {
     /// Prepare display-safe lines once, including the cell's hanging space.
     fn prepare(
         cell: &Cell,
-        index: usize,
-        width: u16,
+        layout: RowLayout,
         details: Details,
         render: &dyn CellLines,
     ) -> Vec<Line<'static>> {
-        let mut lines = render.lines(cell, width);
+        let mut lines = render.lines(cell, layout.width);
         // No raw escape byte from a cell may reach the terminal.
         for line in &mut lines {
             *line = sanitize_line(std::mem::take(line));
@@ -87,9 +87,7 @@ impl Document {
             compact.push(Line::styled(format!(" (+{body} lines)"), Style::default()));
             lines = compact;
         }
-        if index > 0 && matches!(cell, Cell::User(_)) {
-            lines.insert(0, Line::default());
-        }
+        lines.splice(0..0, std::iter::repeat_n(Line::default(), layout.lead));
         lines
     }
 
@@ -98,7 +96,7 @@ impl Document {
         &mut self,
         cells: &[Cell],
         height: u16,
-        width: u16,
+        layout: impl Fn(usize) -> RowLayout,
         details: Details,
         tool: &dyn CellLines,
         own: &dyn CellLines,
@@ -106,7 +104,7 @@ impl Document {
         let mut remaining = usize::from(height).max(1);
         for index in (0..cells.len()).rev() {
             let count = self
-                .cell_lines(&cells[index], index, width, details, tool, own)
+                .cell_lines(&cells[index], index, layout(index), details, tool, own)
                 .len();
             if count >= remaining {
                 return (index, count - remaining);

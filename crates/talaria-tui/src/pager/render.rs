@@ -11,6 +11,7 @@ use talaria_core::session::{
     Settlement, ToolCell, ToolStatus, UserCell,
 };
 
+use super::times::{RowLayout, clock_column};
 use crate::history::{CellLines, Speaker, word_wrapped, wrap_lines};
 use crate::markdown::{MarkdownOptions, render_markdown_with_theme};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
@@ -594,7 +595,7 @@ impl TranscriptBody {
                 &mut self.document,
                 &entries[index],
                 index,
-                area.width,
+                entry_layout(&entries[index], index, area.width),
                 details,
                 other,
                 views,
@@ -614,7 +615,12 @@ impl TranscriptBody {
             other,
             BodyPosition { details, anchor },
             views,
-            |_, line, lines| (lines[line].clone(), None),
+            |index| entry_layout(&entries[index], index, area.width),
+            |_, line, lines| PaintedRow {
+                line: lines[line].clone(),
+                gutter: None,
+                beside: None,
+            },
         );
         if !entries.is_empty() && drawn > 0 {
             self.first_visible_entry = Some(anchor.0);
@@ -639,6 +645,15 @@ pub(super) struct BodyPosition {
     pub anchor: (usize, usize),
 }
 
+/// One row as it goes to the screen.
+pub(super) struct PaintedRow {
+    pub line: Line<'static>,
+    /// The style of a mark in front of the row.
+    pub gutter: Option<Style>,
+    /// What stands at the right edge, if the row leaves room for it.
+    pub beside: Option<(String, Style)>,
+}
+
 /// Both views traverse, sanitize and place their transcript rows here. The pager's
 /// optional painter adds search highlighting without changing the underlying rows.
 #[allow(clippy::too_many_arguments)]
@@ -650,7 +665,8 @@ pub(super) fn draw_rows<'a>(
     other: &dyn CellLines,
     position: BodyPosition,
     views: &ViewStyles,
-    mut paint: impl FnMut(usize, usize, &[Line<'static>]) -> (Line<'static>, Option<Style>),
+    layout: impl Fn(usize) -> RowLayout,
+    mut paint: impl FnMut(usize, usize, &[Line<'static>]) -> PaintedRow,
 ) -> u16 {
     if area.is_empty() {
         return 0;
@@ -676,7 +692,7 @@ pub(super) fn draw_rows<'a>(
             document,
             &entry,
             index,
-            area.width,
+            layout(index),
             position.details,
             other,
             views,
@@ -695,7 +711,11 @@ pub(super) fn draw_rows<'a>(
             if row >= area.bottom() {
                 return area.height;
             }
-            let (mut painted, gutter) = paint(index, line, &lines);
+            let PaintedRow {
+                line: mut painted,
+                gutter,
+                beside,
+            } = paint(index, line, &lines);
             if views.active() {
                 // The tool renderer and local output may supply unstyled text.
                 painted.style = text_style.patch(painted.style);
@@ -706,25 +726,45 @@ pub(super) fn draw_rows<'a>(
             } else {
                 buffer.set_line(area.x, row, &painted, area.width);
             }
+            let used = painted.width() + usize::from(gutter.is_some());
+            if let Some((text, style)) = beside
+                && let Some(column) = clock_column(used, area.width)
+            {
+                buffer.set_stringn(
+                    area.x + column,
+                    row,
+                    text,
+                    usize::from(area.width - column),
+                    style,
+                );
+            }
             row += 1;
         }
     }
     row - area.y
 }
 
+fn entry_layout(entry: &TranscriptEntry<'_>, index: usize, width: u16) -> RowLayout {
+    match entry {
+        TranscriptEntry::Cell(cell) => RowLayout::plain(cell, index, width),
+        TranscriptEntry::Lines(_) => RowLayout::lines(width),
+    }
+}
+
 fn entry_lines<'a>(
     document: &'a mut super::doc::Document,
     entry: &TranscriptEntry<'_>,
     index: usize,
-    width: u16,
+    layout: RowLayout,
     details: Details,
     other: &dyn CellLines,
     views: &ViewStyles,
 ) -> std::borrow::Cow<'a, [Line<'static>]> {
+    let width = layout.width;
     match entry {
         TranscriptEntry::Cell(cell) => {
             let own = ThemedPagerCellLines::new(details, width, other, views);
-            document.cell_lines(cell, index, width, details, other, &own)
+            document.cell_lines(cell, index, layout, details, other, &own)
         }
         TranscriptEntry::Lines(lines) => std::borrow::Cow::Owned(
             lines

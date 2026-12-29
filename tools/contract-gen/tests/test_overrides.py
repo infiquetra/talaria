@@ -6,9 +6,13 @@ import unittest
 
 import contract_gen
 
+TIME_FIELD = """    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub timestamp: ::std::option::Option<f64>,
+"""
+
 TYPIFY_SHAPE = """pub struct TranscriptMessage {
     pub role: ::std::string::String,
-}
+""" + TIME_FIELD + """}
 """
 
 
@@ -29,6 +33,26 @@ class ArchivedTruncatedTests(unittest.TestCase):
         with self.assertRaises(contract_gen.ContractError) as caught:
             contract_gen.postprocess_schemas_rs(declared)
         self.assertIn("remove the override", str(caught.exception))
+
+
+class RowTimeTests(unittest.TestCase):
+    """One stored time of the wrong type must not fail the reply that opens a session."""
+
+    def test_both_row_types_read_their_time_leniently(self) -> None:
+        other = "pub struct OtherRow {\n" + TIME_FIELD + "}\n"
+        stored = TYPIFY_SHAPE.replace("TranscriptMessage", "StoredTranscriptRow")
+        text = contract_gen.postprocess_schemas_rs(TYPIFY_SHAPE + stored + other)
+        self.assertEqual(text.count("crate::overrides::deserialize_timestamp"), 2)
+        self.assertTrue(text.endswith(other))
+
+    def test_a_changed_time_field_requires_a_deliberate_override_update(self) -> None:
+        with self.assertRaises(contract_gen.ContractError) as caught:
+            contract_gen.postprocess_schemas_rs(TYPIFY_SHAPE.replace("Option<f64>", "Option<i64>"))
+        self.assertIn("TranscriptMessage.timestamp", str(caught.exception))
+
+    def test_the_committed_schemas_hold_the_override(self) -> None:
+        schemas = (contract_gen.OUT / "schemas.rs").read_text()
+        self.assertEqual(schemas.count("crate::overrides::deserialize_timestamp"), 2)
 
 
 class AdditionTests(unittest.TestCase):
