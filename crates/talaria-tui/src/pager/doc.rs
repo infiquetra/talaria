@@ -10,7 +10,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use ratatui::style::Style;
 use ratatui::text::Line;
-use talaria_core::session::{Cell, CellId};
+use talaria_core::session::{Cell, CellId, Cells};
 
 use super::render::Details;
 use super::times::RowLayout;
@@ -94,7 +94,7 @@ impl Document {
     /// The bottom position using the same renderers as the visible document.
     pub fn rendered_bottom_snap(
         &mut self,
-        cells: &[Cell],
+        cells: Cells<'_>,
         height: u16,
         layout: impl Fn(usize) -> RowLayout,
         details: Details,
@@ -103,8 +103,11 @@ impl Document {
     ) -> (usize, usize) {
         let mut remaining = usize::from(height).max(1);
         for index in (0..cells.len()).rev() {
+            let Some(cell) = cells.get(index) else {
+                continue;
+            };
             let count = self
-                .cell_lines(&cells[index], index, layout(index), details, tool, own)
+                .cell_lines(cell, index, layout(index), details, tool, own)
                 .len();
             if count >= remaining {
                 return (index, count - remaining);

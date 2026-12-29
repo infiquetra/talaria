@@ -211,6 +211,8 @@ mod overlay_cursor;
 mod pager_keys;
 #[path = "integration/pager_nav.rs"]
 mod pager_nav;
+#[path = "integration/pager_older.rs"]
+mod pager_older;
 #[path = "integration/pager_prop.rs"]
 mod pager_prop;
 #[path = "integration/pager_render.rs"]

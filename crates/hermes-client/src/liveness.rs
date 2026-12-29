@@ -595,6 +595,7 @@ impl Link {
             attempt: 0,
             retry_at: None,
             replay: JoinSet::new(),
+            large: std::collections::HashSet::new(),
         };
         tokio::spawn(task.run(dial));
         Ok((
@@ -618,7 +619,15 @@ impl Link {
     pub fn track(&self, session_id: &str, cursor: Cursor) {
         let _ = self
             .commands
-            .send(LinkCommand::Track(session_id.to_owned(), cursor));
+            .send(LinkCommand::Track(session_id.to_owned(), cursor, false));
+    }
+
+    /// The same for a session whose history is too large for one message. After a lost connection
+    /// it is attached again without its messages, or that answer would end the next one too.
+    pub fn track_without_history(&self, session_id: &str, cursor: Cursor) {
+        let _ = self
+            .commands
+            .send(LinkCommand::Track(session_id.to_owned(), cursor, true));
     }
 
     /// Stop tracking `session_id`. Sends nothing to the gateway.
@@ -670,7 +679,8 @@ fn dial_timeout() -> DialFailure {
 }
 
 enum LinkCommand {
-    Track(String, Cursor),
+    /// The flag says that the session is too large to be attached with its messages.
+    Track(String, Cursor, bool),
     Untrack(String),
     Resync(String, Cursor),
 }
@@ -711,6 +721,8 @@ struct LinkTask {
     attempt: u32,
     retry_at: Option<Instant>,
     replay: JoinSet<ReplayReply>,
+    /// The tracked sessions that are attached again without their messages.
+    large: std::collections::HashSet<String>,
 }
 
 /// Dropping a server request writes `-32603` while a connection is current.
@@ -735,8 +747,17 @@ fn release_out(output: Out<Inbound>) {
 impl LinkTask {
     async fn command(&mut self, command: LinkCommand) {
         match command {
-            LinkCommand::Track(id, cursor) => self.tracker.track(&id, cursor),
-            LinkCommand::Untrack(id) => self.tracker.untrack(&id),
+            LinkCommand::Track(id, cursor, is_large) => {
+                self.tracker.track(&id, cursor);
+                self.large.remove(&id);
+                if is_large {
+                    self.large.insert(id);
+                }
+            }
+            LinkCommand::Untrack(id) => {
+                self.tracker.untrack(&id);
+                self.large.remove(&id);
+            }
             LinkCommand::Resync(id, cursor) => {
                 let outs = self.tracker.resync(&id, cursor);
                 self.outputs(outs).await;
@@ -872,8 +893,11 @@ impl LinkTask {
         for (id, cursor, token) in self.tracker.begin_replay() {
             let client = self.client.clone();
             let timeout = self.cfg.replay_timeout;
+            let is_large = self.large.contains(&id);
             self.replay.spawn(async move {
-                let result = resume_session(&client, &id, timeout).await.map(Box::new);
+                let result = resume_session(&client, &id, is_large, timeout)
+                    .await
+                    .map(Box::new);
                 ReplayReply::Attached {
                     id,
                     cursor,
@@ -1139,12 +1163,17 @@ impl LinkTask {
 async fn resume_session(
     client: &Client,
     id: &str,
+    is_large: bool,
     timeout: Duration,
 ) -> Result<CanonicalSnapshot, CallError> {
+    let mut params = serde_json::json!({"session_id": id});
+    if is_large {
+        params["omit_messages"] = true.into();
+    }
     let raw = client
         .call_raw(
             "session.resume",
-            serde_json::json!({"session_id": id}),
+            params,
             CallOptions {
                 timeout: Some(timeout),
             },

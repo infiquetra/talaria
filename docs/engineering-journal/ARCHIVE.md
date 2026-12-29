@@ -11,6 +11,7 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[the older part of a session](DECISIONS.md#older-history-is-put-in-only-where-both-parts-are-known-to-meet), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
@@ -67,6 +68,15 @@ others. `/new` starts a new session as `/clear` does.
 
 [The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. What is left of
 I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
+
+### Load the older part of a long session
+
+[Going up at the top of the transcript view loads it](../terminal-ui.md#older-history-of-a-long-session), page by page.
+
+### I-077. Attach without loading the whole history
+
+The agents of a workflow, the second read of `talaria -p` and a peek at a session whose history is too large ask Hermes to leave the
+messages out. The two entries in DECISIONS.md that said Hermes ignores this are corrected.
 
 ### I-106. A recording of `session.resume` after a turn that edited a file
 

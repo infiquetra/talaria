@@ -467,14 +467,18 @@ async fn attach_resumes_once_per_connection() {
         }
     }
     assert!(saw_gap && saw_resynced);
-    let resumes = wire
-        .outbound()
+    let outbound = wire.outbound();
+    let resumes: Vec<_> = outbound
         .iter()
         .filter(|frame| frame.method == "session.resume")
-        .count();
+        .collect();
     let resyncs = wire.tracks().iter().filter(|track| track.resync).count();
-    assert_eq!(resumes, 2);
+    assert_eq!(resumes.len(), 2);
     assert_eq!(resyncs, 1);
+    // A runner reads no messages, and the history of an agent can be larger than one answer.
+    for resume in resumes {
+        assert_eq!(resume.params.get("omit_messages"), Some(&json!(true)));
+    }
 }
 
 #[tokio::test]

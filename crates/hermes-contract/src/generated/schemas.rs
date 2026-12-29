@@ -22511,6 +22511,12 @@ pub struct TourStep {
 pub struct TranscriptMessage {
     #[serde(
         default,
+        deserialize_with = "crate::overrides::deserialize_archived",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub archived: ::std::option::Option<bool>,
+    #[serde(
+        default,
         deserialize_with = "crate::overrides::deserialize_archived_truncated",
         skip_serializing_if = "::std::option::Option::is_none"
     )]

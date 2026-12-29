@@ -16,6 +16,7 @@ mod instructions;
 mod message_times;
 pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
+pub(crate) mod older;
 mod prompt_skills;
 mod put_away;
 mod work_ends;
@@ -313,6 +314,8 @@ pub enum UserAction {
     PermissionRules(RulesKey),
     /// A key of the instruction files page, or an answer for it.
     Instructions(talaria_core::instructions::InstructionsInput),
+    /// The transcript view goes up where older history is missing.
+    OlderHistory,
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -572,6 +575,8 @@ pub struct View<'a> {
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
+    /// What the transcript view loaded of the older part of the session.
+    pub older: Option<&'a talaria_core::session::OlderHistory>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -1548,6 +1553,8 @@ pub struct AppState {
     pub pager_typed_len: usize,
     /// Bumped when the session state is replaced.
     pub source_epoch: u64,
+    /// The older part of the open session, for the transcript view.
+    older: Box<older::Older>,
     /// Open prompts that arrived via a replay window or snapshot rather than live events.
     replayed_prompts: HashSet<PromptKey>,
     pub checklist: ChecklistTracker,
@@ -1971,6 +1978,7 @@ impl AppState {
             pager_confirmed_before_typing: false,
             pager_typed_len: 0,
             source_epoch: 0,
+            older: Box::default(),
             replayed_prompts: HashSet::new(),
             checklist: ChecklistTracker::new(),
             open_keys: Vec::new(),
@@ -2200,6 +2208,7 @@ impl AppState {
             pager_open: self.pager_open,
             pager_typing: self.pager_typing,
             source_epoch: self.source_epoch,
+            older: self.older.view(self.source_epoch),
             replayed_prompts: &self.replayed_prompts,
             checklist: self.checklist.live(),
             checklist_expanded: self.checklist.expanded(),
@@ -3160,6 +3169,8 @@ pub enum AppMessage {
     Picker(talaria_core::directory::state::PickerInput),
     /// What became of ending, archiving or taking back a session.
     PutAway(Box<put_away::Done>),
+    /// A page of the older part of the session, or why there is none.
+    Older(Box<older::OlderReply>),
     /// An answer about a conversation of another program, for the picker that asked.
     OldConversation {
         picker: u64,
@@ -3666,6 +3677,8 @@ pub enum AppEffect {
     },
     /// A request of the instruction files page.
     Instructions(talaria_core::instructions::InstructionsEffect),
+    /// Ask Hermes for older history of the session.
+    Older(older::OlderRequest),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -7002,6 +7015,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
         AppMessage::PutAway(done) => put_away::answered(state, *done),
+        AppMessage::Older(reply) => older::answered(state, *reply),
         AppMessage::OldConversation { picker, input } => {
             old_conversation::answered(state, picker, *input)
         }
@@ -7167,6 +7181,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     if let Some(session_id) = settled {
         share_fences(state, &session_id);
     }
+    effects.extend(older::follow(state));
     if state.capabilities.is_some() {
         let foreground = capabilities_foreground(state);
         if foreground != previous_capabilities_foreground {
@@ -10801,6 +10816,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
+        UserAction::OlderHistory => older::step(state),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -24033,6 +24049,7 @@ fn apply<S: Screen>(
             AppEffect::Instructions(effect) => {
                 instructions::run(effect, state, executor, screen);
             }
+            AppEffect::Older(request) => older::run(request, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),

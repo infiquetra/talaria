@@ -609,7 +609,7 @@ impl TranscriptBody {
         }
         let drawn = draw_rows(
             &mut self.document,
-            entries.iter().copied(),
+            entries[anchor.0.min(entries.len())..].iter().copied(),
             area,
             buffer,
             other,
@@ -656,6 +656,7 @@ pub(super) struct PaintedRow {
 
 /// Both views traverse, sanitize and place their transcript rows here. The pager's
 /// optional painter adds search highlighting without changing the underlying rows.
+/// `entries` begin with the one at the anchor.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_rows<'a>(
     document: &mut super::doc::Document,
@@ -684,7 +685,7 @@ pub(super) fn draw_rows<'a>(
         return 1;
     }
     let mut row = area.y;
-    for (index, entry) in entries.enumerate().skip(position.anchor.0) {
+    for (index, entry) in (position.anchor.0..).zip(entries) {
         if row >= area.bottom() {
             break;
         }

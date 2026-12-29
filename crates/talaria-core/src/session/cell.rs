@@ -69,9 +69,23 @@ pub enum CopyBelow {
     TooLong { n: u32, count: usize },
     /// Reply `n`, ready to copy.
     Ready { n: u32, text: String },
+    /// A reply of the older part that the transcript loaded. `/copy N` doesn't count it.
+    Older { text: String },
+    /// Such a reply with `count` characters, more than the copy limit.
+    OlderTooLong { count: usize },
 }
 
 impl CopyBelow {
+    pub(super) fn older(text: &str) -> Self {
+        let text = super::text::strip_terminal_escapes(text);
+        let count = text.chars().count();
+        if count > COPY_LIMIT_CHARS {
+            Self::OlderTooLong { count }
+        } else {
+            Self::Older { text }
+        }
+    }
+
     /// The notice for this result.
     #[must_use]
     pub fn sentence(&self) -> String {
@@ -84,6 +98,13 @@ impl CopyBelow {
                 "Copy requested: reply {n}, {} characters. Your terminal must allow clipboard access.",
                 text.chars().count()
             ),
+            Self::Older { text } => format!(
+                "Copy requested: an older reply, {} characters. Your terminal must allow clipboard access.",
+                text.chars().count()
+            ),
+            Self::OlderTooLong { count } => {
+                format!("This older reply is too long to copy ({count} characters).")
+            }
         }
     }
 
@@ -91,8 +112,8 @@ impl CopyBelow {
     #[must_use]
     pub fn copied(&self) -> Option<&str> {
         match self {
-            Self::Ready { text, .. } => Some(text),
-            Self::Miss | Self::TooLong { .. } => None,
+            Self::Ready { text, .. } | Self::Older { text } => Some(text),
+            Self::Miss | Self::TooLong { .. } | Self::OlderTooLong { .. } => None,
         }
     }
 }
@@ -122,6 +143,21 @@ pub fn copy_below(cells: &[Cell], index: usize) -> CopyBelow {
 }
 
 impl Cell {
+    /// The id that the session gave this cell. Local output has none.
+    #[must_use]
+    pub fn id(&self) -> Option<CellId> {
+        match self {
+            Self::User(cell) => Some(cell.id),
+            Self::Assistant(cell) => Some(cell.id),
+            Self::Reasoning(cell) => Some(cell.id),
+            Self::Tool(cell) => Some(cell.id),
+            Self::Notice(cell) => Some(cell.id),
+            Self::Prompt(cell) => Some(cell.id),
+            Self::Council(cell) => Some(cell.id),
+            Self::Shell(_) | Self::Side(_) | Self::HermesCommand(_) | Self::Background(_) => None,
+        }
+    }
+
     /// A warning or diagnostic that can arrive before a conversation starts.
     pub fn is_advisory_notice(&self) -> bool {
         matches!(

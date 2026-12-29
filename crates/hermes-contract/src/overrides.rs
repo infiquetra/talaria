@@ -142,6 +142,17 @@ pub struct TranscriptMessageOverride {
     pub archived_truncated: Option<bool>,
 }
 
+/// Keep a boolean `archived` and read any other value as absent.
+///
+/// Hermes `gateway/session_local_recovery.py` sets it on each row of `messages` that a compaction
+/// took out of the model's context. The schema and the display rows don't have it.
+pub fn deserialize_archived<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_archived_truncated(deserializer)
+}
+
 /// Keep a boolean `archived_truncated` and read any other value as absent, so an
 /// unexpected shape never fails the whole transcript row.
 pub fn deserialize_archived_truncated<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>

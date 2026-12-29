@@ -5,10 +5,13 @@
 //! never changes the session it shows.
 
 mod doc;
+mod older;
 mod render;
 mod search;
 mod times;
 pub use render::{TranscriptBody, TranscriptEntry, draw_transcript_body};
+
+use std::borrow::Cow;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -20,6 +23,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::history::{CellLines, PlainCellLines, sanitize};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
+pub use older::PagerOlder;
 pub use render::{
     Details, PagerCellLines, PagerTheme, ThemedPagerCellLines, format_duration_fallback,
 };
@@ -59,6 +63,9 @@ const DISCONNECTED_BANNER: &str =
 const TRUNCATED_BANNER: &str =
     "Older summarized history was left out by Hermes to keep the resume reply small.";
 
+/// What a search says beside its hits while older history is missing.
+const OLDER_NOT_SEARCHED: &str = " · older history isn't loaded";
+
 /// The columns of a title that a date in the header never takes.
 const DATED_TITLE: usize = 16;
 
@@ -95,6 +102,8 @@ pub struct PagerContext<'a> {
     pub history_truncated: bool,
     /// When the messages were said. Without it no time and no date is shown.
     pub times: Option<PagerTimes<'a>>,
+    /// The older part of the session, if this session has one.
+    pub older: Option<PagerOlder<'a>>,
 }
 
 impl<'a> PagerContext<'a> {
@@ -104,7 +113,12 @@ impl<'a> PagerContext<'a> {
     where
         'a: 'b,
     {
-        PagerContext { cells, ..self }
+        let older = self.older.map(|older| older.with_own(cells));
+        PagerContext {
+            cells,
+            older,
+            ..self
+        }
     }
 
     /// The same facts with the times of the messages.
@@ -115,7 +129,12 @@ impl<'a> PagerContext<'a> {
 
     /// How the rows of one cell are laid out on a screen of this width.
     fn layout(&self, index: usize, width: u16, views: &ViewStyles) -> RowLayout {
-        RowLayout::of(self.times, self.cells, index, width, views.active())
+        let layout = RowLayout::of(self.said(), &self.all(), index, width, views.active());
+        if self.hole() == Some(index) {
+            layout.below_hole()
+        } else {
+            layout
+        }
     }
 
     /// Metadata and heartbeat events can request a refresh without adding any output.
@@ -257,6 +276,10 @@ pub struct Pager {
     locate_match: bool,
     /// The rendered lines of the cells that are final.
     doc: Document,
+    /// What the last draw or key left on the screen.
+    shown: older::Shown,
+    /// The last key goes up where older history is missing.
+    wants_older: bool,
 }
 
 impl Pager {
@@ -282,9 +305,12 @@ impl Pager {
             current: None,
             locate_match: false,
             doc: Document::new(),
+            shown: older::Shown::default(),
+            wants_older: false,
         };
         pager.snap_to_bottom(ctx, &PLAIN);
         pager.doc.clear();
+        pager.remember(ctx);
         pager
     }
 
@@ -306,6 +332,18 @@ impl Pager {
         action: PagerAction,
         ctx: &PagerContext<'_>,
         _index: &mut SearchIndex,
+        render: &dyn CellLines,
+    ) -> PagerOutcome {
+        self.settle(ctx, render);
+        let outcome = self.act(action, ctx, render);
+        self.remember(ctx);
+        outcome
+    }
+
+    fn act(
+        &mut self,
+        action: PagerAction,
+        ctx: &PagerContext<'_>,
         render: &dyn CellLines,
     ) -> PagerOutcome {
         if self.typing.is_some() {
@@ -341,6 +379,11 @@ impl Pager {
             PagerAction::HalfPageDown => self.scroll_down(ctx, self.half_page_size(ctx), render),
             PagerAction::Top => {
                 self.locate_match = false;
+                if (self.cell_index, self.line_in_cell) == (0, 0) && ctx.can_load_older() {
+                    self.follow = false;
+                    self.wants_older = true;
+                    return PagerOutcome::Stay { redraw: true };
+                }
                 self.cell_index = 0;
                 self.line_in_cell = 0;
                 self.follow = self.document_fits(ctx, render);
@@ -374,6 +417,18 @@ impl Pager {
 
     /// Apply one search-prompt edit.
     pub fn handle_search_input(
+        &mut self,
+        input: SearchInput,
+        ctx: &PagerContext<'_>,
+        index: &mut SearchIndex,
+    ) -> PagerOutcome {
+        self.follow_older(ctx);
+        let outcome = self.edit_search(input, ctx, index);
+        self.remember(ctx);
+        outcome
+    }
+
+    fn edit_search(
         &mut self,
         input: SearchInput,
         ctx: &PagerContext<'_>,
@@ -455,6 +510,12 @@ impl Pager {
         self.notice = Some(sentence.to_owned());
     }
 
+    /// Whether the last key went up where older history is missing. The view stays where it is,
+    /// and the application may ask Hermes.
+    pub fn take_older_wish(&mut self) -> bool {
+        std::mem::take(&mut self.wants_older)
+    }
+
     /// A search query is being typed.
     #[must_use]
     pub fn is_typing_search(&self) -> bool {
@@ -468,10 +529,11 @@ impl Pager {
             self.epoch = ctx.source_epoch;
             self.new_output = false;
             self.doc.clear();
-            self.cell_index = self.cell_index.min(ctx.cells.len().saturating_sub(1));
+            self.find_message_again(ctx);
             self.notice = Some("transcript reloaded from Hermes".to_string());
-        } else if !self.follow && extent != self.observed_extent {
-            self.new_output = true;
+        } else {
+            self.follow_older(ctx);
+            self.new_output |= !self.follow && extent != self.observed_extent;
         }
         self.observed_extent = extent;
         self.rerun_search(ctx, index);
@@ -550,19 +612,20 @@ impl Pager {
             return;
         }
 
+        self.settle(ctx, render);
         // A following view sits at the end of the session, whatever size the screen is now.
         if self.follow {
             let own = self.internal_render(render);
             let layout = |index| ctx.layout(index, cols, &self.views);
             let (cell, line) =
                 self.doc
-                    .rendered_bottom_snap(ctx.cells, body, layout, self.details, render, &own);
+                    .rendered_bottom_snap(ctx.all(), body, layout, self.details, render, &own);
             self.cell_index = cell;
             self.line_in_cell = line;
         } else if self.locate_match {
             self.locate_rendered_match(ctx, render, usize::from(body));
         }
-        if let Some(cell) = ctx.cells.get(self.cell_index) {
+        if let Some(cell) = ctx.all().get(self.cell_index) {
             let own = self.internal_render(render);
             let len = self
                 .doc
@@ -602,9 +665,11 @@ impl Pager {
             buf,
             right.as_ref(),
             wrapped_notice.as_ref(),
+            ctx.is_older_missing(),
             &theme,
         );
         views.finish(area, buf, t::TRANSCRIPT_BACKGROUND, true);
+        self.remember(ctx);
     }
 
     /// The header row: the title on the left, the state on the right.
@@ -631,7 +696,7 @@ impl Pager {
         } else {
             sanitized_title.as_ref()
         };
-        let count = format!(" · {} cells", ctx.cells.len());
+        let count = format!(" · {} cells", ctx.all().len());
         let head = " Transcript · ";
         let mut left = format!("{head}{title}{count}");
         if let Some(date) = self
@@ -666,15 +731,16 @@ impl Pager {
 
     /// The day of the message at the top, unless its date is in view.
     fn day_at_top(&self, ctx: &PagerContext<'_>) -> Option<i64> {
-        let times = ctx.times?;
-        if ctx.cells.len() > self.cell_index
+        let said = ctx.said()?;
+        let cells = ctx.all();
+        if cells.len() > self.cell_index
             && ctx
                 .layout(self.cell_index, self.cols, &self.views)
                 .shows_date_from(self.line_in_cell)
         {
             return None;
         }
-        times.day_before(ctx.cells, self.cell_index + 1)
+        said.day_before(&cells, self.cell_index + 1)
     }
 
     /// The body: the cells from the anchor down.
@@ -693,7 +759,9 @@ impl Pager {
             .copied();
         let matches = &self.matches;
         let time_style = self.views.inline(t::TRANSCRIPT_TIMESTAMP, theme.dim);
-        let entries = ctx.cells.iter().map(TranscriptEntry::Cell);
+        let hole_text = ctx.hole_text();
+        let all = ctx.all();
+        let entries = all.iter_from(self.cell_index).map(TranscriptEntry::Cell);
         let mut cached: Option<CachedCellHits> = None;
         render::draw_rows(
             &mut self.doc,
@@ -712,6 +780,14 @@ impl Pager {
                     Some(paint) if paint.cell == cell => paint.layout,
                     _ => ctx.layout(cell, area.width, &self.views),
                 };
+                if layout.is_hole(line) {
+                    let text = fit(&hole_text, usize::from(area.width));
+                    return PaintedRow {
+                        line: Line::styled(text, theme.banner),
+                        gutter: None,
+                        beside: None,
+                    };
+                }
                 if let Some(date) = layout.date_line(line, area.width, time_style) {
                     return PaintedRow {
                         line: date,
@@ -725,8 +801,8 @@ impl Pager {
                     let mut gutter = false;
                     let first = matches.partition_point(|item| item.cell_index < cell);
                     let last = matches.partition_point(|item| item.cell_index <= cell);
-                    let user_hits = match &ctx.cells[cell] {
-                        Cell::User(user) if query.is_some() => user_match_positions(
+                    let user_hits = match all.get(cell) {
+                        Some(Cell::User(user)) if query.is_some() => user_match_positions(
                             user.transcript_text(),
                             lines,
                             &matches[first..last],
@@ -846,6 +922,7 @@ impl Pager {
         buf: &mut Buffer,
         right: &str,
         wrapped_notice: Option<&(Vec<String>, bool)>,
+        is_older_missing: bool,
         theme: &PagerTheme,
     ) {
         for y in footer.y..footer.y + footer.height {
@@ -874,7 +951,7 @@ impl Pager {
                 buf.set_stringn(footer.x, row, fit(last, avail), avail, theme.footer);
             }
         } else {
-            let left_raw = self.left_part(avail);
+            let left_raw = self.left_part(avail, is_older_missing);
             let left_clean = sanitize(&left_raw);
             let left = if avail < 2 {
                 String::new()
@@ -907,24 +984,25 @@ impl Pager {
     }
 
     /// The banners, in the order they are shown.
-    fn banners(&self, ctx: &PagerContext<'_>) -> Vec<&'static str> {
-        let mut out = Vec::new();
+    fn banners(&self, ctx: &PagerContext<'_>) -> Vec<Cow<'static, str>> {
+        let mut out: Vec<Cow<'static, str>> = Vec::new();
         if ctx.needs_answer {
-            out.push(WAITING_BANNER);
+            out.push(WAITING_BANNER.into());
         }
         match ctx.connection {
             ConnectionBanner::Connected => {}
-            ConnectionBanner::Reconnecting => out.push(RECONNECTING_BANNER),
-            ConnectionBanner::Disconnected => out.push(DISCONNECTED_BANNER),
+            ConnectionBanner::Reconnecting => out.push(RECONNECTING_BANNER.into()),
+            ConnectionBanner::Disconnected => out.push(DISCONNECTED_BANNER.into()),
         }
-        if ctx.history_truncated {
-            out.push(TRUNCATED_BANNER);
+        if ctx.is_cut_for_good() {
+            out.push(TRUNCATED_BANNER.into());
         }
+        out.extend(ctx.older_banner().map(Cow::from));
         out
     }
 
     /// The left part of the footer.
-    fn left_part(&self, available: usize) -> String {
+    fn left_part(&self, available: usize, is_older_missing: bool) -> String {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
@@ -932,7 +1010,7 @@ impl Pager {
             return format!("/{}\u{258f}", typing.query);
         }
         if let Some(query) = &self.confirmed {
-            let count = if self.matches.is_empty() {
+            let mut count = if self.matches.is_empty() {
                 "no match".to_owned()
             } else {
                 format!(
@@ -941,6 +1019,9 @@ impl Pager {
                     self.matches.len()
                 )
             };
+            if is_older_missing {
+                count.push_str(OLDER_NOT_SEARCHED);
+            }
             let hints = if !self.matches.is_empty() && available >= count.width() + 32 {
                 " · n next · N prev · Esc clears"
             } else if !self.matches.is_empty() && available >= count.width() + 23 {
@@ -970,16 +1051,21 @@ impl Pager {
             if self.active_query().is_none() {
                 return String::new();
             }
-            if self.matches.is_empty() {
-                return "no match".to_string();
+            let mut found = if self.matches.is_empty() {
+                "no match".to_string()
+            } else {
+                format!(
+                    "{} of {}",
+                    self.current.map_or(0, |index| index + 1),
+                    self.matches.len()
+                )
+            };
+            if ctx.is_older_missing() {
+                found.push_str(OLDER_NOT_SEARCHED);
             }
-            return format!(
-                "{} of {}",
-                self.current.map_or(0, |index| index + 1),
-                self.matches.len()
-            );
+            return found;
         }
-        if ctx.cells.is_empty() {
+        if ctx.all().is_empty() {
             return "cell 0/0".to_string();
         }
         if self.confirmed.is_some() && self.cols < 80 {
@@ -989,7 +1075,7 @@ impl Pager {
                 String::new()
             };
         }
-        let mut text = format!("cell {}/{}", self.cell_index + 1, ctx.cells.len());
+        let mut text = format!("cell {}/{}", self.cell_index + 1, ctx.all().len());
         if self.follow {
             text.push_str(" · following");
         } else if self.new_output {
@@ -1067,7 +1153,7 @@ impl Pager {
             self.current = None;
             return;
         };
-        self.matches = find_all(ctx.cells, ctx.source_epoch, index, &query, &PLAIN);
+        self.matches = search::find_in(ctx.all(), ctx.source_epoch, index, &query, &PLAIN);
         self.current = None;
         if self.matches.is_empty() {
             return;
@@ -1135,7 +1221,7 @@ impl Pager {
         else {
             return;
         };
-        let Some(cell) = ctx.cells.get(found.cell_index) else {
+        let Some(cell) = ctx.all().get(found.cell_index) else {
             return;
         };
         let own = self.internal_render(render);
@@ -1220,25 +1306,14 @@ impl Pager {
     /// Move to the previous or the next message the person sent.
     fn jump_to_prompt(&mut self, ctx: &PagerContext<'_>, forward: bool) -> PagerOutcome {
         self.locate_match = false;
+        let cells = ctx.all();
+        let is_prompt = |index: &usize| matches!(cells.get(*index), Some(Cell::User(_)));
         let target = if forward {
-            ctx.cells
-                .iter()
-                .enumerate()
-                .skip(self.cell_index + 1)
-                .find(|(_, cell)| matches!(cell, Cell::User(_)))
-                .map(|(index, _)| index)
-        } else if matches!(ctx.cells.get(self.cell_index), Some(Cell::User(_)))
-            && self.line_in_cell > 0
-        {
+            (self.cell_index + 1..cells.len()).find(is_prompt)
+        } else if self.line_in_cell > 0 && is_prompt(&self.cell_index) {
             Some(self.cell_index)
         } else {
-            ctx.cells
-                .iter()
-                .enumerate()
-                .take(self.cell_index)
-                .rev()
-                .find(|(_, cell)| matches!(cell, Cell::User(_)))
-                .map(|(index, _)| index)
+            (0..self.cell_index).rev().find(is_prompt)
         };
         match target {
             Some(index) => {
@@ -1250,6 +1325,8 @@ impl Pager {
             None => {
                 self.notice = Some(if forward {
                     "no later prompt".to_string()
+                } else if ctx.is_older_missing() {
+                    "no earlier prompt is loaded".to_string()
                 } else {
                     "no earlier prompt".to_string()
                 });
@@ -1266,12 +1343,22 @@ impl Pager {
         render: &dyn CellLines,
     ) -> PagerOutcome {
         self.locate_match = false;
-        let (cell, line) = self.anchor_up(ctx, lines, render);
+        let top = (self.cell_index, self.line_in_cell);
+        let mut anchor = self.anchor_up(ctx, lines, render);
+        // The step ends where history is missing, so that nobody passes the place unseen.
+        if let Some(hole) = ctx.hole().filter(|_| ctx.can_load_older())
+            && anchor < (hole, 0)
+            && top >= (hole, 0)
+        {
+            anchor = (hole, 0);
+        }
+        let (cell, line) = anchor;
         let moved = (cell, line) != (self.cell_index, self.line_in_cell);
         let was_following = self.follow;
         self.cell_index = cell;
         self.line_in_cell = line;
         self.follow = false;
+        self.wants_older = !moved && ctx.can_load_older();
         PagerOutcome::Stay {
             redraw: moved || was_following,
         }
@@ -1341,7 +1428,7 @@ impl Pager {
             let length = self.cell_len(ctx, cell, render);
             if line + 1 < length {
                 line += 1;
-            } else if cell + 1 < ctx.cells.len() {
+            } else if cell + 1 < ctx.all().len() {
                 cell += 1;
                 line = 0;
             } else {
@@ -1354,7 +1441,7 @@ impl Pager {
 
     /// How many lines the cell at an index has.
     fn cell_len(&mut self, ctx: &PagerContext<'_>, cell: usize, render: &dyn CellLines) -> usize {
-        let Some(current) = ctx.cells.get(cell) else {
+        let Some(current) = ctx.all().get(cell) else {
             return 0;
         };
         let own = self.internal_render(render);
@@ -1376,7 +1463,7 @@ impl Pager {
         let own = self.internal_render(render);
         let layout = |index| ctx.layout(index, self.cols, &self.views);
         self.doc
-            .rendered_bottom_snap(ctx.cells, height, layout, self.details, render, &own)
+            .rendered_bottom_snap(ctx.all(), height, layout, self.details, render, &own)
     }
 
     /// Move the view to the end of the session.
@@ -1392,7 +1479,7 @@ impl Pager {
         let own = self.internal_render(render);
         let layout = |index| ctx.layout(index, self.cols, &self.views);
         self.doc
-            .rendered_bottom_snap(ctx.cells, height, layout, self.details, render, &own)
+            .rendered_bottom_snap(ctx.all(), height, layout, self.details, render, &own)
             == (0, 0)
     }
 

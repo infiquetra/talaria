@@ -748,3 +748,94 @@ fn foreign_prompt_cancel_started_receipt_does_not_interrupt() {
     }))));
     assert_eq!(effects, Vec::<HeadlessEffect>::new());
 }
+
+/// A run in a stored session, and what it asked the gateway.
+fn run_stored(
+    scenario: HeadlessScenario,
+    mode: StartMode,
+    is_large: bool,
+    waits: bool,
+) -> (HeadlessResult, Vec<Value>) {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.configure_headless(scenario);
+    let mut session = mock_gateway::data_snapshot("open_approval.json");
+    session["session_id"] = json!("local-session-1");
+    if !waits {
+        session["running"] = json!(false);
+        session["prompts"] = json!([]);
+        session["pending"] = json!([]);
+    }
+    let lost = json!([{
+        "admission_id": "adm-lost", "input_id": "lost", "text": "before",
+        "ref": {"profile_id": "fixture", "session_id": "local-session-1"},
+        "authority_epoch": 1, "execution_generation": null, "sequence": 1, "status": "unknown",
+        "outcome": null, "steering": false, "controls": [],
+    }]);
+    if waits {
+        session["pending"] = lost;
+    }
+    session["info"]["cwd"] = json!("/work/proj");
+    if is_large {
+        let text = "a long answer ".repeat(80_000);
+        session["messages"] = (0..9)
+            .map(|_| json!({"role": "assistant", "text": text}))
+            .collect();
+    }
+    gateway.set_resume_snapshot(session);
+    let mut launch = launch();
+    launch.mode = mode;
+    let mut result = gateway.block_on(async {
+        let (_tx, stops) = tokio::sync::mpsc::channel(8);
+        let options = options();
+        let run = run_headless(
+            &launch,
+            &options,
+            "hello".to_string(),
+            gateway.home(),
+            Instant::now(),
+            stops,
+            HeadlessTimings::scaled_for_tests(),
+        );
+        tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .expect("the headless run finished")
+    });
+    result.duration_ms = 0;
+    let resumes = gateway.requests("session.resume");
+    (
+        result,
+        resumes.into_iter().map(|seen| seen.params).collect(),
+    )
+}
+
+#[test]
+fn a_session_too_large_for_one_message_runs_like_any_other() {
+    let omits = |asked: &[Value]| -> Vec<bool> {
+        let is_left_out = |params: &Value| params.get("omit_messages") == Some(&json!(true));
+        asked.iter().map(is_left_out).collect()
+    };
+    for mode in [
+        StartMode::Continue,
+        StartMode::Resume(Some("local-session-1".to_string())),
+    ] {
+        for waits in [false, true] {
+            let run =
+                |is_large| run_stored(HeadlessScenario::Complete, mode.clone(), is_large, waits);
+            let (small, asked) = run(false);
+            assert_eq!(
+                omits(&asked),
+                [false, true],
+                "only the second read leaves it out: {mode:?} {waits} {small:?}"
+            );
+            assert_eq!(small.exit_code == 0, !waits, "{small:?}");
+            let (large, asked) = run(true);
+            assert_eq!(
+                omits(&asked),
+                [false, true, true],
+                "{mode:?} {waits} {large:?}"
+            );
+            assert_eq!(large, small);
+        }
+    }
+}
