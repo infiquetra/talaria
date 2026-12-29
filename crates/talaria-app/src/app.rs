@@ -7,6 +7,7 @@
 
 mod approval_news;
 pub mod choice;
+mod folders;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -976,6 +977,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// is empty and no edit is open; the transcript already shows it (#232).
     fn offer_draft(&mut self, text: &str) {
         let _ = text;
+    }
+    /// Put `to` into the composer only if it holds `from` and nothing newer.
+    fn complete_draft(&mut self, _from: &str, _to: &str) -> Option<(String, usize)> {
+        None
     }
     /// Clear a submitted draft only if the composer still contains that text.
     fn clear_submitted_draft(&mut self, _text: &str) -> Option<(String, usize)> {
@@ -2987,6 +2992,11 @@ pub enum AppMessage {
         id: u64,
         result: Result<Value, talaria_core::commands::outcome::ErrorView>,
     },
+    /// The folders that fit behind `/cd`, for one look.
+    FoldersListed {
+        request_id: u64,
+        listing: Box<talaria_core::commands::folders::FolderListing>,
+    },
     /// The settings that the slash list searches. `None` when they could not be read.
     SettingsRead {
         request: u64,
@@ -3629,6 +3639,13 @@ pub enum AppEffect {
     },
     /// Drop the pending completion request.
     CancelCompletion,
+    /// Look on this computer's disk for the folders that fit behind `/cd`.
+    ListFolders(Box<crate::cd_folders::FolderLook>),
+    /// Put `to` into the composer while it still holds `from`.
+    CompleteDraft {
+        from: String,
+        to: String,
+    },
     /// Open the side connection and list the sessions.
     ListSessions {
         generation: u64,
@@ -6676,6 +6693,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::SettingsRead { request, index } => {
             settings_search::arrived(state, request, index)
         }
+        AppMessage::FoldersListed {
+            request_id,
+            listing,
+        } => folders::arrived(state, request_id, *listing),
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::TurnReceipt {
             session_id,
@@ -11444,6 +11465,11 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::RequestFolders {
+                request_id,
+                typed,
+                after,
+            } => effects.extend(folders::look(state, request_id, &typed, after)),
             PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
@@ -11584,6 +11610,7 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::RequestFolders { .. }
             | PaletteEffect::ReadSettings
             | PaletteEffect::Redraw => {}
         }
@@ -20480,6 +20507,7 @@ struct Executor {
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
+    folder_looks: crate::cd_folders::FolderLooks,
 }
 
 enum ModelFileJob {
@@ -20615,6 +20643,7 @@ impl Executor {
             old_conversations: crate::foreign_sessions::ForeignService::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+            folder_looks: crate::cd_folders::FolderLooks::default(),
         }
     }
 
@@ -23332,6 +23361,16 @@ fn apply<S: Screen>(
                     );
                 }
             }
+            AppEffect::CompleteDraft { from, to } => {
+                if let Some((text, caret)) = screen.complete_draft(&from, &to) {
+                    redraw |= apply(
+                        state,
+                        AppMessage::DraftSynced { text, caret },
+                        screen,
+                        executor,
+                    );
+                }
+            }
             AppEffect::ReconcileLater { ticket, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 AppMessage::QueueDone {
@@ -23953,6 +23992,7 @@ fn apply<S: Screen>(
             } => {
                 prompt_skills::spawn(executor, state, id, session_id, typed);
             }
+            AppEffect::ListFolders(look) => folders::spawn(executor, *look),
             AppEffect::ReadSettings {
                 request,
                 profile,

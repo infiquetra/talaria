@@ -850,6 +850,7 @@ no earlier folder, `/cd -` says there is no previous folder and moves nothing. L
 `/cd`, it checks the folder exists and is refused while a turn runs. `~` is your home,
 `~name` is refused, and a relative path starts from the session's folder. Talaria checks the
 folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+Tab [completes folder names](terminal-ui.md#folder-names-after-cd) after `/cd`.
 
 `/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
 through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with

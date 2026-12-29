@@ -369,6 +369,22 @@ Talaria reads the settings once, when you first search. If that fails, the list 
 and shows the commands as usual. On a [remote gateway](remote-gateways.md#which-pages-work-remotely) the list has no
 settings, and a command whose page works with the Hermes on this computer only shows that as its description.
 
+## Folder names after `/cd`
+
+Type `/cd` and a space, and the list shows the folders in the session's folder. It narrows as you
+type. `~/` starts in your home and `/` at the top; a folder whose name starts with a dot is listed
+once you have typed the dot. Files are not listed, a link to a folder is.
+
+- **Tab** takes the only folder that fits, or as much as all that fit have in common, and puts a `/`
+  behind a whole name, so you can go on into it.
+- **Enter** moves to what the line says, whatever the list shows.
+- **Up and Down** choose a row. Enter then puts it into the line, and the next Enter moves.
+
+Typing never waits for the disk. If a folder is slow to read or can't be read, the list stays empty;
+of a very big one it shows the first 500 names and says that there are more. A name with control
+characters in it is shown and not completed. For a session on another machine there is no list,
+because Talaria reads only the disk of this computer.
+
 ## At session start
 
 When a session opens or resumes, the status bar shows a count such as

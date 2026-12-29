@@ -5,13 +5,19 @@
 ## Outcomes of 2026-12-29
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
-[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers).
+[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers) and for
+[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged).
 
 ### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
 
 [Shift+X and Shift+A](../terminal-ui.md#end-or-archive-a-session) in `/resume` and `/fleet`, each after one question. The archived
 conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
 end while a turn runs, and the turn goes on. So Talaria stops the turn first.
+
+### I-143. Folder names after `/cd`
+
+[The folders that fit](../terminal-ui.md#folder-names-after-cd) stand in the list while you type. Tab completes one, Enter moves to
+what is typed. `/add-dir`, the other half of the entry, still waits for Hermes.
 
 ## Outcomes of 2026-12-28
 

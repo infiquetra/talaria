@@ -9413,6 +9413,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn complete_draft(&mut self, from: &str, to: &str) -> Option<(String, usize)> {
+        let is_same = self.composer.text() == from && !self.composer.is_collecting_burst();
+        if !is_same || self.composer.is_literal_draft() {
+            return None;
+        }
+        self.load_draft(to);
+        Some(self.reported.clone())
+    }
+
     fn clear_submitted_draft(&mut self, text: &str) -> Option<(String, usize)> {
         let snapshot = clear_queue_draft(&mut self.composer, &mut self.reported, text)?;
         self.sync_title();

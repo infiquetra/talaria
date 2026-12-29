@@ -119,6 +119,8 @@ mod capabilities_replay;
 #[path = "integration/capabilities_service.rs"]
 mod capabilities_service;
 
+#[path = "integration/cd_folders.rs"]
+mod cd_folders;
 #[path = "integration/checklist_wiring.rs"]
 mod checklist_wiring;
 

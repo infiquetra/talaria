@@ -4,6 +4,23 @@
 
 ## 2026-12-29
 
+### A folder after `/cd` is completed only when it arrives unchanged
+
+**Decision.** The list after `/cd` reads the disk on a thread of its own. A new letter replaces the look that waits, at most 50,000 names
+or two seconds of a folder are read, and an answer counts only for the text it was asked for. Each name goes through the parser of
+`/cd` before it is listed. One that would come back as something else (`-`, `~x`, a space at the end, a control character) is
+left out. No row is marked by itself: Enter moves to what is typed, and a row that the arrow keys chose fills the line first.
+
+- A network folder can hang for minutes, and a system call can't be stopped. So a hanging look keeps its thread, and at most a few
+  threads can hang; typing never waits for one.
+- A Tab that was pressed before the answer counts when it comes, but only for the same line.
+- On a remote gateway nothing is read. This disk has other folders than that machine.
+
+**Rejected.** Quotes or backslashes in the completed line: `/cd` takes the text as it is, so they would become part of the name. The
+completion of Hermes (`complete.path`): it lists files too, and it answers for the folder of the gateway.
+
+**Revisit when** Hermes completes folders for a session on another machine.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first
