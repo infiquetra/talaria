@@ -58,8 +58,8 @@ names the bound keys. S.
 
 ### Talaria in a Zellij that a person uses
 
-A machine tried it in private sessions of Zellij 0.46.0: the workspace, O, and the states of the pane. Nobody has looked at it in a Zellij
-of their own, with their keys, theme and layout. Look at the workspace, press O on a session, and leave an approval open to see how
+The owner used the inline view in Zellij 0.46.2 with v0.9.9-rc.3, without a problem. The rest a machine tried in private sessions of Zellij
+0.46.0: the workspace, O, and the states of the pane. Nobody has looked at those in a Zellij of their own, with their keys, theme and layout. Look at the workspace, press O on a session, and leave an approval open to see how
 Zellij shows it. S.
 
 ### Dashboard pages for a remote Hermes
