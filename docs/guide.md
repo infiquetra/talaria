@@ -175,7 +175,8 @@ In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, answer a
 request or attach to a Hermes session. X stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
-you to your draft.
+you to your draft. When the history of a session is too large to be sent at once,
+a peek shows its last messages.
 
 The list can also hold coding agents of other vendors, such as Codex or
 OpenCode. You can peek at them, reply, answer what they ask and stop them, but

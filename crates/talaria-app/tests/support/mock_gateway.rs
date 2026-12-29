@@ -3100,9 +3100,12 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
         // `workspace` is optional: without it the newest session of the profile opens.
         "session.resume" if params.get("latest").is_some() => (
             vec!["latest"],
-            vec!["latest", "workspace", "display_projection"],
+            vec!["latest", "workspace", "display_projection", "omit_messages"],
         ),
-        "session.resume" => (vec!["session_id"], vec!["session_id", "display_projection"]),
+        "session.resume" => (
+            vec!["session_id"],
+            vec!["session_id", "display_projection", "omit_messages"],
+        ),
         "session.list" => (
             vec!["scope", "limit"],
             vec![
@@ -4918,6 +4921,14 @@ fn handle_resume(state: &mut State, params: &Value) -> Result<Value, String> {
         }
     } else if let Some(object) = reply.as_object_mut() {
         object.remove("display_messages");
+    }
+    // Hermes: tui_gateway/contracts/sessions.py. Only the messages stay out.
+    if params.get("omit_messages") == Some(&Value::Bool(true)) {
+        reply["messages"] = json!([]);
+        reply["messages_omitted"] = json!(true);
+        if let Some(object) = reply.as_object_mut() {
+            object.remove("display_messages");
+        }
     }
     Ok(reply)
 }

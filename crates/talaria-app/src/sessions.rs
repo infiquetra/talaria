@@ -10,7 +10,7 @@ use hermes_client::Client;
 use hermes_client::liveness::ReclaimFence;
 use hermes_client::replay::{Cursor, ReplayGap};
 use hermes_client::rpc::{CallError, CallOptions};
-use hermes_contract::schemas::{AdmissionStatus, CanonicalSnapshot};
+use hermes_contract::schemas::{AdmissionStatus, CanonicalSnapshot, StoredTranscriptResult};
 use serde_json::{Map, Value, json};
 use talaria_core::attachments::Attachment;
 use talaria_core::session::{Cell, Effect, SessionState};
@@ -76,6 +76,25 @@ impl OpenedSession {
     /// Build the session from a create or resume result.
     #[must_use]
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
+        Self::with_state(snapshot, SessionState::from_snapshot)
+    }
+
+    /// Read the parts of a snapshot that was asked for without history. `page` is the newest
+    /// page of the stored transcript, or what to say in its place.
+    #[must_use]
+    pub fn without_history(
+        snapshot: CanonicalSnapshot,
+        page: Result<StoredTranscriptResult, String>,
+    ) -> Self {
+        Self::with_state(snapshot, |snapshot| {
+            SessionState::without_history(snapshot, page)
+        })
+    }
+
+    fn with_state(
+        snapshot: CanonicalSnapshot,
+        state: impl FnOnce(CanonicalSnapshot) -> SessionState,
+    ) -> Self {
         let revision = snapshot.revision;
         let execution_generation = snapshot.execution_generation;
         let effort = snapshot.info.reasoning_effort.clone();
@@ -103,7 +122,7 @@ impl OpenedSession {
         };
         let subscription_id = snapshot.subscription_id.clone();
         // The core extracts the startup report before consuming snapshot.info.
-        let mut state = SessionState::from_snapshot(snapshot);
+        let mut state = state(snapshot);
         state.forget_times_after(crate::app::latest_stored_ms());
         Self {
             state,
@@ -186,6 +205,7 @@ pub struct SessionService {
     supports_hold: bool,
     create_defaults: Option<(String, crate::models::OfferedCreateKeys)>,
     reclaim_fence: ReclaimFence,
+    omits_history: bool,
 }
 
 impl SessionService {
@@ -198,6 +218,7 @@ impl SessionService {
             supports_hold: false,
             create_defaults: None,
             reclaim_fence: ReclaimFence::default(),
+            omits_history: false,
         }
     }
 
@@ -210,6 +231,7 @@ impl SessionService {
             supports_hold: false,
             create_defaults: None,
             reclaim_fence: ReclaimFence::default(),
+            omits_history: false,
         }
     }
 
@@ -280,11 +302,33 @@ impl SessionService {
     }
 
     async fn snapshot(&self, params: Value) -> Result<OpenedSession, OpenError> {
-        let value = self
-            .call("session.resume", params, None)
-            .await
-            .map_err(open_error)?;
-        snapshot_from(value)
+        if !self.omits_history {
+            let value = self.call("session.resume", params, None).await;
+            return snapshot_from(value.map_err(open_error)?);
+        }
+        let params = without_history(params);
+        let deadline = tokio::time::Instant::now() + RECONNECT_WAIT;
+        loop {
+            match self.call("session.resume", params.clone(), None).await {
+                // The answer that was too large has ended the connection.
+                Err(CallError::NotConnected) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                value => return snapshot_from(value.map_err(open_error)?),
+            }
+        }
+    }
+
+    /// The same service for a session whose history is too large for one message. It asks for
+    /// every session without its messages, and waits for the connection to come back.
+    #[must_use]
+    pub(crate) fn omitting_history(mut self) -> Self {
+        self.omits_history = true;
+        self
+    }
+
+    pub(crate) fn omits_history(&self) -> bool {
+        self.omits_history
     }
 
     /// Create, continue, or resume. `-c` checks the session's folder against the workspace and
@@ -813,6 +857,14 @@ pub fn resume_params_latest_remote(workspace: Option<&str>) -> Value {
 #[must_use]
 pub fn resume_params_id(session_id: &str) -> Value {
     json!({"session_id": session_id.trim(), "display_projection": true})
+}
+
+/// The same resume without the stored messages. Everything else is in the answer as always, so it
+/// serves where nothing of the history is shown.
+#[must_use]
+pub fn without_history(mut params: Value) -> Value {
+    params["omit_messages"] = json!(true);
+    params
 }
 
 /// `session.detach` with exactly the session and subscription ids, which leaves the session
