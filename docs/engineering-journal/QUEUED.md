@@ -10,10 +10,8 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. Search in the text of all sessions, one line for repeated tool calls
+#### I-131. One line for repeated tool calls
 
-- **Find a session by words in its messages**, from `/resume`. Hermes has `GET /api/sessions/search`; Talaria looks at titles
-  and ids only. M.
 - **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
 
 The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).

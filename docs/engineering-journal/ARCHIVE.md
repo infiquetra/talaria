@@ -10,8 +10,14 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
-[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none) and for
+[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-131. Find a session by words in its messages
+
+The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
+stand below the titles, each with the line that it was found in. What is left of I-131 stays in [QUEUED.md](QUEUED.md#can-be-built-now).
 
 ### I-029. Stage or discard one hunk in `/changes`
 

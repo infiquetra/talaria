@@ -305,6 +305,10 @@ struct ScreenLog {
     session: Option<String>,
     restored: bool,
     masked: Vec<talaria_app::prompts::LiveMaskedTarget>,
+    /// The ids in the picker, the selected one, and what it says about the messages.
+    picker: Vec<String>,
+    picked: Option<String>,
+    picker_notes: Vec<talaria_core::directory::words::WordsNote>,
 }
 
 type Log = Arc<Mutex<ScreenLog>>;
@@ -353,6 +357,13 @@ impl Screen for Probe {
             log.draws_after_restore += 1;
         }
         log.session = view.session_id.map(str::to_string);
+        let id = |row: &talaria_core::directory::rows::DirectoryRow| row.key.session_id.clone();
+        let picker = view.picker;
+        log.picker = picker.map_or_else(Vec::new, |picker| {
+            picker.visible_rows().into_iter().map(id).collect()
+        });
+        log.picked = picker.and_then(|picker| picker.selected()).map(id);
+        log.picker_notes = picker.map_or_else(Vec::new, |picker| picker.found_notes());
         log.queue = view
             .state
             .map(|state| state.queue.view(state.turn() == &TurnState::Running));
@@ -2183,6 +2194,114 @@ async fn picker_search_reaches_the_next_stored_list() {
                 && (call.params["scope"] != "live" || call.params.get("query").is_none()))
     );
     gateway.assert_no_violations();
+}
+
+fn message_hit(id: &str) -> Value {
+    json!({
+        "session_id": id, "lineage_root": id, "id": id, "role": "user", "source": "local",
+        "snippet": "the >>>zebra<<<", "title": "Notes", "message_count": 2, "archived": false,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_picker_searches_the_messages_when_the_person_stops_typing() {
+    use talaria_core::directory::state::{PickerAction, PickerInput};
+
+    let rig = Rig::start();
+    let gateway = &rig.gateway;
+    gateway.set_search_reply(json!({"results": [message_hit("first"), message_hit("second")]}));
+    let (outcome, _) = rig
+        .drive(StartMode::New, |driver| async move {
+            driver.opened().await;
+            gateway.set_list_capabilities(&["session-list-picker-v1", "session-list-cursor-v1"]);
+            driver.submit("/resume");
+            eventually("initial picker lists", || {
+                gateway.requests("session.list").len() == 4
+            })
+            .await;
+            let picker = |input| driver.send(UserAction::Picker(input));
+            picker(PickerInput::Action(PickerAction::Search));
+            gateway.hold_search(true);
+            for letter in "zebr".chars() {
+                picker(PickerInput::Text(letter));
+            }
+            eventually("the first search", || gateway.searches().len() == 1).await;
+            // The titles answer while the search is held back, and the next letter too.
+            picker(PickerInput::Text('a'));
+            eventually("the titles", || {
+                gateway
+                    .requests("session.list")
+                    .iter()
+                    .any(|call| call.params["scope"] == "stored" && call.params["query"] == "zebra")
+            })
+            .await;
+            eventually("the second search", || gateway.searches().len() == 2).await;
+            assert!(!locked(&driver.log).picker.contains(&"first".to_owned()));
+            gateway.hold_search(false);
+            eventually("both profiles", || gateway.searches().len() == 3).await;
+            eventually("the found ones", || {
+                locked(&driver.log)
+                    .picker
+                    .ends_with(&["first".into(), "second".into()])
+            })
+            .await;
+            picker(PickerInput::Action(PickerAction::Bottom));
+            picker(PickerInput::Enter);
+            eventually("the last one", || {
+                locked(&driver.log).picked.as_deref() == Some("second")
+            })
+            .await;
+            picker(PickerInput::Escape);
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    // The newer search ended the older one before that asked the second profile.
+    let searches = gateway.searches();
+    let wanted = [
+        ("zebr", "default"),
+        ("zebra", "default"),
+        ("zebra", "fixture"),
+    ];
+    assert_eq!(searches.len(), wanted.len(), "{searches:?}");
+    for (search, (word, profile)) in searches.iter().zip(wanted) {
+        let start = format!("/api/sessions/search?q={word}&limit=100&exclude_sources=cron,");
+        assert!(search.starts_with(&start), "{search}");
+        assert!(search.ends_with(&format!("&profile={profile}")), "{search}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gateway_without_the_search_keeps_the_picker_as_it_was() {
+    use talaria_core::directory::state::{PickerAction, PickerInput};
+    use talaria_core::directory::words::WordsNote;
+
+    let rig = Rig::start();
+    let gateway = &rig.gateway;
+    let (outcome, _) = rig
+        .drive(StartMode::New, |driver| async move {
+            driver.opened().await;
+            driver.submit("/resume");
+            eventually("the lists", || gateway.requests("session.list").len() == 4).await;
+            let picker = |input| driver.send(UserAction::Picker(input));
+            picker(PickerInput::Action(PickerAction::Search));
+            picker(PickerInput::Paste("zebra".into()));
+            eventually("the quiet line", || {
+                let why = "this Hermes gateway cannot do it".to_owned();
+                locked(&driver.log).picker_notes == [WordsNote::NotSearched(why)]
+            })
+            .await;
+            picker(PickerInput::Escape);
+            eventually("the end of the search", || {
+                locked(&driver.log).picker_notes.is_empty()
+            })
+            .await;
+            picker(PickerInput::Escape);
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_eq!(gateway.searches().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

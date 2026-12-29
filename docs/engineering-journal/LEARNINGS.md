@@ -2,6 +2,35 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A search answer does not say how it found a row
+
+**Evidence.** A stock Hermes v1.1.1 in the lab with 155 conversations, asked through `/resume`. "quagga zebra", two words that no message
+has together, gave 11 rows with one of them each, and no field of the answer tells them from full hits. A message with both words 80 words
+apart was a full hit, and its text held only the first. A title that has the words came with the first prompt of the conversation as its
+text and `role: null`. "walrus", which 130 messages have, gave 100 rows and no total.
+
+**Mechanism.** Hermes joins the words with AND and asks again with OR when nothing comes back. The text is one window of 40 tokens around the
+best place. Ids and titles go into the same list as messages.
+
+**Fix.** Talaria reads from the text itself whether all words are there, drops rows without a role, and says "there may be more" at the limit.
+
+**Generalizable rule.** Before a list is given a heading, look for the rows for which the heading is false. Make them in the lab: no
+hit, half a hit, a hit of another kind, more hits than fit.
+
+## 2026-12-29 — Marks around a found word hide a credential from the scan
+
+**Evidence.** `a_credential_with_marks_in_it_is_hidden` in `crates/talaria-app/src/app/find_words/tests.rs`: a GitHub token whose second half was
+searched for arrives as `ghp_>>>…<<<`. The scan looks for the prefix with 30 letters or digits right after it, so it finds nothing in
+that text. With the marks taken out first, the line is hidden.
+
+**Mechanism.** The search cuts words at `_` and `-`, which are inside most kinds of tokens. For the same reason a cut can leave the second half
+of a token without the prefix that it is known by.
+
+**Fix.** Marks out, then the scan, then the marks again. A long word of letters and digits at a cut end is left out.
+
+**Generalizable rule.** Look for secrets in the text as it was before somebody added to it or cut it. Where that is gone, treat the ends as
+unknown.
+
 ## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
