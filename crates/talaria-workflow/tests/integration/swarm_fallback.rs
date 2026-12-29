@@ -1187,7 +1187,9 @@ async fn an_answer_without_tokens_is_a_turn() {
 /// the limit is over, or the person has signed in again.
 #[tokio::test(start_paused = true)]
 async fn a_failure_that_is_heard_of_after_the_resume_does_not_keep_the_model_closed() {
-    for (failure, resets_in) in [("rate_limit", Some(0.3)), ("auth", None)] {
+    // Long enough that a busy machine records the failure before the limit is over. One that comes
+    // later has a wrong clock to the swarm, and closes the model for a minute.
+    for (failure, resets_in) in [("rate_limit", Some(3.0)), ("auth", None)] {
         let script = script();
         let mut stops = rule("@p p", "it stopped", 0, None);
         stops.model = Some("one".into());
@@ -1203,8 +1205,9 @@ async fn a_failure_that_is_heard_of_after_the_resume_does_not_keep_the_model_clo
         let mut met = 0;
         for kill in 10..25 {
             stops.meta = json!({"failure_reason": failure});
-            if let Some(after) = resets_in {
-                stops.meta["failure_resets_at"] = json!(seconds() + after);
+            let resets_at = resets_in.map(|after| seconds() + after);
+            if let Some(at) = resets_at {
+                stops.meta["failure_resets_at"] = json!(at);
             }
             let rules = rules.iter().chain([&stops]).cloned().collect();
             let harness = swarm_run(&script, rules);
@@ -1220,7 +1223,9 @@ async fn a_failure_that_is_heard_of_after_the_resume_does_not_keep_the_model_clo
                 continue;
             }
             met += 1;
-            std::thread::sleep(Duration::from_millis(400));
+            if let Some(at) = resets_at {
+                std::thread::sleep(Duration::from_secs_f64((at - seconds()).max(0.0) + 0.01));
+            }
             harness.run_with(&script, Purse).await;
             let models = models(&harness);
             let on = |label: &str| models.iter().find(|(l, _)| l == label).unwrap().1.clone();
