@@ -20,7 +20,8 @@ Keys appear in exactly this order.
 | `model` | The model the session reported, or `null`. |
 | `cwd` | The local worktree or launch folder. On a remote, the folder Hermes reports, falling back to the explicit `--cwd` or `null` if neither is known. |
 | `worktree` | The tree this launch created, or a tree that was kept (`unknown`, or a tree the rollback guard kept); else `null`. |
-| `warnings` | Warnings that did not fail the launch, such as a fetch that fell back to the copy fetched earlier. |
+| `worktree.base_ref` | Where the tree starts: `origin/<branch>`, or `pull request #<number>` after `--base '#<number>'`. |
+| `warnings` | Warnings that did not fail the launch, such as a fetch that fell back to the copy fetched earlier, a tree with somebody else's code, empty submodules, or commands that run in another place than the tree. |
 | `error` | `{"what":"...","next_step":"..."}` for every status but `launched`; else `null`. |
 
 | Exit | `status` | Meaning |

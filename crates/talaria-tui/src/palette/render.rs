@@ -45,6 +45,11 @@ const KEY_HINT: &str =
 /// Key hints while a setting is selected.
 const SETTING_HINT: &str =
     "\u{2191}\u{2193} choose \u{b7} Tab complete \u{b7} Enter open \u{b7} Esc close";
+/// Key hints while the list offers folders for `/cd`.
+const FOLDER_HINT: &str =
+    "\u{2191}\u{2193} choose \u{b7} Tab complete \u{b7} Enter move \u{b7} Esc close";
+/// Key hints while the person has chosen a folder. Enter puts it into the line first.
+const CHOSEN_FOLDER_HINT: &str = "\u{2191}\u{2193} choose \u{b7} Enter put in \u{b7} Esc close";
 /// Key hints while the list offers skills for a word inside a prompt.
 const PROMPT_HINT: &str =
     "\u{2191}\u{2193} choose \u{b7} Tab put in \u{b7} Enter send \u{b7} Esc close";
@@ -357,6 +362,17 @@ fn draw_row(
             let text = fit(&clean(&row.name), text_width);
             buf.set_stringn(x, y, &text, text_width, style);
         }
+        RowKind::Folder => {
+            // The end of a path tells it from the next one, so a long one loses its front.
+            let text = fit_end(&clean(&row.name), text_width);
+            buf.set_stringn(
+                x,
+                y,
+                &text,
+                text_width,
+                Style::new().add_modifier(Modifier::BOLD),
+            );
+        }
         RowKind::Command | RowKind::Setting => {
             draw_command(buf, area, y, row, name_column.name(row), views, bare);
         }
@@ -457,7 +473,7 @@ fn draw_footer(buf: &mut Buffer, area: Rect, y: u16, state: &PaletteState, dim: 
     let shown = state
         .rows
         .iter()
-        .filter(|row| row.kind == RowKind::Command)
+        .filter(|row| matches!(row.kind, RowKind::Command | RowKind::Folder))
         .count();
     if area.width < HINT_MIN_WIDTH {
         let count = format!("{shown}/{}", state.total);
@@ -473,6 +489,8 @@ fn draw_footer(buf: &mut Buffer, area: Rect, y: u16, state: &PaletteState, dim: 
     let hint = match state.selected_row() {
         _ if state.in_prompt() => PROMPT_HINT,
         Some(row) if row.kind == RowKind::Setting => SETTING_HINT,
+        Some(row) if row.kind == RowKind::Folder => CHOSEN_FOLDER_HINT,
+        None if state.rows.iter().any(|row| row.kind == RowKind::Folder) => FOLDER_HINT,
         _ => KEY_HINT,
     };
     let mut count = format!("{shown} of {}", state.total);
@@ -502,6 +520,21 @@ pub(super) fn clean(text: &str) -> String {
 
 fn cell_width(text: &str) -> usize {
     UnicodeWidthStr::width(text)
+}
+
+/// `text` cut at its front with `…` so that it takes at most `max` cells.
+fn fit_end(text: &str, max: usize) -> String {
+    if cell_width(text) <= max {
+        return text.to_owned();
+    }
+    let start = text
+        .char_indices()
+        .map(|(at, ch)| at + ch.len_utf8())
+        .find(|&at| cell_width(&text[at..]) < max);
+    match start {
+        Some(at) if max > 0 => format!("\u{2026}{}", &text[at..]),
+        _ => String::new(),
+    }
 }
 
 /// `text` cut with `…` so that it takes at most `max` cells.

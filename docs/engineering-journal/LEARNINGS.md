@@ -2,6 +2,31 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A display that leaves a path out does not keep it out of the recording
+
+**Evidence.** The block of `/context` shows labels only, and its type says "without its gateway-side path". The recording of the same
+session had each full path in `events.jsonl`, in the answer of `session.context_breakdown`.
+`the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay` in
+[`redact.rs`](../../crates/hermes-client/src/redact.rs) fails without the change.
+
+**Mechanism.** The recorder sits at the wire, before any type drops a field. What the screen leaves out is still in the frame.
+
+**Generalizable rule.** When a field is too private to show, take it out where frames are recorded, and test the recording and not the
+screen.
+
+## 2026-12-29 — `git worktree add` runs the person's own hook on somebody else's code
+
+**Evidence.** Git 2.43.0, a `post-checkout` hook in the repository, and `git worktree add` of a branch with another version of the same
+hook, with `core.hooksPath` set to the relative `.githooks`. The version of the own checkout ran, in the new tree. The version of
+the branch did not. `no_hook_works_on_a_pull_request` in
+[`worktree_base.rs`](../../crates/talaria-app/tests/integration/worktree_base.rs) shows the hook at work for a branch and absent for a
+pull request.
+
+**Mechanism.** Git finds the hook from the folder where the command was started and runs it in the new one. The program is the person's
+own, but what it does there (`npm install`, a script of the project) is what the checked-out files say.
+
+**Generalizable rule.** "Our own hook" is no reason to trust a run. Ask which files it reads.
+
 ## 2026-12-29 — A prompt that Hermes took right before a stop still runs
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a second client that sends one prompt, and a stop 0 to 110 ms later: with SIGTERM to a cold

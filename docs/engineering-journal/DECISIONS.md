@@ -4,6 +4,71 @@
 
 ## 2026-12-29
 
+### An instruction file opens without a question only when three sides agree
+
+**Decision.** `/instructions` opens a file at once only if Hermes named it for this session, its own name is one that Hermes gives to
+instruction files, and the disk shows a regular file, no link, in the project or directly in the folder of this Hermes profile
+([`instructions.rs`](../../crates/talaria-app/src/instructions.rs)). For everything else a question shows the whole path, for a link the
+path it leads to. A key file (`.env`, `auth.json`, `.ssh/…` and the others that Hermes keeps from its own tools) never opens, by its
+own name or behind a link.
+
+- The path comes from a program that reads other people's repositories. `AGENTS.md` can be a link to anything.
+- The project ends at the Git repository. If that holds the person's whole home, only the session's own folder counts.
+- The file is looked at again just before the editor starts, and it must be the same one. It is the last argument of the editor,
+  and no shell reads it.
+- A yes counts only while the whole path fits on the screen.
+- `AGENTS.md` is made by the editor, not by Talaria. A person who closes the editor without saving has no empty file.
+
+**What a recording keeps.** The label and the state of each file. The path is taken out of the answer of `session.context_breakdown`
+before it is recorded, and a frame with the question in it is withheld whole, as with approval rules. A stand-in in one part of a frame
+would need a second drawing of each frame.
+
+**Rejected.** An editor inside Talaria. Reading the file to show it: then its content would be on the screen and in a recording. Rows
+for the files in the block of `/context`: that block is part of the conversation and has no selection.
+
+**Revisit when** Hermes reads changed instruction files in a running session.
+
+### A worktree with a pull request gets nothing that belongs to the person
+
+**Decision.** `--base` names a branch of `origin` or a pull request, and nothing else
+([`base.rs`](../../crates/talaria-app/src/worktree/base.rs)). Every way to write a pull request (`#7`, `pull/7/head`,
+`refs/pull/7/head`, its address) becomes the same value, and a tree that starts there
+
+- gets nothing from `.worktreeinclude`: no copies of keys and no links into the own checkout,
+- is on a new `talaria/…` branch without an upstream, so a push can't go to the pull request by accident,
+- is made without Git hooks: a `post-checkout` hook that installs packages would run what that code says, and one that links keys
+  would bring them there,
+- says that the code is somebody else's and that its instruction files steer the agent.
+
+Any other text that begins with `refs/` is refused, so no second spelling gets round these rules. An address counts only when it is of
+the repository of `origin`.
+
+**Git's answer decides.** If `origin` answered and does not have the branch, the start fails, also when an old copy is here; the line
+names the copy. The copy is used only when `origin` could not be reached. A pull request has no copy, so then it is refused. All of
+this happens before a folder, a branch or a session is made.
+
+**Rejected.** `gh pr checkout`: it needs a sign-in, and it sets the upstream. A question before the start: a script can't answer it, and
+the person has just named the pull request. Fetching submodules: their addresses come from the code that was checked out.
+
+**Revisit when** Hermes can start a session that reads no instruction files of its folder.
+
+### A folder after `/cd` is completed only when it arrives unchanged
+
+**Decision.** The list after `/cd` reads the disk on a thread of its own. A new letter replaces the look that waits, at most 50,000 names
+or two seconds of a folder are read, and an answer counts only for the text it was asked for. Each name goes through the parser of
+`/cd` before it is listed. One that would come back as something else (`-`, `~x`, a space at the end, a control character) is
+left out. No row is marked by itself: Enter moves to what is typed, and a row that the arrow keys chose fills the line first.
+
+- A network folder can hang for minutes, and a system call can't be stopped. So a hanging look keeps its thread, and at most a few
+  threads can hang; typing never waits for one.
+- A Tab that was pressed before the answer counts when it comes, but only for the same line.
+- On a remote gateway nothing is read. This disk has other folders than that machine.
+
+**Rejected.** Quotes or backslashes in the completed line: `/cd` takes the text as it is, so they would become part of the name. The
+completion of Hermes (`complete.path`): it lists files too, and it answers for the folder of the gateway.
+
+**Revisit when** Hermes completes folders for a session on another machine.
+
 ### A prompt that waits for Hermes is sent at most once, and its id decides it
 
 A restart of Hermes takes 20 to 40 seconds. A prompt that was sent in that time came back as "Hermes refused the prompt

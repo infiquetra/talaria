@@ -137,6 +137,34 @@ When the launch ends before Hermes has answered (a quit, a signal or a dropped
 connection), Hermes may have created a session in the worktree, so Talaria
 keeps it and prints the command that removes it.
 
+### Start from another branch or a pull request
+
+`--base` starts the worktree somewhere else than at the default branch. It needs `-w`:
+
+```bash
+talaria -w --base release-2
+talaria -w --base '#123'
+talaria --bg "Review this pull request" -w --base https://github.com/acme/app/pull/123
+```
+
+A branch is fetched from `origin` first. If `origin` has no branch of that name, nothing is made. If
+`origin` can't be reached, the worktree starts at the copy from the last fetch, and a warning says so.
+What the worktree holds beyond its base, which Talaria prints when you quit, is counted from this
+branch or pull request.
+
+A pull request is somebody else's code. Talaria starts at its newest commit, on a new branch
+`talaria/<name>` that follows nothing, and says two things: the instruction files in that code steer the
+agent, and nothing from `.worktreeinclude` was brought in, because that is often keys and links into
+your own checkout. Your Git hooks don't run while the worktree is made. An address must be of the
+repository that `origin` points to. No `gh` is needed.
+
+Two notices can follow. Submodules are empty in a new worktree, and the notice gives the command that fills
+them. If the profile runs its commands in another place (`ssh`, a cloud sandbox, or Docker without
+`terminal.docker_mount_cwd_to_workspace`), they do not reach the worktree on your disk, and Talaria says
+so before you write the first prompt. The session opens all the same.
+
+### What a worktree shares with your checkout
+
 A worktree is not a sandbox. A file listed in `.worktreeinclude` is copied into
 the worktree, but a folder listed there is shared with the main checkout by a
 link, so changes an agent makes inside it reach the main checkout at once. This

@@ -274,6 +274,7 @@ pub(crate) const OVERLAYS: &[&str] = &[
     "sessions",
     "processes",
     "permission_rules",
+    "instructions",
     "focus_help",
     "kanban",
     "WorkflowProgress",
@@ -305,7 +306,7 @@ pub(crate) const ACTIONS: &str =
     attachment_key attention_next cancel capabilities choice clarify close configure connect
     connectors cron delete_backward delete_forward dismiss_work_panel doctor draft_edited
     effort_scale escape failure fleet fleet_answer fleet_answer_edited fleet_open focus_menu input
-    interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
+    instructions interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
     menu_focus model_confirm model_filter_paste model_picker model_roles move_down move_left
     move_right move_up newline notice open open_in_pane open_models palette paste permission_rules picker processes
     profiles profiles_layout providers queue quit review review_paste rewind rewind_viewport
@@ -324,7 +325,7 @@ pub(crate) const MESSAGE_KINDS: &str =
     connected connection.request connection.update connectors context_done cron cron.changed
     cron_prepared disconnected display.install.done display.install.log display.lease
     display.status doctor_facts doctor_restart draft_synced effect effect_result error event
-    exported fleet fleet_open_at fleet_view foreground_key free_tier.challenge gateway
+    exported fleet fleet_open_at fleet_view folders_listed foreground_key free_tier.challenge gateway
     gateway.ready hivecode_catalog hivecode_done hivecode_notice hivecode_runs hivecode_setup input
     interrupt_done kanban kanban_prepared launch launch_tick link mcp mcp_bound memory
     message.complete message.delta message.interim message.reaction message.start moa.aggregating
@@ -352,13 +353,13 @@ const EFFECT_KINDS: &str =
     cancel_completion cancel_request capabilities cd choice clear_session clear_submitted_draft
     client_voice_cancel_capture client_voice_capture client_voice_close client_voice_finish
     client_voice_speak client_voice_stop close_link close_mcp close_side commit_cells
-    commit_checklist commit_context commit_lines commit_subagent_batch compact_request config_check
+    commit_checklist commit_context commit_lines commit_subagent_batch compact_request complete_draft config_check
     configure connect connection_opened connector_local connector_wake connectors context_read
     continue_theme_files copy_memory_setup copy_reply cron cron_frame cron_notice describe
     disconnect doctor_active_work doctor_gather doctor_post doctor_probe_after export_session
     failure_notice fetch_catalog fleet_answer fleet_foreground fleet_input fleet_peek fleet_voice_answer
-    flight_mark hivecode hivecode_save hivecode_scan install_recovered interrupt kanban
-    list_sessions load_draft mcp memory model_roles models mutate notice offer_draft
+    flight_mark hivecode hivecode_save hivecode_scan install_recovered instructions interrupt kanban
+    list_folders list_sessions load_draft mcp memory model_roles models mutate notice offer_draft
     open_branch_child open_fleet_view_at permissions prepare_cron prepare_kanban prepare_mcp
     profiles prompts_changed providers queue quit read_saved_models reconcile_later record_submit recover redraw
     refresh refresh_theme_profile rename_row report_pane report_seat request request_completion

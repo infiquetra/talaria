@@ -36,14 +36,6 @@ when no message has its `input_id`. S.
 
 Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
 
-#### I-143. Folder names after `/cd`
-
-Tab completes a folder. S to M.
-
-#### I-091. Open the instruction files of a session in your editor
-
-Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
-
 #### I-036. Mark what finished while Talaria was closed
 
 Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
@@ -69,11 +61,6 @@ routes, and Talaria shows none of them. M.
 #### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
 
 Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
-
-#### I-151. Worktrees from another branch or a pull request
-
-`--base`, a notice when submodule folders are empty, and a warning when the terminal backend can't work in the worktree. S each.
-Isolation inside a remote backend [waits for Hermes](#i-151-a-worktree-inside-a-remote-backend).
 
 #### I-050. Zellij: an automatic test of the full-screen workspace
 

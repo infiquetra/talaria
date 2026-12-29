@@ -183,6 +183,11 @@ pub enum ScreenInput {
         op: u64,
         result: talaria_core::memory::LearnedEdit,
     },
+    /// The external editor closed an instruction file. It worked on the file itself.
+    InstructionsEdited {
+        generation: u64,
+        result: talaria_core::instructions::Edited,
+    },
     /// The same for one text of a swarm charter.
     SwarmCharterEdited {
         target: swarm_charter::EditorTarget,
@@ -222,6 +227,8 @@ enum Overlay {
     Processes,
     /// The private saved approval rules and removal review.
     PermissionRules,
+    /// The instruction files of the session.
+    Instructions,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -264,6 +271,7 @@ impl Overlay {
             Self::Agents => "agents",
             Self::Processes => "processes",
             Self::PermissionRules => "permission_rules",
+            Self::Instructions => "instructions",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -3012,6 +3020,7 @@ impl<W: io::Write> TuiScreen<W> {
         let view_open = overlay_open
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3121,6 +3130,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
+            && view.instructions.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -4360,7 +4370,11 @@ impl<W: io::Write> TuiScreen<W> {
             };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
-                Event::Paste(_) if view.permission_rules.is_some() || view.flight_why.is_some() => {
+                Event::Paste(_)
+                    if view.permission_rules.is_some()
+                        || view.instructions.is_some()
+                        || view.flight_why.is_some() =>
+                {
                     None
                 }
                 Event::Paste(text) => Some(flight_paste_input(
@@ -4395,6 +4409,7 @@ impl<W: io::Write> TuiScreen<W> {
         match () {
             _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
+            _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -4898,6 +4913,23 @@ impl<W: io::Write> TuiScreen<W> {
                         || review_fits(rules, self.terminal.screen_area())
                 })
                 .map(UserAction::PermissionRules)
+                .into_iter()
+                .collect();
+        }
+        if let Some(page) = view.instructions
+            && !matches!(event, Event::Resize(..))
+        {
+            use talaria_core::instructions::{InstructionsInput, InstructionsKey};
+            use talaria_tui::instructions_view::{handle_key, question_fits};
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            // A yes counts only for a path that is on the screen whole.
+            return handle_key(Key::from(raw))
+                .filter(|key| {
+                    *key != InstructionsKey::Yes || question_fits(page, self.terminal.screen_area())
+                })
+                .map(|key| UserAction::Instructions(InstructionsInput::Key(key)))
                 .into_iter()
                 .collect();
         }
@@ -6931,6 +6963,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         flight.private_frame = masked
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some_and(|page| page.shows_a_path())
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
@@ -7364,6 +7397,47 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         None
     }
 
+    fn edit_instructions(
+        &mut self,
+        generation: u64,
+        target: talaria_core::instructions::Target,
+    ) -> Option<String> {
+        use talaria_core::instructions::Edited;
+        let template = self.config.editor.open_command.clone();
+        let argv = if template.trim().is_empty() {
+            match editor::resolve_editor(
+                Some(&self.config.editor.command),
+                &|key| std::env::var(key).ok(),
+                &executable_on_path,
+            ) {
+                Ok(argv) => argv,
+                Err(editor::EditorError::Parse(reason)) => {
+                    return Some(editor::parse_notice(&reason));
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            ));
+        }
+        let sender = self.sender.clone();
+        let edited = tokio::task::spawn_blocking(move || {
+            talaria_app::instructions::edit(&target, &argv, &template)
+        });
+        tokio::spawn(async move {
+            let result = edited
+                .await
+                .unwrap_or_else(|_| Edited::Failed("The editor stopped unexpectedly.".into()));
+            let _ = sender.send(ScreenInput::InstructionsEdited { generation, result });
+        });
+        None
+    }
+
     fn edit_hivecode_plan_field(
         &mut self,
         request: talaria_app::hivecode_plan::EditorRequest,
@@ -7636,6 +7710,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
             | ScreenInput::LearnedEdited { .. }
+            | ScreenInput::InstructionsEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 self.learned_folder = None;
@@ -7769,6 +7844,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::PermissionRules);
+        if let Some(page) = view.instructions {
+            self.open_overlay(Overlay::Instructions);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                talaria_tui::instructions_view::render(page, area, buf, &self.theme.views);
+            });
+            return;
+        }
+        self.close_overlay(Overlay::Instructions);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -9430,6 +9513,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn complete_draft(&mut self, from: &str, to: &str) -> Option<(String, usize)> {
+        let is_same = self.composer.text() == from && !self.composer.is_collecting_burst();
+        if !is_same || self.composer.is_literal_draft() {
+            return None;
+        }
+        self.load_draft(to);
+        Some(self.reported.clone())
+    }
+
     fn clear_submitted_draft(&mut self, text: &str) -> Option<(String, usize)> {
         let snapshot = clear_queue_draft(&mut self.composer, &mut self.reported, text)?;
         self.sync_title();
@@ -9990,6 +10082,13 @@ fn finish_editor_return(
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
             )]
+        }
+        ScreenInput::InstructionsEdited { generation, result } => {
+            use talaria_core::instructions::InstructionsInput;
+            vec![UserAction::Instructions(InstructionsInput::Edited {
+                generation,
+                result,
+            })]
         }
         ScreenInput::LearnedEdited { op, result } => {
             use talaria_core::memory::{LearnedInput, MemoryInput};
@@ -17897,6 +17996,144 @@ mod tests {
     #[test]
     fn permission_rules_modal_preserves_draft_and_scrubs_rule_text() {
         check_permission_recording(true);
+    }
+
+    /// The page keeps the draft, only its question is private, and a yes needs the whole path.
+    #[test]
+    fn the_path_of_an_instruction_file_is_in_no_recording() {
+        use talaria_app::app::Screen;
+        use talaria_app::config::FlightSettings;
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::context::breakdown::FileStatus;
+        use talaria_core::instructions::{
+            Files, InstructionFile, InstructionsInput, Phase, Place, Question, Reason, Standing,
+            Target, Verdict,
+        };
+        const PATH: &str = "/home/private-path-canary/AGENTS.md";
+
+        let folder = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            folder.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &settings));
+
+        let snapshot = serde_json::from_value(json!({
+            "session_id": "s", "stored_session_id": "stored", "messages": [],
+            "message_count": 0, "running": false, "authority_epoch": 1,
+            "replay_epoch": "epoch-1", "last_sequence": 0, "subscription_id": "sub",
+            "revision": 1, "execution_generation": 1, "pending": [], "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .unwrap();
+        let mut state = AppState::new("instructions-cast");
+        let opened = OpenedSession::from_snapshot(snapshot);
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        let answer = |input| AppMessage::User(UserAction::Instructions(input));
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/instructions".into())),
+        );
+        let generation = state.view().instructions.unwrap().generation();
+        let result = Ok(Files {
+            place: Place::Here,
+            is_read: true,
+            files: vec![InstructionFile {
+                label: "the-label.md".into(),
+                path: Some(PATH.into()),
+                tokens: None,
+                standing: Standing::Known(FileStatus::Loaded),
+            }],
+            can_create: false,
+        });
+        update(
+            &mut state,
+            answer(InstructionsInput::Read { generation, result }),
+        );
+        screen.load_draft("preserve my draft");
+        let mut press = |state: &mut AppState, code| {
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            let actions = screen.input(
+                super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+                    code,
+                    KeyModifiers::NONE,
+                ))),
+                &state.view(),
+                Instant::now(),
+            );
+            for action in actions {
+                update(state, AppMessage::ForegroundKey(action));
+            }
+            assert_eq!(screen.composer.text(), "preserve my draft");
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            screen.flight.as_ref().unwrap().private_frame
+        };
+        assert!(!press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Enter);
+        let ask = |state: &mut AppState, path: String| {
+            let generation = state.view().instructions.unwrap().generation();
+            let verdict = Verdict::Ask(Question {
+                reason: Reason::Outside,
+                target: Target {
+                    path: path.into(),
+                    name: "the-label.md".into(),
+                    identity: None,
+                },
+            });
+            update(
+                state,
+                answer(InstructionsInput::Checked {
+                    generation,
+                    verdict,
+                }),
+            );
+        };
+        ask(&mut state, format!("{PATH}/{}", "x".repeat(9_000)));
+        assert!(press(&mut state, KeyCode::Char('y')));
+        assert!(matches!(
+            state.view().instructions.unwrap().phase(),
+            Phase::Question(_)
+        ));
+        assert!(!press(&mut state, KeyCode::Char('n')));
+        press(&mut state, KeyCode::Enter);
+        ask(&mut state, PATH.to_owned());
+        assert!(press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Char('y'));
+        assert_eq!(state.view().instructions.unwrap().phase(), &Phase::Editing);
+
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, manifest) = flight_recorder::query::select(folder.path(), None).unwrap();
+        let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+        let read = |file| std::fs::read_to_string(recording.dir.join(file)).unwrap();
+        assert!(!read("events.jsonl").contains("canary"));
+        assert!(!read("terminal.cast").contains("canary"));
     }
 
     fn exercise_permission_rules<W: std::io::Write>(

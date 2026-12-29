@@ -7,6 +7,8 @@
 
 mod approval_news;
 pub mod choice;
+mod folders;
+mod instructions;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -302,6 +304,8 @@ pub enum UserAction {
     Settings(talaria_core::settings::SettingsInput),
     /// A fixed key of the saved approval rules view.
     PermissionRules(RulesKey),
+    /// A key of the instruction files page, or an answer for it.
+    Instructions(talaria_core::instructions::InstructionsInput),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -560,6 +564,7 @@ pub struct View<'a> {
     pub connectors_filtering: bool,
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
+    pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -813,6 +818,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
     ) -> Option<String> {
         Some("The external editor is unavailable.".into())
     }
+    /// Hand the terminal to the external editor for an instruction file, which it opens itself.
+    /// What came of it returns as an input; a reason why it did not open is returned at once.
+    fn edit_instructions(
+        &mut self,
+        _generation: u64,
+        _target: talaria_core::instructions::Target,
+    ) -> Option<String> {
+        Some("The external editor is unavailable.".into())
+    }
     /// Hand the terminal to the external editor for one Hyper plan field. A result that is
     /// known at once is returned with its target; an asynchronous one returns as an input.
     fn edit_hivecode_plan_field(
@@ -985,6 +999,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// is empty and no edit is open; the transcript already shows it (#232).
     fn offer_draft(&mut self, text: &str) {
         let _ = text;
+    }
+    /// Put `to` into the composer only if it holds `from` and nothing newer.
+    fn complete_draft(&mut self, _from: &str, _to: &str) -> Option<(String, usize)> {
+        None
     }
     /// Clear a submitted draft only if the composer still contains that text.
     fn clear_submitted_draft(&mut self, _text: &str) -> Option<(String, usize)> {
@@ -1517,6 +1535,8 @@ pub struct AppState {
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
     permission_rules: RulesState,
+    /// The page of the instruction files.
+    instructions: Box<instructions::Page>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1931,6 +1951,7 @@ impl AppState {
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
             permission_rules: RulesState::default(),
+            instructions: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2080,6 +2101,7 @@ impl AppState {
                 .map(|_| self.memory.view(Instant::now())),
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
+            instructions: self.instructions.view(),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -3001,6 +3023,11 @@ pub enum AppMessage {
         id: u64,
         result: Result<Value, talaria_core::commands::outcome::ErrorView>,
     },
+    /// The folders that fit behind `/cd`, for one look.
+    FoldersListed {
+        request_id: u64,
+        listing: Box<talaria_core::commands::folders::FolderListing>,
+    },
     /// The settings that the slash list searches. `None` when they could not be read.
     SettingsRead {
         request: u64,
@@ -3594,6 +3621,8 @@ pub enum AppEffect {
         kind: talaria_core::memory::LearnedKind,
         text: talaria_core::memory::LearnedText,
     },
+    /// A request of the instruction files page.
+    Instructions(talaria_core::instructions::InstructionsEffect),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -3643,6 +3672,13 @@ pub enum AppEffect {
     },
     /// Drop the pending completion request.
     CancelCompletion,
+    /// Look on this computer's disk for the folders that fit behind `/cd`.
+    ListFolders(Box<crate::cd_folders::FolderLook>),
+    /// Put `to` into the composer while it still holds `from`.
+    CompleteDraft {
+        from: String,
+        to: String,
+    },
     /// Open the side connection and list the sessions.
     ListSessions {
         generation: u64,
@@ -5340,7 +5376,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    if let Some(text) = closed {
+    for text in closed.into_iter().chain(instructions::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -6696,6 +6732,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::SettingsRead { request, index } => {
             settings_search::arrived(state, request, index)
         }
+        AppMessage::FoldersListed {
+            request_id,
+            listing,
+        } => folders::arrived(state, request_id, *listing),
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::TurnReceipt {
             session_id,
@@ -7614,7 +7654,16 @@ fn commit_context_block(state: &mut AppState, block: ContextBlock) -> Vec<AppEff
 
 /// A local command's answer came back: the block waits for the turn to end.
 fn context_done(state: &mut AppState, block: ContextBlock) -> Vec<AppEffect> {
-    commit_context_block(state, block)
+    let has_files =
+        matches!(&block, ContextBlock::Breakdown { breakdown, .. } if !breakdown.files.is_empty());
+    let mut effects = commit_context_block(state, block);
+    // A block that waits for the end of a turn comes later than this line would.
+    if has_files && !effects.is_empty() {
+        effects.push(notice_lines(
+            "/instructions lists these files and opens one in your editor.",
+        ));
+    }
+    effects
 }
 
 /// A compaction call's answer came back.
@@ -9522,6 +9571,9 @@ fn local_effect(
     if action == LocalAction::Doctor {
         return open_doctor(state);
     }
+    if action == LocalAction::Instructions {
+        return instructions::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -10687,6 +10739,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Configure(input) => configure_input(state, *input, None),
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
+        UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -11478,6 +11531,11 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::RequestFolders {
+                request_id,
+                typed,
+                after,
+            } => effects.extend(folders::look(state, request_id, &typed, after)),
             PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
@@ -11618,6 +11676,7 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::RequestFolders { .. }
             | PaletteEffect::ReadSettings
             | PaletteEffect::Redraw => {}
         }
@@ -20427,7 +20486,21 @@ async fn open_session(
     };
     let opened = confirm_in_tree(connection, &service, opened, tree).await?;
     // Said only now that the gateway has confirmed the folder.
-    let notice = crate::launch::worktree_notice(&tree.path, &tree.branch);
+    let mut notice = if crate::worktree::is_pull_request(&tree.base_ref) {
+        crate::launch::foreign_worktree_notice(&tree.path, &tree.branch, &tree.base_ref)
+    } else {
+        crate::launch::worktree_notice(&tree.path, &tree.branch)
+    };
+    let elsewhere = crate::worktree::place::warning(
+        opened.state.terminal_backend(),
+        connection.home.as_deref(),
+        &connection.profile_name,
+    )
+    .await;
+    if let Some(warning) = elsewhere {
+        notice.push(' ');
+        notice.push_str(&warning);
+    }
     Ok((service, opened, Some(notice)))
 }
 
@@ -20571,6 +20644,7 @@ struct Executor {
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
+    folder_looks: crate::cd_folders::FolderLooks,
 }
 
 enum ModelFileJob {
@@ -20706,6 +20780,7 @@ impl Executor {
             old_conversations: crate::foreign_sessions::ForeignService::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+            folder_looks: crate::cd_folders::FolderLooks::default(),
         }
     }
 
@@ -23420,6 +23495,16 @@ fn apply<S: Screen>(
                     );
                 }
             }
+            AppEffect::CompleteDraft { from, to } => {
+                if let Some((text, caret)) = screen.complete_draft(&from, &to) {
+                    redraw |= apply(
+                        state,
+                        AppMessage::DraftSynced { text, caret },
+                        screen,
+                        executor,
+                    );
+                }
+            }
             AppEffect::ReconcileLater { ticket, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 AppMessage::QueueDone {
@@ -23840,6 +23925,9 @@ fn apply<S: Screen>(
                         .send(AppMessage::User(UserAction::Memory(input)));
                 }
             }
+            AppEffect::Instructions(effect) => {
+                instructions::run(effect, state, executor, screen);
+            }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),
@@ -24041,6 +24129,7 @@ fn apply<S: Screen>(
             } => {
                 prompt_skills::spawn(executor, state, id, session_id, typed);
             }
+            AppEffect::ListFolders(look) => folders::spawn(executor, *look),
             AppEffect::ReadSettings {
                 request,
                 profile,
@@ -26307,6 +26396,7 @@ enum TreeCreate {
 struct TreeOpening {
     path: PathBuf,
     branch: String,
+    base_ref: String,
     create: tokio::sync::watch::Sender<TreeCreate>,
 }
 
@@ -26331,6 +26421,7 @@ impl LaunchTree {
         let opening = TreeOpening {
             path: record.path.clone(),
             branch: record.branch.clone(),
+            base_ref: record.base_ref.clone(),
             create,
         };
         let tree = Self {
