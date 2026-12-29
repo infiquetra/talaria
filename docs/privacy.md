@@ -50,6 +50,8 @@ Other destinations depend on what you choose to do.
   signed-in `gh` to look up pull requests by repository and branch. A push or
   draft pull request can publish work. Avoid those actions and views to skip
   these requests.
+- **See what sessions have cost.** While the fleet view is open, Talaria asks your own Hermes gateway for its list of
+  sessions, which has their costs. It asks when the view opens and after a turn has ended. Nothing goes to anybody else.
 - **Post a review.** `talaria workflow post-review` uses `gh` to read the pull
   request, its reviews and its changed files, and the name of your account.
   After you type `yes` it sends the text it has shown you: the findings that AI

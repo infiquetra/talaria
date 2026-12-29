@@ -291,6 +291,11 @@ never seen, keeps its row, named `talaria workflow run <script>` or `talaria wor
 JSON event, reads as the event and its label (`scheduler queued · fix-1`) instead of raw JSON.
 Every other background process row is unchanged.
 
+When a background process or a `/bg` task ends by itself, an alert tells you, by the
+[lists of `[notifications]`](configuration.md#notifications). It names the program, for example `cargo test ended with 1`,
+and nothing else of the command line. A process that you stopped gives none. If Hermes then starts a turn to report the
+end, that turn doesn't alert a second time.
+
 The model's thinking is drawn as one dim line per reasoning block. While a block streams, the
 line counts its lines in place, for example `∴ thinking… (+12 lines, Ctrl+O to view)`. When it
 ends, the line says how long it took, `∴ thought for 12s (+34 lines, Ctrl+O to view)`, or only
