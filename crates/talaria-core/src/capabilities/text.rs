@@ -475,6 +475,7 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::AlreadyUpdated=>format!("{n} is still at {}. Press u to look again.",clean(&a.from)),
         CapText::LookFailed=>format!("Talaria could not look for updates: {message}. Press u to try again."),
         CapText::NewerCommit=>format!("Hermes installed another version than the one it asked about: {} instead of {}.",clean(&a.to),clean(&a.from)),
+        CapText::RightsMoveOnThere=>"If the catalog has a newer version by then, Hermes takes that one.".into(),
         CapText::RightsMoveOn=>"If the catalog has a newer version by then, Hermes takes that one. Talaria reads the rights again afterwards.".into(),
         CapText::NoSources=>"This gateway does not list the sources of its skill hub, so a search goes to all of them.".into(),
     }

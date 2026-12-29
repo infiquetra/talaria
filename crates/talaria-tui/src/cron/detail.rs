@@ -109,13 +109,17 @@ pub(super) fn draw(view: &DetailView, area: Rect, buf: &mut Buffer, views: &View
             "No runs yet.",
             views.style(t::LIST_EMPTY, Style::default()),
         ),
-        RunsView::Unavailable(text) => put(
-            buf,
-            area,
-            row,
-            text,
-            views.style(t::CRON_WARNING, Style::default()),
-        ),
+        RunsView::Unavailable(text) => {
+            let below = Rect {
+                y: area.y.saturating_add(row),
+                height: area.height.saturating_sub(row),
+                ..area
+            };
+            Paragraph::new(sanitize(text).into_owned())
+                .style(views.style(t::CRON_WARNING, Style::default()))
+                .wrap(Wrap { trim: false })
+                .render(below, buf);
+        }
         RunsView::Failed(text) => put(
             buf,
             area,

@@ -18,11 +18,77 @@ begun with, and nobody had to say so.
 **Generalizable rule.** When a value starts to change in the middle of something, look at everything that reads it at the end and
 means the beginning.
 
+## 2026-12-28 — The cost in a turn's receipt is the cost of all turns so far
+
+**Evidence.** Three turns against stock Hermes v1.1.1 with a scripted model of a known price. They cost 0.106, 0.318 and 0.105 US dollars.
+The receipts said 0.106, 0.424 and 0.529, and `talaria -p` with a stream of two equal turns prints 0.212 for the second.
+`each_finished_turn_shows_its_own_cost` in `crates/talaria-app/tests/integration/turn_receipts.rs` has three such turns.
+
+**Mechanism.** A receipt has two counts side by side. `usage` belongs to the turn. The tokens and the cost in `result` are read from the agent,
+which adds up since it was built. Both are right in the first turn, so a test with one turn can't tell them apart. After a model
+change or a restart the total starts again, and a difference of two totals is then as wrong as the total.
+
+**Generalizable rule.** Test a figure that a service gives "for this turn" with three turns of different size. Two equal ones can hide a
+total, and one always does.
+
+## 2026-12-28 — A new message draws the screen even when it changed nothing
+
+**Evidence.** A look at the theme file after a key press found the same text and changed nothing. The screen was drawn once more
+all the same: 11 draws where `a_changed_file_shows_after_the_next_key_and_not_before` in
+[`theme_file_watch.rs`](../../crates/talaria-app/tests/integration/theme_file_watch.rs) allows 10. The state was right, so only
+the count of the draws showed it.
+
+**Mechanism.** `update_message` in [`app.rs`](../../crates/talaria-app/src/app.rs) begins with a list of the messages that do not
+draw. Every message that is not in it draws, whatever its handler returns.
+
+**Generalizable rule.** Put a message that can end without a change into that list, return `Redraw` where something did change, and
+count the draws in its test.
+
+## 2026-12-28 — What works on a remote may work only because it asks this computer
+
+**Evidence.** Two stock Hermes v1.1.1 in one room, the second as a saved remote, and a listener before the first. Opening every page
+on the remote sent the first one 50 requests, among them `PUT /api/skills/toggle`, `PUT …/enabled` for a tool server that
+only the second one has, and `POST /api/providers/validate` with a key typed for the second. Closing that way showed what had
+leaned on it: `/providers` could no longer replace the key of a provider that is ready. Hermes names `auth_type` and `key_env`
+only for a provider that is not ready, and the page had taken both from the key list of this computer.
+`a_key_for_the_remote_is_never_checked_here` in
+[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. With
+`auth_type` and `key_env` in every row, as a mock would have them, it passes without the repair.
+
+**Mechanism.** The two halves of a page used two connections, and only one followed the person's choice of a host.
+
+**Generalizable rule.** Before you close a wrong way, list what came through it, and test the rest with answers copied from the
+real peer.
+
+## 2026-12-28 — A mark at the end of a row is the first thing that a fixed width cuts
+
+**Evidence.** With a remote chosen, "Gateway health check" was off and gave its reason, but its row in the menu read
+"Gateway health check (disa" at 120 columns and "Ga" at 60. "Next waiting request" and "Talaria settings" had lost the end
+of the mark too, while "Fleet" and the voice entries were whole. `every_entry_that_is_off_carries_its_whole_mark_at_every_width` in
+[`menu_actions.rs`](../../crates/talaria-tui/tests/integration/menu_actions.rs) fails without the fix.
+
+**Mechanism.** A dropdown was 30 columns wide, or less at the right edge of the window. The tests asked for `enabled` and for the
+reason in the data of an entry, and never looked at the row that is drawn.
+
+**Generalizable rule.** Test a mark in the drawn row of every entry and at every width, and let the name give way before the mark.
+
+## 2026-12-28 — Hermes does two things over its web address that it can't do over the connection
+
+**Evidence.** Stock Hermes v1.1.1 over the session socket. `skills.manage` with `search` answers `5024`,
+"'SkillMeta' object has no attribute 'describe'", as soon as it finds a skill, and an empty list when it finds none.
+`model.disconnect` for `openrouter` answers `4005 no credentials found` while the key is in the profile's `.env`, and
+`model.save_key` answers `4002 unknown provider`.
+
+**Mechanism.** The search formats its results with a method that belongs to another class. OpenRouter is not in the table of
+providers that both key methods read. The web routes have their own code for both.
+
+**Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
+
 ## 2026-12-28 — A list of suggestions shows a command before it is typed
 
 **Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
-`/memory-settings` never opened. With 12 copies at once on four busy cores, 4 of 72 runs failed in the same way. The screen had
-the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+`/memory-settings` never opened. On a busy computer 12 of 122 runs failed in the same way, and none of 122 with the fix. The
+screen had the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
 
 **Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
 suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then

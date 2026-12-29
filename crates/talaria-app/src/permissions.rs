@@ -21,6 +21,7 @@ use talaria_core::settings::FailReason;
 use tokio::sync::OnceCell;
 
 use crate::appearance::gateway_line;
+use crate::local_hermes::LocalHermes;
 use crate::settings::SettingsService;
 
 /// How long one permissions call waits for Hermes.
@@ -35,7 +36,7 @@ const BYPASS_KEY: &str = "yolo";
 /// Runs the permissions reducer's read and write effects.
 pub struct PermissionsService {
     client: Arc<Client>,
-    home: Option<std::path::PathBuf>,
+    local: Option<LocalHermes>,
     settings: OnceCell<Arc<SettingsService>>,
 }
 
@@ -44,13 +45,14 @@ impl PermissionsService {
     pub fn new(client: Arc<Client>) -> PermissionsService {
         PermissionsService {
             client,
-            home: None,
+            local: None,
             settings: OnceCell::new(),
         }
     }
 
-    pub(crate) fn with_home(mut self, home: std::path::PathBuf) -> Self {
-        self.home = Some(home);
+    /// The saved rules are read and written through `local`.
+    pub(crate) fn with_local(mut self, local: LocalHermes) -> Self {
+        self.local = Some(local);
         self
     }
 
@@ -111,8 +113,8 @@ impl PermissionsService {
         let settings = self
             .settings
             .get_or_try_init(|| async {
-                let home = self.home.clone().ok_or(())?;
-                crate::settings::discover_service(home).await.ok_or(())
+                let local = self.local.as_ref().ok_or(())?;
+                crate::settings::discover_service(local).await.ok_or(())
             })
             .await;
         let Ok(settings) = settings else {

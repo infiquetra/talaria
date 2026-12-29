@@ -14,6 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
 use crate::app::{AppEffect, AppMessage, AppState, LinkView, notice_lines};
+use crate::local_hermes::LocalHermes;
 
 const UNAVAILABLE: &str = "This Hermes gateway does not offer hand-off to a messaging platform (Hermes v0.23.2 or newer does).";
 const NO_LIST: &str = "Could not list messaging platforms. Try /handoff <platform> directly.";
@@ -278,9 +279,9 @@ fn refusal(error: CallError) -> String {
     }
 }
 
-async fn list_platforms(home: std::path::PathBuf, profile: String, client: Client) -> String {
+async fn list_platforms(local: LocalHermes, profile: String, client: Client) -> String {
     let Some(service) =
-        crate::connectors::discover_service(home, &profile, client, Default::default()).await
+        crate::connectors::discover_service(&local, &profile, client, Default::default()).await
     else {
         return NO_LIST.into();
     };
@@ -301,12 +302,8 @@ async fn list_platforms(home: std::path::PathBuf, profile: String, client: Clien
 }
 
 #[inline(never)]
-pub(crate) fn spawn(
-    state: &mut AppState,
-    remote: bool,
-    work: Work,
-    sender: UnboundedSender<AppMessage>,
-) {
+pub(crate) fn spawn(state: &mut AppState, work: Work, sender: UnboundedSender<AppMessage>) {
+    let local = state.local_hermes();
     let Some(watch) = state
         .handoff
         .as_mut()
@@ -316,7 +313,6 @@ pub(crate) fn spawn(
     };
     let session_id = watch.session.clone();
     let profile = watch.profile.clone();
-    let home = state.hermes_home.clone();
     let client = state
         .service
         .as_ref()
@@ -332,9 +328,9 @@ pub(crate) fn spawn(
                 return;
             }
             match work.call {
-                Call::List if remote => Ok(Answer::Platforms(NO_LIST.into())),
+                Call::List if !local.is_open() => Ok(Answer::Platforms(NO_LIST.into())),
                 Call::List => Ok(Answer::Platforms(
-                    list_platforms(home, profile, client).await,
+                    list_platforms(local, profile, client).await,
                 )),
                 Call::Request(platform) => client
                     .call::<handoff_request::Marker>(handoff_request::Params {

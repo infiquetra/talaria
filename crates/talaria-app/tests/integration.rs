@@ -463,6 +463,9 @@ mod theme_file_load;
 #[path = "integration/theme_file_parse.rs"]
 mod theme_file_parse;
 
+#[path = "integration/theme_file_watch.rs"]
+mod theme_file_watch;
+
 #[path = "integration/tool_replay.rs"]
 mod tool_replay;
 
@@ -471,6 +474,9 @@ mod hivecode_app;
 
 #[path = "integration/interrupt_confirm.rs"]
 mod interrupt_confirm;
+
+#[path = "integration/turn_receipts.rs"]
+mod turn_receipts;
 
 #[path = "integration/vim_routing.rs"]
 mod vim_routing;

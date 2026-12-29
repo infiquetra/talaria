@@ -55,6 +55,11 @@ pub struct BrowseView<'a> {
     pub current: Option<&'a str>,
 }
 
+/// The mark on the rows of the model that Talaria starts new sessions with. The details say it
+/// in a sentence, because a profile can have the same word for a name.
+pub const NEW_SESSIONS_MARK: &str = "default";
+const NEW_SESSIONS_LINE: &str = "New sessions start with this model.";
+
 /// What the list knows about one row beyond what it paints.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RowFacts {
@@ -64,6 +69,8 @@ pub struct RowFacts {
     pub unavailable: bool,
     /// The row sits in the Recent group, above the provider that lists the same route.
     pub recent: bool,
+    /// Talaria starts new sessions of this profile with the model.
+    pub new_sessions: bool,
 }
 
 /// What Hermes last reported about the route the session is using.
@@ -79,6 +86,24 @@ pub struct BrowseRows {
     pub rows: Vec<PickerRow>,
     pub facts: Vec<RowFacts>,
     pub counts: BrowseCounts,
+}
+
+impl BrowseRows {
+    /// Mark every row of the model that new sessions start with. The mark is a row's badge only
+    /// when it has no other.
+    pub(super) fn mark_new_sessions(&mut self, provider: &str, model: &str) {
+        for (row, facts) in self.rows.iter_mut().zip(&mut self.facts) {
+            if row.key.as_ref().and_then(RowKey::route) != Some((provider, model)) {
+                continue;
+            }
+            facts.new_sessions = true;
+            if row.badges.is_empty() {
+                row.badges.push(NEW_SESSIONS_MARK.into());
+            } else {
+                row.tags.insert(0, NEW_SESSIONS_MARK.into());
+            }
+        }
+    }
 }
 
 pub(super) fn same_route(left: &RowKey, right: &RowKey) -> bool {
@@ -340,7 +365,7 @@ fn route_row(row: CatalogRow, key: RowKey) -> (PickerRow, RowFacts) {
         offers_effort: !row.badges.iter().any(|b| b == EFFORT_NOT_OFFERED),
         not_listed: row.badges.iter().any(|b| b == "not listed"),
         unavailable: row.badges.iter().any(|b| b == "unavailable"),
-        recent: false,
+        ..RowFacts::default()
     };
     let badge = if facts.not_listed {
         "not listed".into()
@@ -432,6 +457,9 @@ pub(super) fn details(
     let mut lines = Vec::new();
     if unknown {
         lines.push("Outcome unknown; reloading".into());
+    }
+    if facts.new_sessions {
+        lines.push(NEW_SESSIONS_LINE.into());
     }
     let metadata = catalog
         .metadata

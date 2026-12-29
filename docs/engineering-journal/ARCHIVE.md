@@ -17,7 +17,10 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [councils](DECISIONS.md#a-council-leaves-one-receipt-at-the-end-of-its-turn), for
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
+[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
+[theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
+[the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null), for
 [another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none) and for
 [the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer).
@@ -27,6 +30,30 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 The status line [follows a change that was made outside the window](../terminal-ui.md#when-approvals-change-somewhere-else) within
 seconds, and a change to `off` is said once in the conversation. A refusal names the administrator who manages the mode. Hermes reports
 neither a changed bypass nor a mode that is pinned while it runs: that is in [QUEUED.md](QUEUED.md#i-071-six-more).
+
+### I-011, the rest. "More above" and "more below" in the session picker
+
+The session picker says [which rows are on the screen](../guide.md#your-first-session) when some are hidden, for Hermes, Claude Code and
+Codex. It counts sessions, not headings, and a `+` says that there are pages that are not loaded.
+
+### I-022. The saved model in the model picker
+
+Each row of [the model that new sessions start with](../terminal-ui.md#the-model-of-new-sessions) says `default`, and its details say
+it in a sentence.
+
+### I-013. A changed theme file shows by itself
+
+[The next key press shows it](../themes.md#when-the-file-changes). There is no watcher and no timer. A start with a disk that does not
+answer goes on after two seconds; before, the screen stayed empty.
+
+### Restyle the model-roles route picker with the shared frame
+
+[The picker in `/models`](../model-roles.md#keys) has the filter, the details, the scroll marks and the two lines of keys of the model picker.
+Esc now goes back from the models to the providers before it closes.
+
+### I-169. Status command input, version 3
+
+The [document of the status command](../formats/status-line.md) has cache, context, allowance, latency and the cost of the last turn. The session's own total is not in it, because Hermes starts it at zero again with each new agent. The built-in line forgets the allowance of the old provider after a change.
 
 ### #854. See, correct and remove what Hermes has learned
 

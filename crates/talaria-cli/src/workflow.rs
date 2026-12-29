@@ -549,6 +549,8 @@ pub struct RaiseArgs {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum RoleArg {
+    // A charter names them `worker`.
+    #[value(alias = "worker")]
     Workers,
     Coordinator,
     Verifier,

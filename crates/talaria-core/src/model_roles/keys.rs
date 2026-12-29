@@ -817,8 +817,25 @@ impl ModelRolesState {
 
     // ----- the route picker -----
 
+    /// Go back to the first step, with the provider selected that the second step was for.
+    fn back_to_providers(&self, picker: &mut PickerMode) {
+        let step = std::mem::replace(&mut picker.step, PickerStep::Providers);
+        let PickerStep::Models { provider } = step else {
+            return;
+        };
+        picker.filter.clear();
+        picker.cursor = self
+            .picker_entries(picker)
+            .iter()
+            .position(|entry| matches!(entry, Entry::Provider { slug, .. } if *slug == provider))
+            .unwrap_or(0);
+    }
+
     fn picker_key(&mut self, mut picker: PickerMode, key: &RolesKey) -> Vec<RolesEffect> {
         match key {
+            RolesKey::Escape if matches!(picker.step, PickerStep::Models { .. }) => {
+                self.back_to_providers(&mut picker);
+            }
             RolesKey::Escape => {
                 if picker.escape_disables_chain {
                     self.sub_edit().chain = ChainMode::Disabled;
@@ -842,10 +859,7 @@ impl ModelRolesState {
             }
             RolesKey::Backspace => {
                 if picker.filter.is_empty() {
-                    if matches!(picker.step, PickerStep::Models { .. }) {
-                        picker.step = PickerStep::Providers;
-                        picker.cursor = 0;
-                    }
+                    self.back_to_providers(&mut picker);
                 } else {
                     picker.filter.pop();
                     picker.cursor = 0;

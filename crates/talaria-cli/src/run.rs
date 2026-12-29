@@ -123,10 +123,10 @@ use talaria_tui::rewind::{RewindTheme, draw_rewind_with_theme, key_to_rewind, vi
 use talaria_tui::session_picker::SessionPickerView;
 use talaria_tui::side::{SideTasksSection, shell_mode_title};
 use talaria_tui::status::{
-    ApprovalsSegment, CommandLimits, CommandResult, CommandSpec, Connection, ExternalDisplay,
-    NoticeLine, SessionRef, StatusCommandService, StatusDocument, StatusInputs, StatusPalette,
-    StatusSection, TokenUsage, Tone, TurnState, ZonedTime, interval_from_config, notice_tone,
-    parse_command,
+    ApprovalsSegment, CommandLimits, CommandResult, CommandSpec, Connection, ContextFigures,
+    DocumentFigures, ExternalDisplay, NoticeLine, PlanFigures, SessionRef, StatusCommandService,
+    StatusDocument, StatusInputs, StatusPalette, StatusSection, TokenUsage, Tone, TurnState,
+    ZonedTime, interval_from_config, notice_tone, parse_command,
 };
 use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
@@ -631,6 +631,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     /// The theme in force for the composer, the status line and cells that start now.
     theme: Arc<Theme>,
     startup_theme_files: Option<ThemeFileSession>,
+    late_theme_files: Option<talaria_app::appearance::LateThemeFiles>,
     theme_file_report: Option<talaria_core::appearance::ThemeFileReport>,
     composer_border: BorderPreset,
     /// The theme each assistant or reasoning cell started under, until it is committed.
@@ -2303,6 +2304,56 @@ impl LocalZone {
     }
 }
 
+/// What the status command gets beside the values of the built-in line. Units and rounding are
+/// those of the line where it shows the figure too.
+fn status_figures(view: &View<'_>, wall_ms: i64) -> DocumentFigures {
+    let Some(session) = view.state else {
+        return DocumentFigures::default();
+    };
+    let usage = session.usage();
+    let count = |value: Option<i64>| value.and_then(|value| u64::try_from(value).ok());
+    let percent = |value: Option<f64>| {
+        value
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 100.0) as u64)
+    };
+    let context = || {
+        Some(ContextFigures {
+            percent: percent(usage.context_percent)?,
+            used: count(usage.context_used)?,
+            max: count(usage.context_max)?,
+        })
+    };
+    DocumentFigures {
+        cache_read_tokens: count(usage.cache_read),
+        cache_hit_pct: percent(usage.cache_hit_pct),
+        context: (!view.context_hidden).then(context).flatten(),
+        // Once the allowance has started again, what was used of the last one says nothing.
+        plan: usage
+            .plan_gauge
+            .as_ref()
+            .filter(|gauge| gauge.resets_at_ms.is_none_or(|at| at <= 0 || at > wall_ms))
+            .map(|gauge| PlanFigures {
+                used_percent: u64::try_from(gauge.used_bp.clamp(0, 10_000) / 100)
+                    .unwrap_or_default(),
+                window: Some(gauge.id.trim())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
+                resets_at: gauge
+                    .resets_at_ms
+                    .filter(|at| *at > 0)
+                    .map(|at| at.div_euclid(1_000)),
+            }),
+        avg_call_latency_s: usage
+            .avg_latency_s
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0),
+        last_turn_cost: session
+            .turn_costs()
+            .cost()
+            .map(|cost| (cost.usd, cost.status.as_str())),
+    }
+}
+
 fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone) -> StatusInputs {
     let open = view.state.map_or(0, |state| {
         state.open_prompts().count() + usize::from(state.connection_card().is_some())
@@ -2404,6 +2455,7 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
                 .map(|seconds| (seconds * 1000.0) as i64),
         ),
         wall_ms,
+        figures: status_figures(view, wall_ms),
         voice: view
             .voice
             .as_ref()
@@ -5442,6 +5494,7 @@ impl<W: io::Write> TuiScreen<W> {
                     self.menu.transient = view.layout.menu_transient;
                     self.menu.dropdown_open = view.layout.menu_dropdown;
                     self.menu.fleet_enabled = view.menu_fleet_enabled;
+                    self.menu.remote.clone_from(&view.menu_remote);
                     self.menu.remote_gateway = view.menu_remote_gateway;
                     self.menu.client_voice = view.client_voice;
                     self.menu.panel_on = view.layout.preferences.work_panel;
@@ -6812,6 +6865,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || self.terminal.features().tab_progress
             || self.terminal.features().semantic_prompts
     }
+    fn status_command(&self) -> bool {
+        self.status.is_some()
+    }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
     }
@@ -7991,10 +8047,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         if let Some(roles) = &view.model_roles {
+            let mut roles = std::borrow::Cow::Borrowed(roles);
+            if let Some(picker) = &roles.picker {
+                let hints = self.keymap.route_picker_hints(picker.provider().is_some());
+                roles.to_mut().footer = hints;
+            }
             self.open_overlay(Overlay::ModelRoles);
             let _ = self.terminal.draw_overlay(|area, buf| {
                 talaria_tui::model_roles::draw_model_roles_with_theme(
-                    roles,
+                    &roles,
                     area,
                     buf,
                     &self.theme.views,
@@ -8996,6 +9057,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     dropdown_open: view.layout.menu_dropdown,
                     transient: view.layout.menu_transient,
                     fleet_enabled: view.menu_fleet_enabled,
+                    remote: view.menu_remote.clone(),
                     remote_gateway: view.menu_remote_gateway,
                     client_voice: view.client_voice,
                     panel_on: view.layout.preferences.work_panel,
@@ -9343,6 +9405,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.composer_border = resolved.border;
         self.theme_file_report = resolved.report;
         self.set_theme(resolved.theme, view.previewing);
+    }
+
+    fn late_theme_files(&mut self) -> Option<talaria_app::appearance::LateThemeFiles> {
+        self.late_theme_files.take()
     }
 
     fn startup_theme_files(&self) -> Option<ThemeFileSession> {
@@ -10203,16 +10269,18 @@ fn session(
         lines: config.composer.paste_collapse_lines,
         chars: config.composer.paste_collapse_chars,
     };
-    let mut theme_files = std::env::var_os("HOME").map(|home| {
-        ThemeFileSession::new(
+    let theme_start = std::env::var_os("HOME").map(|home| {
+        let files = ThemeFileSession::new(
             config::user_config_path(&std::path::PathBuf::from(home)),
             config.theme.clone(),
             &launch.profile,
-        )
+        );
+        talaria_app::appearance::start_theme_files(runtime, files)
     });
-    let theme_notices = theme_files
-        .as_mut()
-        .map_or_else(Vec::new, ThemeFileSession::startup);
+    let (theme_files, theme_notices, late_theme_files) = match theme_start {
+        Some(start) => (Some(start.files), start.notices, start.late),
+        None => (None, Vec::new(), None),
+    };
     let writer = hermes_client::record::flight();
     let guard = TerminalGuard::acquire_with_flight(writer.as_ref())?;
     let startup_probe = probe_startup_full(PROBE_DEADLINE)?;
@@ -10380,6 +10448,7 @@ fn session(
         tool_theme: theme.tool.clone(),
         look,
         startup_theme_files: theme_files,
+        late_theme_files,
         theme_file_report: resolved.report,
         composer_border: resolved.border,
         in_force: InForce::new(&theme, &keymap),
@@ -11581,7 +11650,7 @@ mod tests {
             document["usage"],
             json!({"input_tokens": 1_200, "output_tokens": 34})
         );
-        assert_eq!(document["version"], 2);
+        assert_eq!(document["version"], 3);
         let fields: BTreeSet<&str> = document
             .as_object()
             .unwrap()
@@ -11591,7 +11660,7 @@ mod tests {
         assert_eq!(
             fields,
             BTreeSet::from(talaria_tui::status::DOCUMENT_FIELDS),
-            "version 2 keeps its nine fields"
+            "every field is there, known or not"
         );
 
         // Zero is a reading, and a later turn replaces the counts.
@@ -11615,8 +11684,258 @@ mod tests {
             apply_usage(&mut state, 7, json!({"usage": usage}));
             let document = status_document(&state);
             assert!(document["usage"].is_null(), "{why}: {document}");
-            assert_eq!(document["version"], 2, "{why}");
+            assert_eq!(document["version"], 3, "{why}");
         }
+    }
+
+    const FIGURES: [&str; 11] = [
+        "cache_read_tokens",
+        "cache_hit_pct",
+        "context_percent",
+        "context_used",
+        "context_max",
+        "plan_used_percent",
+        "plan_window",
+        "plan_resets_at",
+        "avg_call_latency_s",
+        "last_turn_cost_usd",
+        "last_turn_cost_status",
+    ];
+
+    /// The named fields of the document, in the order asked for.
+    fn status_fields(state: &AppState, names: &[&str]) -> Vec<serde_json::Value> {
+        let document = status_document(state);
+        names
+            .iter()
+            .map(|name| {
+                document
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{name} is missing: {document}"))
+                    .clone()
+            })
+            .collect()
+    }
+
+    /// A whole reading of a session on Nous, as Hermes 1.1.1 sends it after a model call.
+    fn plan_reading(resets_at_ms: i64) -> serde_json::Value {
+        let gauge = json!({
+            "id": "day", "label": "Today", "used_bp": 6_570, "resets_at_ms": resets_at_ms
+        });
+        json!({
+            "active_subagents": 0, "api_calls": 2, "avg_latency_s": 0.05,
+            "cache_read_tokens": 40_000, "cache_write_tokens": 0, "completion_tokens": 1_200,
+            "compression_count": 0, "context_length": 400_000, "fallback_model": null,
+            "input_tokens": 200_000, "last_turn_tokens": 600, "model": "hermes",
+            "output_tokens": 1_200, "plan_gauge": gauge, "prompt_tokens": 200_000,
+            "provider": "nous", "rate_limit": null, "reasoning_tokens": 0,
+            "tokens_per_s": 12533.41, "total_tokens": 201_200,
+            "usage": {
+                "active_subagents": 0, "avg_latency_s": 0.1, "avg_tps": 12533.4,
+                "cache_hit_pct": 80, "calls": 2, "completion": 1_200, "compressions": 0,
+                "context_estimated": false, "context_max": 400_000, "context_percent": 12,
+                "context_source": "provider_usage", "context_used": 50_000, "input": 200_000,
+                "model": "hermes", "output": 1_200, "plan_gauge": gauge, "prompt": 200_000,
+                "reasoning": 0, "total": 201_200
+            }
+        })
+    }
+
+    fn far_reset() -> i64 {
+        i64::try_from(talaria_app::automation::wall_clock_ms()).unwrap() / 1_000 * 1_000 + 7_200_000
+    }
+
+    fn on_nous(snapshot: &mut serde_json::Value) {
+        snapshot["info"]["provider"] = json!("nous");
+        snapshot["info"]["model"] = json!("hermes");
+    }
+
+    #[test]
+    fn status_command_gets_every_figure_once_hermes_sent_it_and_null_before() {
+        let mut state = opened_fixture(on_nous);
+        assert_eq!(
+            status_fields(&state, &FIGURES),
+            vec![serde_json::Value::Null; FIGURES.len()],
+            "nothing is known yet"
+        );
+        let reset = far_reset();
+        apply_usage(&mut state, 7, plan_reading(reset));
+        assert_eq!(
+            status_fields(&state, &FIGURES),
+            [
+                json!(40_000),
+                json!(80),
+                json!(12),
+                json!(50_000),
+                json!(400_000),
+                json!(65),
+                json!("day"),
+                json!(reset / 1_000),
+                json!(0.05),
+                json!(null),
+                json!(null),
+            ]
+        );
+        // Hermes leaves the percentage out while nothing came from the cache, and the count is 0.
+        let mut reading = plan_reading(reset);
+        reading["cache_read_tokens"] = json!(0);
+        reading["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_hit_pct");
+        apply_usage(&mut state, 8, reading);
+        assert_eq!(
+            status_fields(&state, &FIGURES[..2]),
+            [json!(0), json!(null)]
+        );
+    }
+
+    #[test]
+    fn status_command_gets_no_context_while_a_figure_of_it_is_missing_or_hidden() {
+        let mut state = opened_fixture(on_nous);
+        // Before the first call Hermes knows the window but not what is in it.
+        apply_usage(
+            &mut state,
+            7,
+            json!({"usage": {"model": "hermes", "input": 0, "output": 0}, "context_length": 400_000}),
+        );
+        assert_eq!(
+            status_fields(&state, &FIGURES[2..5]),
+            [json!(null), json!(null), json!(null)]
+        );
+        apply_usage(&mut state, 8, plan_reading(far_reset()));
+        let mut view = state.view();
+        view.context_hidden = true;
+        let inputs = status_inputs(&view, None, &mut LocalZone::fixed(0));
+        assert_eq!(inputs.context_percent, None, "the line hides it");
+        assert_eq!(inputs.figures.context, None);
+        assert_eq!(inputs.figures.cache_read_tokens, Some(40_000));
+    }
+
+    /// The line and the document forget the allowance of the provider the session left.
+    #[test]
+    fn a_switch_of_provider_takes_the_plan_off_the_line_and_the_document() {
+        let mut state = opened_fixture(|snapshot| {
+            on_nous(snapshot);
+            snapshot["running"] = json!(false);
+        });
+        apply_usage(&mut state, 7, plan_reading(far_reset()));
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(text.contains("plan 65%"), "{text}");
+        assert_eq!(
+            status_fields(&state, &FIGURES[5..9])[0],
+            json!(65),
+            "the same number as the line"
+        );
+
+        // Hermes sends these two once the switch is made, and no reading before the next turn.
+        apply_event(
+            &mut state,
+            8,
+            "session.info",
+            json!({"model": "other", "provider": "openrouter", "lazy": true}),
+        );
+        apply_usage(&mut state, 9, json!({"prompt_cache_warm_until": 0.0}));
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(!text.contains("plan"), "the old provider's plan: {text}");
+        assert_eq!(
+            status_fields(&state, &FIGURES[5..9]),
+            vec![serde_json::Value::Null; 4]
+        );
+        assert_eq!(
+            status_fields(&state, &["context_percent", "usage"]),
+            [
+                json!(12),
+                json!({"input_tokens": 200_000, "output_tokens": 1_200})
+            ],
+            "the conversation is the same"
+        );
+    }
+
+    #[test]
+    fn status_command_gets_no_allowance_after_it_started_again() {
+        let mut state = opened_fixture(on_nous);
+        apply_usage(&mut state, 7, plan_reading(1_800_000_000_500));
+        let plan = |wall_ms: u64| {
+            let mut view = state.view();
+            view.automation_now_ms = wall_ms;
+            status_inputs(&view, None, &mut LocalZone::fixed(0))
+                .figures
+                .plan
+        };
+        let before = plan(1_800_000_000_499).expect("it still counts");
+        assert_eq!(before.used_percent, 65);
+        assert_eq!(before.resets_at, Some(1_800_000_000));
+        assert_eq!(plan(1_800_000_000_500), None);
+
+        // A window without an end is shown without one.
+        for resets_at_ms in [json!(null), json!(0)] {
+            let mut reading = plan_reading(0);
+            reading["plan_gauge"]["resets_at_ms"] = resets_at_ms.clone();
+            reading["usage"]["plan_gauge"]["resets_at_ms"] = resets_at_ms;
+            let mut state = opened_fixture(on_nous);
+            apply_usage(&mut state, 7, reading);
+            assert_eq!(
+                status_fields(&state, &FIGURES[5..8]),
+                [json!(65), json!("day"), json!(null)]
+            );
+        }
+    }
+
+    #[test]
+    fn status_command_gets_the_cost_of_the_last_turn_until_the_next_one_starts() {
+        use talaria_app::app::{AppEffect, AppMessage, update};
+        use talaria_core::session::TurnReceipt;
+        let cost = ["last_turn_cost_usd", "last_turn_cost_status"];
+        let mut state = opened_fixture(on_nous);
+        apply_event(
+            &mut state,
+            7,
+            "message.complete",
+            json!({"text": "ok", "status": "complete", "usage": {}}),
+        );
+        assert_eq!(status_fields(&state, &cost), [json!(null), json!(null)]);
+        let session = &mut state.opened.as_mut().unwrap().state;
+        assert_eq!(
+            session.turn_costs_mut().take_request().as_deref(),
+            Some("admission-1")
+        );
+        let answer = json!({
+            "admission_id": "admission-1", "status": "terminal", "outcome": "completed",
+            "ref": {"profile_id": "fixture", "session_id": "local-session-1"},
+            "result": {
+                "input_tokens": 100_000, "output_tokens": 600, "estimated_cost_usd": 0.106,
+                "cost_status": "estimated", "cost_source": "provider_models_api",
+                "interrupted": false
+            },
+            "usage": {"input_tokens": 100_000, "output_tokens": 600, "total_tokens": 100_600}
+        });
+        let effects = update(
+            &mut state,
+            AppMessage::TurnReceipt {
+                session_id: "local-session-1".into(),
+                admission_id: "admission-1".into(),
+                receipt: TurnReceipt::read(&answer, "local-session-1", "admission-1"),
+            },
+        );
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Redraw)),
+            "a draw hands the document over"
+        );
+        assert_eq!(
+            status_fields(&state, &cost),
+            [json!(0.106), json!("estimated")]
+        );
+        let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
+        assert_eq!(
+            inputs.cost_usd, None,
+            "the built-in line has no cost of a turn"
+        );
+        apply_event(&mut state, 8, "message.start", json!({}));
+        assert_eq!(status_fields(&state, &cost), [json!(null), json!(null)]);
     }
 
     #[test]
@@ -14013,13 +14332,19 @@ mod tests {
 
     /// Apply a `session.usage` frame to the fixture's session, which is at seq 6.
     fn apply_usage(state: &mut AppState, seq: u64, payload: serde_json::Value) {
+        apply_event(state, seq, "session.usage", payload);
+    }
+
+    /// Apply one event of the fixture's running turn.
+    fn apply_event(state: &mut AppState, seq: u64, name: &str, payload: serde_json::Value) {
         use talaria_core::session::{Event, SessionId, update as reduce_session};
         let raw = json!({
             "session_id": "local-session-1",
             "replay_epoch": "epoch-1",
             "seq": seq,
             "execution_generation": 2,
-            "type": "session.usage",
+            "admission_id": "admission-1",
+            "type": name,
             "payload": payload,
         });
         let event = Event::Session {
@@ -16650,6 +16975,7 @@ mod tests {
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,
+            late_theme_files: None,
             theme_file_report: resolved.report,
             composer_border: resolved.border,
             in_force: super::InForce::new(&theme, &keymap),
@@ -17928,6 +18254,7 @@ mod tests {
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,
+            late_theme_files: None,
             theme_file_report: resolved.report,
             composer_border: resolved.border,
             in_force: super::InForce::new(&theme, &keymap),

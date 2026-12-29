@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use crate::this_computer::{OnlyHere, Remote};
+
 mod edit;
 mod form;
 mod history;
@@ -41,6 +43,8 @@ pub struct IsoInstant {
 pub struct CronState {
     profile: String,
     rest_available: Result<(), String>,
+    /// The jobs are those of this remote Hermes. Its dashboard routes are out of reach.
+    remote: Option<Remote>,
     open: bool,
     connected: bool,
     loaded: bool,
@@ -161,6 +165,7 @@ impl CronState {
         Self {
             profile,
             rest_available,
+            remote: None,
             open: false,
             connected: true,
             loaded: false,
@@ -199,6 +204,28 @@ impl CronState {
         self.open && matches!(&self.mode, Mode::Detail(d) if d.focus == CardFocus::History)
     }
 
+    /// The page belongs to a remote Hermes. What needs the dashboard routes says so.
+    pub fn set_remote(&mut self, remote: Option<Remote>) {
+        self.remote = remote;
+    }
+
+    fn has_routes(&self) -> bool {
+        self.remote.is_none() && self.rest_available.is_ok()
+    }
+
+    /// Why `part` can't be done, or nothing when it can. `need` begins the sentence for a
+    /// Hermes on this computer that gives no address for its dashboard.
+    fn without_routes(&self, part: OnlyHere, need: &str) -> Option<String> {
+        if let Some(remote) = &self.remote {
+            return Some(part.sentence(remote));
+        }
+        let reason = self.rest_available.as_ref().err()?;
+        Some(format!(
+            "{need} Hermes's dashboard routes, which are not available here: {}.",
+            text::clean(reason)
+        ))
+    }
+
     /// Keep transport availability current when the same profile reconnects.
     pub fn set_rest_status(&mut self, rest_available: Result<(), String>) {
         self.rest_available = rest_available;
@@ -206,7 +233,10 @@ impl CronState {
             self.deadlines.history_poll = None;
             self.deadlines.history_backstop = None;
             self.deadlines.pending_expiry = None;
-            if let Mode::Form(editor) = &mut self.mode {
+            // The form for a remote never had more targets, and says so.
+            if self.remote.is_none()
+                && let Mode::Form(editor) = &mut self.mode
+            {
                 editor.load_targets(Ok(Vec::new()));
             }
         }
@@ -912,8 +942,11 @@ impl CronState {
         if self.inbox.worked {
             editor.offer_inbox();
         }
+        if let Some(remote) = &self.remote {
+            editor.status = vec![OnlyHere::DeliveryTargets.sentence(remote)];
+        }
         self.mode = Mode::Form(editor);
-        if self.rest_available.is_ok() {
+        if self.has_routes() {
             effects.push(CronEffect::DeliveryTargets);
         }
     }
@@ -1123,8 +1156,8 @@ impl CronState {
                         }
                     }
                     Some(Question::Run(job)) => {
-                        if let Err(reason) = &self.rest_available {
-                            self.notify(format!("Run now needs Hermes's dashboard routes, which are not available here: {}.", text::clean(reason)), effects);
+                        if let Some(why) = self.without_routes(OnlyHere::RunNow, "Run now needs") {
+                            self.notify(why, effects);
                         } else if self.runs.contains_key(&job.job_id) {
                             self.notify(
                                 format!("{} is already running from here.", job_name(&job)),
@@ -1235,8 +1268,8 @@ impl CronState {
                 }
             }
             CronKey::Action(CronAction::RunNow) => {
-                if let Err(reason) = &self.rest_available {
-                    self.notify(format!("Run now needs Hermes's dashboard routes, which are not available here: {}.",text::clean(reason)),effects);
+                if let Some(why) = self.without_routes(OnlyHere::RunNow, "Run now needs") {
+                    self.notify(why, effects);
                 } else if let Some(job) = self.selected_job().cloned() {
                     if self.runs.contains_key(&job.job_id) {
                         self.notify(
@@ -1378,7 +1411,7 @@ impl CronState {
         }
     }
     fn request_runs(&mut self, effects: &mut Vec<CronEffect>) {
-        if self.rest_available.is_err() || !self.open {
+        if !self.has_routes() || !self.open {
             return;
         }
         let Mode::Detail(d) = &mut self.mode else {
@@ -1459,6 +1492,7 @@ impl CronState {
         if !self.open {
             return;
         }
+        let has_routes = self.has_routes();
         if let Mode::Detail(d) = &self.mode
             && let Some(attempt) = self.runs.get_mut(&d.job_id)
         {
@@ -1466,7 +1500,7 @@ impl CronState {
             if now >= expires {
                 attempt.pending = false;
             }
-            if attempt.pending && self.rest_available.is_ok() {
+            if attempt.pending && has_routes {
                 self.deadlines.history_poll = Some(now + Duration::from_secs(2));
                 self.deadlines.pending_expiry = Some(expires);
             }
@@ -1571,11 +1605,9 @@ impl CronState {
                         .map(|r| {
                             format!("starting… (requested {})", relative(wall, r.clicked_wall))
                         });
-                    let runs = if let Err(reason) = &self.rest_available {
-                        RunsView::Unavailable(format!(
-                            "Run history needs Hermes's dashboard routes, which are not available here: {}.",
-                            text::clean(reason)
-                        ))
+                    let history = self.without_routes(OnlyHere::RunHistory, "Run history needs");
+                    let runs = if let Some(why) = history {
+                        RunsView::Unavailable(why)
                     } else {
                         match (&detail.runs, pending) {
                             (Some(Err(f)), None) => RunsView::Failed(format!(
@@ -1670,6 +1702,10 @@ impl CronState {
         let hints = match &self.mode {
             Mode::Form(_) => "Tab next field · Ctrl+S save · Esc cancel".into(),
             Mode::Detail(d) if d.run_card.is_some() => "↑↓ scroll · Esc back".into(),
+            // What works only with the Hermes on this computer is not offered for a remote.
+            Mode::Detail(_) if self.remote.is_some() => {
+                "Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc back".into()
+            }
             Mode::Detail(_) => format!(
                 "Tab fields/runs · Ctrl+G edit · {run} · Enter run details · o open run · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc back"
             ),
@@ -1677,6 +1713,9 @@ impl CronState {
             Mode::Inbox => {
                 "Enter open · Ctrl+U mark unread · Tab jobs · Ctrl+R reload · Esc close".into()
             }
+            Mode::List if self.remote.is_some() => format!(
+                "{tab}Enter details · Ctrl+N new · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close"
+            ),
             Mode::List => format!(
                 "{tab}Enter details · Ctrl+N new · {run} · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close"
             ),

@@ -496,7 +496,7 @@ without starting a subprocess and points to `hc ls --json`; setting any of the f
 keys in `config.toml` emits a non-fatal notice and is ignored.
 See the [Herdr exit code](formats/exit-codes.md).
 
-`status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. `theme.mode` is `auto`, `light` or `dark`
+`status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. It gets the state of the session as [one JSON document](formats/status-line.md#what-the-command-receives), with the cost of the last turn, the plan's allowance, the cache and the context. `theme.mode` is `auto`, `light` or `dark`
 and supplies the default background. `theme.follow_hermes_skin = false` keeps Talaria's colours. `theme.colors` accepts `auto`, `truecolor`, `256`, `16` or `none`.
 `theme.file` selects `themes/<id>.toml` beside `config.toml`; `[theme.profiles."<profile-id>"] file`
 overrides it for that profile. Choosing a file with Enter or `/theme use <id>` saves an override
@@ -611,7 +611,8 @@ yank, and put. The optional `toggle_vim` binding above has no default chord.
 
 `talaria capabilities` lists skills, toolsets or plugins. Scripts can use the
 [list format](formats/capabilities-v1.md) and [exit codes](formats/exit-codes.md).
-In a session, `/capabilities` also offers the skill hub.
+In a session, `/capabilities` also offers the skill hub. On a [remote gateway](remote-gateways.md#which-pages-work-remotely)
+its Plugins and Skill hub tabs work; Skills and Toolsets show the Hermes on this computer only.
 The `capabilities_*` bindings above apply in that overlay. Tab switches tabs, Space
 toggles the selected item, and Enter opens its detail. The hub and plugins also offer
 installation; review the displayed information and confirm with Y. X removes and U updates
@@ -627,7 +628,8 @@ categories, Enter edits, Space toggles a boolean, D selects the default, and U u
 selected field. Changes remain pending until A opens the review and Enter applies them.
 Talaria checks for outside changes first and reads every save back before reporting success.
 An outside change asks whether to keep yours or take theirs. A restart label explains when
-a saved value takes effect; most settings may need a gateway restart.
+a saved value takes effect; most settings may need a gateway restart. The page works with the Hermes on this
+computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
 `/models` opens the profile's model roles (main model, fallbacks, helpers, subagents and
 Mixture of Agents presets); see [Model roles](model-roles.md).
@@ -856,6 +858,8 @@ to check the gateway. The selected profile defaults to `default` on the command 
 requires confirmation; `--yes` provides it for scripts. The [JSON format](formats/doctor-v1.md)
 describes the machine-readable report. [Exit codes](formats/exit-codes.md) are 0 for success, 1 for a failed check or
 restart, 2 for invalid arguments, 3 when restart confirmation requires a terminal or `--yes`, and 4 when confirmation is declined.
+`/doctor` works with the Hermes on this computer only. On a [remote gateway](remote-gateways.md#which-pages-work-remotely)
+it names the command that checks the remote, `talaria doctor --remote NAME`.
 
 For a local gateway, **Model** checks the selected profile's model route and credentials.
 An explicit failure exits 1. Check `hermes auth` or run `hermes setup` to repair the route.

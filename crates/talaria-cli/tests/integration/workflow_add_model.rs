@@ -81,7 +81,9 @@ fn a_model_is_added_from_the_command_line() {
         said.contains("\nThe limits stay"),
         "each on its own line: {said}"
     );
-    let (code, said) = add(&[&OTHER[..], &named, &["--json"]].concat());
+    // `worker` is the word of a charter.
+    let as_charter = ["--json", "--role", "worker"];
+    let (code, said) = add(&[&OTHER[..], &named, &as_charter].concat());
     assert_eq!(code, 0, "{said}");
     let line = said.lines().find(|line| line.starts_with('{')).unwrap();
     let line: Value = serde_json::from_str(line).unwrap();

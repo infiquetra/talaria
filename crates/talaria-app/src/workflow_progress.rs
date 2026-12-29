@@ -1,5 +1,6 @@
 //! Workflow viewer I/O. The app channel owns every asynchronous result.
 use crate::app::AppMessage;
+use crate::local_hermes::LocalHermes;
 use hermes_client::{CallError, CallOptions, Client};
 use hermes_contract::{
     methods::{canonical, legacy},
@@ -848,6 +849,12 @@ pub(crate) fn spawn_effects(
 pub(crate) struct WorkflowConnections {
     runs: tokio::sync::Mutex<HashMap<PathBuf, ScopedConnection>>,
 }
+impl WorkflowConnections {
+    /// Leave the gateway on this computer: a remote is the target now.
+    pub(crate) async fn close(&self) {
+        self.runs.lock().await.clear();
+    }
+}
 struct ScopedConnection {
     client: Client,
     /// Kept until the connection is dropped so the reader is not detached early.
@@ -856,7 +863,7 @@ struct ScopedConnection {
     inbound: tokio::task::JoinHandle<()>,
 }
 pub(crate) struct WorkflowConnection {
-    pub home: PathBuf,
+    pub local: LocalHermes,
     pub fallback: Option<Client>,
     pub cache: Arc<WorkflowConnections>,
 }
@@ -866,6 +873,9 @@ impl WorkflowConnection {
         dir: &RunDir,
         sender: &UnboundedSender<AppMessage>,
     ) -> Result<Option<Client>, String> {
+        if !self.local.is_open() {
+            return Ok(None);
+        }
         let profile = &dir.manifest().profile;
         // A same-profile run used to borrow the foreground client. That client is the prompt
         // owner, so a workflow session request was answered there. Every named profile opens
@@ -885,32 +895,17 @@ impl WorkflowConnection {
             return Ok(Some(cached.client.clone()));
         }
         runs.remove(dir.path());
-        let endpoint = match hermes_client::discover_with(
-            &self.home,
-            &hermes_client::DiscoverOptions {
-                ensure: hermes_client::EnsurePolicy::Never,
-                ..Default::default()
-            },
-        )
-        .await
-        {
-            Ok(endpoint) => endpoint,
+        let gateway = match self.local.discover().await {
+            Ok(gateway) => gateway,
             // In-process clients and replay tests have no discovery socket.
             Err(_) => return Ok(self.fallback.clone()),
         };
-        let resolved = endpoint
+        let resolved = gateway
+            .endpoint()
             .resolve_profile(profile)
             .map_err(|e| e.to_string())?;
-        let ticket = hermes_client::mint_ticket(
-            &self.home,
-            &endpoint,
-            &resolved,
-            hermes_client::Purpose::Interactive,
-            hermes_client::Scope::profile(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        let mut connection = hermes_client::connect(&endpoint, ticket)
+        let ticket = gateway.ticket(&resolved).await.map_err(|e| e.to_string())?;
+        let mut connection = hermes_client::connect(gateway.endpoint(), ticket)
             .await
             .map_err(|e| e.to_string())?;
         connection.set_flight_role(hermes_client::record::FlightRole::Side);
@@ -1173,7 +1168,7 @@ mod connection_tests {
         let gateway = StandaloneGateway::start(home.path());
         gateway.block_on(async {
             let binding = WorkflowConnection {
-                home: home.path().to_path_buf(),
+                local: LocalHermes::of_this_computer(home.path().to_path_buf()),
                 fallback: None,
                 cache: Arc::default(),
             };
@@ -1298,7 +1293,7 @@ mod connection_tests {
         let (gateway, client, _inbound) = progress_mock_gateway::MockGateway::start().await;
         let home = tempfile::tempdir().unwrap();
         let binding = WorkflowConnection {
-            home: home.path().to_path_buf(),
+            local: LocalHermes::of_this_computer(home.path().to_path_buf()),
             fallback: Some(client),
             cache: Arc::default(),
         };
@@ -1326,7 +1321,7 @@ mod connection_tests {
             let (_fallback_gateway, fallback, _inbound) =
                 progress_mock_gateway::MockGateway::start().await;
             let binding = WorkflowConnection {
-                home: home.path().to_path_buf(),
+                local: LocalHermes::of_this_computer(home.path().to_path_buf()),
                 fallback: Some(fallback),
                 cache: Arc::default(),
             };
@@ -1344,7 +1339,7 @@ mod connection_tests {
         gateway.block_on(async {
             let (_other, fallback, _inbound) = progress_mock_gateway::MockGateway::start().await;
             let binding = WorkflowConnection {
-                home: home.path().to_path_buf(),
+                local: LocalHermes::of_this_computer(home.path().to_path_buf()),
                 fallback: Some(fallback),
                 cache: Arc::default(),
             };
@@ -1381,7 +1376,7 @@ mod connection_tests {
         let gateway = StandaloneGateway::start(home.path());
         gateway.block_on(async {
             let binding = WorkflowConnection {
-                home: home.path().to_path_buf(),
+                local: LocalHermes::of_this_computer(home.path().to_path_buf()),
                 fallback: None,
                 cache: Arc::default(),
             };

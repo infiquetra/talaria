@@ -125,25 +125,6 @@ For web search, images and voice. The screen says that a key is missing and offe
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
 hooks. M.
 
-### Pickers and themes
-
-#### I-011. "More above" and "more below" in the session picker
-
-The other pickers with the shared frame say when rows are hidden. The session picker does not. S.
-
-#### I-022. Mark the saved default in the model picker
-
-Apart from the model of the session. The data is there; the list does not show it. S.
-
-#### I-013. Reload the selected theme file when it changes
-
-Watch only while a theme file is selected, keep the last good theme when the file is broken, and draw nothing when nothing changed.
-`/theme reload` does it by hand. S.
-
-#### Restyle the model-roles route picker with the shared frame
-
-It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
-
 ### Workflows and swarms
 
 #### I-159. Post the findings of a review on its pull request
@@ -172,13 +153,6 @@ could hold the newest joined commit. S, last in the order.
 
 ### Records and tests
 
-#### I-169. Status command input: cache and context, version 3
-
-The [decision](DECISIONS.md) names five fields. The first two steps are on `main`, the document is still version 2. Best before
-1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance
-and latency belong into the same version: allowance and latency are there already, and cost needs one request after each finished turn
-(`prompt.receipt`, as `talaria -p` does it).
-
 #### Record a `session.resume` fixture after the tool-diff turn
 
 I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by
@@ -195,6 +169,15 @@ next one. S.
 Five of them. With the next change beside each. S.
 
 ## Waits for the owner
+
+### Dashboard pages for a remote Hermes
+
+`/config`, `/models`, the Skills tab and the others that [stay closed on a remote](DECISIONS.md#one-file-decides-whether-a-page-may-reach-the-hermes-on-this-computer)
+could work with the remote itself: with the saved sign-in as `Authorization: Bearer`, stock Hermes answers every route they use. The owner decides whether Talaria may. L.
+
+### Shell commands that answer for this computer while `default_remote` is set
+
+`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
 
 ### Require the benchmark check on `main`
 

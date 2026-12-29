@@ -66,7 +66,8 @@ impl ModelField {
         let words = self.filter.to_lowercase();
         let known = self.known.iter().flatten();
         known.filter(move |known| {
-            let name = format!("{} {}", known.model, known.provider).to_lowercase();
+            // As the list writes it, so that a whole line of it is found as well.
+            let name = format!("{} on {}", known.model, known.provider).to_lowercase();
             words.split_whitespace().all(|word| name.contains(word))
         })
     }

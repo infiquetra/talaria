@@ -554,6 +554,94 @@ fn a_tag_is_dropped_before_a_name_is_shortened() {
 }
 
 #[test]
+fn the_mark_for_new_sessions_gives_way_before_a_badge_or_a_name() {
+    const LEAD: usize = 5;
+    for (width, height) in [(44, 24), (60, 24), (80, 24), (120, 30)] {
+        let probe = vec![route("probe", None, None, None, &[])];
+        let drawn = screen(&column_view(&probe), width, height);
+        let list = if width < 60 {
+            usize::from(width)
+        } else {
+            list_width(&drawn, "probe")
+        };
+        for (badge, tags, both) in [
+            (Some("current"), &["default"][..], "current · default"),
+            (Some("default"), &[][..], "default"),
+        ] {
+            for spare in 0..=both.chars().count() + 2 {
+                let name = "m".repeat(list - LEAD - spare);
+                let drawn = screen(
+                    &column_view(&[route(&name, badge, None, None, tags)]),
+                    width,
+                    height,
+                );
+                // Below 60 columns the list has no border.
+                let row = drawn.iter().find(|row| row.contains(&name[..10])).unwrap();
+                let shown = row.split('│').nth(1).unwrap_or(row).trim_end();
+                let context = format!("{width}, {spare} columns to spare: {shown}");
+                let room_for = |text: &str| spare >= text.chars().count() + 2;
+                assert_eq!(shown.contains("default"), room_for(both), "{context}");
+                assert_eq!(
+                    shown.contains("current"),
+                    badge == Some("current"),
+                    "{context}"
+                );
+                // Only the badge that is there without the mark shortens the name.
+                let is_whole = badge == Some("default") || room_for("current");
+                assert_eq!(!shown.contains('…'), is_whole, "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_mark_for_new_sessions_costs_other_rows_no_cell() {
+    let rows = |tags: &[&str]| {
+        let mut tags = tags.to_vec();
+        tags.push("fast");
+        vec![
+            route(
+                "small",
+                Some("current"),
+                Some(MINI_PRICE),
+                Some(RANGE),
+                &tags,
+            ),
+            route(
+                "other-model",
+                None,
+                Some(MINI_PRICE),
+                Some(RANGE),
+                &["fast", "2×"],
+            ),
+        ]
+    };
+    for width in [80, 90, 100, 120, 160] {
+        let plain = rows(&[]);
+        let plain = screen(&column_view(&plain), width, 30);
+        let marked = rows(&["default"]);
+        let marked = screen(&column_view(&marked), width, 30);
+        for cell in [MINI_PRICE, RANGE, "fast", "2×"] {
+            assert_eq!(
+                line(&plain, "other-model").contains(cell),
+                line(&marked, "other-model").contains(cell),
+                "{width}: {cell}"
+            );
+        }
+        for cell in [MINI_PRICE, RANGE, "current", "fast"] {
+            assert_eq!(
+                line(&plain, "small").contains(cell),
+                line(&marked, "small").contains(cell),
+                "{width}: {cell}"
+            );
+        }
+    }
+    let marked = rows(&["default"]);
+    let wide = screen(&column_view(&marked), 160, 30);
+    assert!(line(&wide, "small").contains("current · default · fast"));
+}
+
+#[test]
 fn a_badge_still_shortens_a_name_that_leaves_it_no_room() {
     let name = "m".repeat(70);
     let rows = vec![

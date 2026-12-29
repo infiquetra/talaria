@@ -92,7 +92,7 @@ pub fn draw_model_roles_with_theme(
 
     let page = Rect::new(x, area.y, width, area.height);
     if let Some(picker) = &view.picker {
-        draw_picker_over(picker, area, buf, views);
+        draw_picker_over(picker, &view.footer, area, buf, views);
     }
     if let Some(modal) = &view.modal {
         draw_modal(modal, page, buf, views);
@@ -191,27 +191,17 @@ fn draw_body(view: &RolesView, body: Rect, buf: &mut Buffer, views: &ViewStyles)
     paint_rows(detail, view.focus_detail, right, buf, views);
 }
 
+/// Draw the picker in place of the section. The page's title and tabs stay when there is room.
 fn draw_picker_over(
     picker: &talaria_core::model_roles::RoutePickerView,
+    hints: &[String],
     area: Rect,
     buf: &mut Buffer,
     views: &ViewStyles,
 ) {
-    let inset = u16::from(area.width > 8 && area.height > 8) * 2;
-    let outer = Rect::new(
-        area.x + inset,
-        area.y + inset,
-        area.width - 2 * inset,
-        area.height - 2 * inset,
-    );
-    let block = Block::bordered()
-        .border_set(views.border_set())
-        .style(views.style(t::DIALOG_BACKGROUND, Style::default()))
-        .border_style(views.style(t::DIALOG_BORDER, Style::default()));
-    let inner = block.inner(outer);
-    Clear.render(outer, buf);
-    block.render(outer, buf);
-    super::route_picker::draw_route_picker_with_theme(picker, inner, buf, views);
+    let head = if area.height >= 18 { 2 } else { 0 };
+    let area = Rect::new(area.x, area.y + head, area.width, area.height - head);
+    super::route_picker::draw(picker, &hints.join("\n"), area, buf, views);
 }
 
 /// A centred box with a border, cleared first. Returns the room inside its padding.
