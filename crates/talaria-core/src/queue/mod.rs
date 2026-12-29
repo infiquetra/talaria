@@ -1,6 +1,7 @@
 //! The gateway's queue, as this session sees it.
 //!
-//! Issue 232. Queue and steer. The bodies are stubs. A test fails by reaching one.
+//! Prompts that wait, words for a turn that runs, and the keys and notices for both. Nothing here
+//! talks to the gateway: calls leave as effects and their results come back as events.
 
 pub(crate) mod flow;
 pub(crate) mod handed;
