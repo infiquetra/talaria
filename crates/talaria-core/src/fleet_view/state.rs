@@ -1343,6 +1343,14 @@ fn list_key(
     input: FleetViewInput,
     page: usize,
 ) -> Vec<FleetViewEffect> {
+    if state.put_away.looks()
+        && matches!(
+            input,
+            FleetViewInput::Enter | FleetViewInput::Action(FleetAction::Open)
+        )
+    {
+        return Vec::new();
+    }
     state.notice = None;
     match input {
         FleetViewInput::Action(

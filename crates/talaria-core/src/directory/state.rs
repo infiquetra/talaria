@@ -1125,6 +1125,9 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
         PickerInput::PutAway(input) => return state.put_away_input(*input),
         // Only a yes and a no count here, and they come in as such.
         input if state.away.work.asks() && is_key(&input) => return Vec::new(),
+        PickerInput::Enter | PickerInput::Action(PickerAction::Open) if state.away.work.looks() => {
+            return Vec::new();
+        }
         input => input,
     };
     state.note_key(&input);

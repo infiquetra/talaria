@@ -95,13 +95,21 @@ impl Foot {
             };
             return Some(Self::question(&text, &format!("{yes} · {NO}"), area));
         }
-        let mut text = work.notice()?.to_owned();
-        if work.can_undo()
-            && let Some(key) = &keys.undo
-        {
-            text.push_str(&format!(" {key} takes it back."));
+        let text = work.notice()?;
+        let undo = (keys.undo.as_ref())
+            .filter(|_| work.can_undo())
+            .map(|key| format!("{key} takes it back."));
+        let Some(undo) = undo else {
+            return Some(Self::notice(text, area));
+        };
+        // The key stays beside what it does.
+        let whole = wrapped(&format!("{text} {undo}"), area);
+        if whole.iter().any(|row| row.contains(&undo)) {
+            return Some(Self::notice(&format!("{text} {undo}"), area));
         }
-        Some(Self::notice(&text, area))
+        let mut foot = Self::notice(text, area);
+        foot.rows.push(undo);
+        Some(foot)
     }
 
     pub(crate) fn question(text: &str, keys: &str, area: Rect) -> Self {

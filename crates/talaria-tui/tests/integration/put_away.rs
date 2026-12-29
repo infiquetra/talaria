@@ -182,6 +182,25 @@ fn an_archive_names_the_key_that_undoes_it() {
     }
 }
 
+/// Whatever the width, the key and what it does stand in one row.
+#[test]
+fn the_key_that_undoes_an_archive_is_not_parted_from_its_words() {
+    for width in 40..100 {
+        let mut state = picker();
+        let rest = Facts::default();
+        ask(&mut state, PickerAction::Archive, 1, Outcome::Found(rest));
+        tell(&mut state, Input::Yes);
+        tell(&mut state, Input::Sent(2));
+        let outcome = Outcome::Archived(Numbers::default());
+        tell(&mut state, Input::Answered { op: 2, outcome });
+        let rows = draw_picker(&state, (width, 24));
+        assert!(
+            rows.iter().any(|row| row.contains("u takes it back.")),
+            "{width}: {rows:#?}"
+        );
+    }
+}
+
 #[test]
 fn a_long_sentence_is_read_whole() {
     for size in SIZES {

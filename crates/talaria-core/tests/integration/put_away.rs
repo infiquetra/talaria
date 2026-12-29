@@ -203,6 +203,28 @@ fn a_no_changes_nothing() {
     assert_eq!(picker.titles().len(), 3);
 }
 
+/// The question comes a moment after its key. An Enter pressed right behind that key is no yes, and
+/// it must not open the session either.
+#[test]
+fn an_enter_before_the_question_opens_nothing() {
+    for action in [PickerAction::End, PickerAction::Archive] {
+        let mut picker = Picker::new();
+        picker.select("parser");
+        let effects = picker.press(action);
+        picker.order(effects);
+        assert_eq!(picker.input(PickerInput::Enter), []);
+        assert_eq!(picker.press(PickerAction::Open), []);
+        assert_eq!(picker.answer(Outcome::Found(at_rest())), []);
+        assert!(!picker.question().is_empty(), "the question still comes");
+    }
+
+    let mut state = fleet(vec![fleet_row("parser", "Fix the parser", RowState::Idle)]);
+    let effects = fleet_update(&mut state, FleetViewInput::Action(FleetAction::End), 10);
+    assert_eq!(fleet_order(&effects).work, Work::Look(Deed::End));
+    assert_eq!(fleet_update(&mut state, FleetViewInput::Enter, 10), []);
+    assert!(state.put_away().looks());
+}
+
 #[test]
 fn only_yes_and_no_reach_a_question() {
     let mut picker = Picker::new();

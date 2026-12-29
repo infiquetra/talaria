@@ -237,6 +237,13 @@ impl PutAway {
         matches!(self.stage, Stage::Asking(..))
     }
 
+    /// Whether the look before a question is on its way. An Enter then belongs to the question
+    /// that is about to come: it must not open the session.
+    #[must_use]
+    pub const fn looks(&self) -> bool {
+        matches!(self.stage, Stage::Looking(_))
+    }
+
     /// What the question in front would do.
     #[must_use]
     pub fn asks_about(&self) -> Option<Deed> {
