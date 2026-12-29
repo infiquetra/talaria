@@ -151,6 +151,17 @@ under `drafts/` and `runs/`. Skip these features to avoid those files.
 [Workflow run folders](workflows/runner.md) and drafts remain after a flight
 purge. Treat them as private.
 
+**When Talaria was last closed.** `last-closed.json` in `~/.talaria/`, or in
+`TALARIA_CONFIG_DIR` if you set it, has, for each
+gateway and profile, the time at which you last closed Talaria, and the ids of the
+session that was in front then. Talaria uses it to
+[say what finished since](terminal-ui.md#what-finished-while-talaria-was-closed).
+It has no titles, texts, paths or addresses: a gateway is a short hash. The empty
+files `last-closed.json.lock` and `last-closed.json.<hash>.open` beside it tell
+several windows apart. Commands such as `talaria -p` don't touch them. Close
+Talaria and remove the files to start anew. To keep Talaria from writing them, make
+`last-closed.json` read-only.
+
 **Remote access.** Hyper and remote files use `~/.talaria/` unless you set
 `TALARIA_CONFIG_DIR`. The file `remotes.toml` stores names, gateway addresses
 and sign-in references. Each `remote-credentials/<name>.<id>/` directory holds
@@ -180,6 +191,18 @@ under `~/.talaria/editing/`, not in the shared folder for temporary files. The f
 the editor ends, also when it failed or when Talaria was closed. If Talaria was killed, the next visit
 to the tab removes it. Your editor can keep copies in places of its own, such as an undo file or a
 backup. When you copy a text, it goes to the clipboard of your terminal.
+
+### Keys of toolsets
+
+A key that you type in the [Toolsets tab of `/capabilities`](terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key)
+goes to your Hermes gateway and to nobody else. Hermes stores it in the `.env` file of the profile and sends it to the
+provider when the tool runs. Talaria writes it to no file. It is not in the prompt history, a flight
+recording, a screen recording, a screen image or an error, also when Hermes refuses it: a recording has only how
+many characters were in the field. The field is not part of the message box, so undo there can't bring it
+back. Talaria erases the key from its memory when the request is made, when you leave the field and when it ends. It never asks
+Hermes for a stored key, only if there is one.
+
+An address, whose name ends in `_URL`, is readable on the screen while you type it. It is kept out of files in the same way.
 
 ### Instruction files
 

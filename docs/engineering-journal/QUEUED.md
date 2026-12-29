@@ -10,32 +10,12 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. One line for repeated tool calls
-
-- **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
-
-The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
-
-#### Load the older part of a long session
-
-The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
-pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria uses it for subagents already. M.
-
 #### The prompt of a turn that began in the moment of the attach
 
 After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
 stored its prompt, `session.resume` has the prompt only as a row of `pending` with the status `started`. The conversation then shows
 the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
 when no message has its `input_id`. S.
-
-#### I-036. Mark what finished while Talaria was closed
-
-Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
-
-#### I-077. Attach without loading the whole history
-
-Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
-where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
 #### I-071. Models of delegated tasks
 
@@ -61,10 +41,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 #### I-099. Show webhooks
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
-
-#### I-088. Choose the provider of a toolset and enter its key
-
-For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
 
 #### A screen for shell hooks (#217)
 

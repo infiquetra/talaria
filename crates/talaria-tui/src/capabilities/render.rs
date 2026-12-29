@@ -13,7 +13,7 @@ use talaria_core::capabilities::{CapListRow, CapTab, CapView, SkillMetadata};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-fn cut(text: &str, width: usize) -> String {
+pub(super) fn cut(text: &str, width: usize) -> String {
     let text = sanitize(text);
     if text.width() <= width {
         return text.into_owned();
@@ -52,7 +52,7 @@ fn rule(buf: &mut Buffer, area: Rect, y: u16, views: &ViewStyles) {
     );
 }
 
-fn field(row: &mut Line<'static>, text: &str, width: usize, style: Style) {
+pub(super) fn field(row: &mut Line<'static>, text: &str, width: usize, style: Style) {
     let text = cut(text, width.saturating_sub(2));
     let padding = width.saturating_sub(text.width());
     row.push_span(Span::styled(text, style));
@@ -389,7 +389,8 @@ fn layout(view: &CapView, area: Rect) -> Layout {
         .collect();
     // A question gets all the room there is: a person answers it only after reading it.
     let room = usize::from(area.height).saturating_sub(
-        5 + usize::from(!view.footer.is_empty()) + usize::from(view.input.is_some()),
+        5 + usize::from(!view.footer.is_empty())
+            + usize::from(view.input.is_some() || view.secret.is_some()),
     );
     let message_limit = if view.dialog { room } else { 8.min(room) };
     let mut hidden = 0;
@@ -414,7 +415,7 @@ fn layout(view: &CapView, area: Rect) -> Layout {
     }
     let bottom = 1
         + usize::from(!view.footer.is_empty())
-        + usize::from(view.input.is_some())
+        + usize::from(view.input.is_some() || view.secret.is_some())
         + messages.len();
     let bottom_start = usize::from(area.height).saturating_sub(bottom);
     let bottom_rule = bottom_start.saturating_sub(1);
@@ -475,6 +476,17 @@ pub fn draw_capabilities_with_theme(
     buf: &mut Buffer,
     views: &ViewStyles,
 ) {
+    draw_capabilities_with_secret(view, "", area, buf, views);
+}
+
+/// Draw with what stands in the field for a key: dots for a key, and an address as it is.
+pub fn draw_capabilities_with_secret(
+    view: &CapView,
+    typed: &str,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) {
     let style = |token| views.style(token, Style::new());
     if area.width < 40 || area.height < 10 {
         line(
@@ -494,6 +506,7 @@ pub fn draw_capabilities_with_theme(
         views.finish(area, buf, t::LIST_BACKGROUND, true);
         return;
     }
+    let whole = area;
     let header = style(t::LIST_HEADER);
     buf.set_style(Rect::new(area.x, area.y, area.width, 1), header);
     let mut title = format!("Keyboard only · {}", view.title);
@@ -550,7 +563,18 @@ pub fn draw_capabilities_with_theme(
         );
         y += 1;
     }
-    if let Some(input) = &view.input {
+    if let Some(secret) = &view.secret {
+        let label = format!(" {}: ", cut(&secret.label, usize::from(area.width) / 2));
+        let room = usize::from(area.width).saturating_sub(label.width() + 1);
+        line(
+            buf,
+            area,
+            y,
+            &format!("{label}{}▏", super::setup::tail(typed, room)),
+            style(t::DIALOG_INPUT),
+        );
+        y += 1;
+    } else if let Some(input) = &view.input {
         line(buf, area, y, &format!(" {input}"), style(t::DIALOG_INPUT));
         y += 1;
     }
@@ -574,6 +598,14 @@ pub fn draw_capabilities_with_theme(
         ),
         style(t::DIALOG_KEY),
     );
+    if let Some(setup) = &view.setup {
+        // It needs the room of the list too, at every width.
+        let height = (bottom_rule as u16).saturating_sub(3);
+        let area = Rect::new(area.x, area.y + 3, area.width, height);
+        super::setup::draw(setup, area, buf, views);
+        views.finish(whole, buf, t::LIST_BACKGROUND, true);
+        return;
+    }
     let wide = area.width >= 100;
     if wide {
         rule(buf, area, (3 + list_height) as u16, views);

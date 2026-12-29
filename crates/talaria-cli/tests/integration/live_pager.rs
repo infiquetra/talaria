@@ -221,6 +221,7 @@ async fn run_live(record: &Path) {
         connection: talaria_tui::pager::ConnectionBanner::Connected,
         history_truncated: false,
         times: None,
+        older: None,
     };
     let _pager = Pager::open(&ctx, 80, 24, &mut index);
     println!("LIVE_PAGER_RESULT: PASSED");

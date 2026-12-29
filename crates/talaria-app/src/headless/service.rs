@@ -27,7 +27,9 @@ use crate::headless::wire::{self, HeadlessStartError};
 use crate::launch::{
     Launch, RemoteTarget, StartMode, new_launch_id, new_request_id, workspace_key,
 };
-use crate::sessions::{OpenError, OpenedSession, SessionService, resume_params_id, submission_id};
+use crate::sessions::{
+    OpenError, OpenedSession, SessionService, resume_params_id, submission_id, without_history,
+};
 
 /// Time limits for one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,10 +192,10 @@ pub(crate) async fn open_engine(
         .and_then(|target| target.remote_arg.clone());
     let mut budget = None;
     let mut stops_open = true;
-    let opening_service = service.clone();
+    let opening_service = service;
     let opening_client = connection.link.client();
     let opening = async move {
-        let opened = opening_service.open(request).await?;
+        let (service, opened) = open_any_size(opening_service, request).await?;
         let (opened, snapshot) = refresh(&opening_client, opened, timings.receipt).await;
         let baseline = match &snapshot {
             Ok(raw) if budget_tokens.is_some() && launch.mode != StartMode::New => {
@@ -201,10 +203,10 @@ pub(crate) async fn open_engine(
             }
             _ => Some(Tokens::default()),
         };
-        Ok::<_, OpenError>((opened, snapshot, baseline))
+        Ok::<_, OpenError>((service, opened, snapshot, baseline))
     };
     tokio::pin!(opening);
-    let (opened, snapshot, baseline) = loop {
+    let (service, opened, snapshot, baseline) = loop {
         tokio::select! {
             biased;
             cause = stops.recv(), if stops_open => match cause {
@@ -250,12 +252,18 @@ pub(crate) async fn open_engine(
         )));
         effects.insert(0, HeadlessEffect::Detach);
     }
-    connection
-        .link
-        .track(&opened.session_id, opened.cursor.clone());
+    let cursor = opened.cursor.clone();
+    if service.omits_history() {
+        connection
+            .link
+            .track_without_history(&opened.session_id, cursor);
+    } else {
+        connection.link.track(&opened.session_id, cursor);
+    }
     let engine = Engine {
         link: Some(connection.link),
         inbound: connection.inbound,
+        is_behind: service.omits_history(),
         service,
         machine,
         opened,
@@ -346,12 +354,28 @@ async fn resume_baseline(
         .map(Reading::tokens)
 }
 
+/// Open the session. An answer that is too large ends the connection, so the session is asked for
+/// again without its history, which nothing here shows.
+async fn open_any_size(
+    service: SessionService,
+    request: crate::launch::SessionRequest,
+) -> Result<(SessionService, OpenedSession), OpenError> {
+    let is_new = matches!(request, crate::launch::SessionRequest::New(_));
+    match service.open(request.clone()).await {
+        Err(OpenError::Unknown) if !is_new => {}
+        opened => return opened.map(|opened| (service, opened)),
+    }
+    let service = service.omitting_history();
+    let opened = service.open(request).await?;
+    Ok((service, opened))
+}
+
 // Refresh raw pending rows without changing the shared session service's projection.
 async fn refresh(client: &Client, mut opened: OpenedSession, limit: Duration) -> Snapshot {
     let reply = client
         .call_raw(
             "session.resume",
-            resume_params_id(&opened.session_id),
+            without_history(resume_params_id(&opened.session_id)),
             CallOptions {
                 timeout: Some(limit),
             },
@@ -466,6 +490,8 @@ pub(crate) struct Engine {
     pub(crate) inbound_open: bool,
     pub(crate) live_opened: HeadlessInput,
     pub(crate) turn: u64,
+    /// The connection ended while the session was opened, and its events are still to come.
+    is_behind: bool,
     _recording: Recording,
 }
 
@@ -931,6 +957,10 @@ impl Engine {
 
     pub(crate) fn link_event(&mut self, event: LinkEvent) {
         match event {
+            LinkEvent::State(LinkState::Reconnecting { .. }) if self.is_behind => {}
+            LinkEvent::State(LinkState::Connected { generation }) if self.is_behind => {
+                self.is_behind = generation <= 1;
+            }
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
                 ..

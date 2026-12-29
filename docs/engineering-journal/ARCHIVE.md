@@ -11,6 +11,8 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[the older part of a session](DECISIONS.md#older-history-is-put-in-only-where-both-parts-are-known-to-meet), for
+[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
@@ -35,10 +37,22 @@ code was needed. After Ctrl+Z it went on saying "working"; Talaria takes the sta
 
 All five say what the code does.
 
+### I-036. Mark what finished while Talaria was closed
+
+One line at the start [says how many sessions finished](../terminal-ui.md#what-finished-while-talaria-was-closed), and `/resume` and the
+fleet view mark them until they are opened. The time of the last end is kept for each gateway and profile, by the clock of Hermes.
+
+### I-088. Choose the provider of a toolset and enter its key
+
+`/capabilities` shows [the providers of a toolset](../terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), saves the
+choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
+and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
+nowhere and does not choose the models of image tools.
+
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
-stand below the titles, each with the line that it was found in. What is left of I-131 stays in [QUEUED.md](QUEUED.md#can-be-built-now).
+stand below the titles, each with the line that it was found in. What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-029. Stage or discard one hunk in `/changes`
 
@@ -52,6 +66,13 @@ and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every
 [`talaria workflow post-review`](../workflows/builtins.md#post-the-findings-on-a-pull-request) shows the text and posts it as one comment
 review after a typed yes. DECISIONS.md has
 [the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
+
+### I-131. One receipt for repeated calls of a tool server
+
+Consecutive successful calls of one tool of a tool server are
+[one receipt with their number](../terminal-ui.md#several-calls-of-one-tool-of-a-tool-server). DECISIONS.md has
+[what belongs together](DECISIONS.md#calls-of-a-tool-server-share-a-receipt-only-when-they-are-the-same-tool-and-all-succeeded).
+What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-149. A prompt typed while Hermes restarts
 
@@ -72,8 +93,17 @@ others. `/new` starts a new session as `/clear` does.
 
 ### I-131, a part. The time of each message
 
-[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. The other parts of
-I-131 stay in [QUEUED.md](QUEUED.md#can-be-built-now).
+[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. What is left of
+I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
+
+### Load the older part of a long session
+
+[Going up at the top of the transcript view loads it](../terminal-ui.md#older-history-of-a-long-session), page by page.
+
+### I-077. Attach without loading the whole history
+
+The agents of a workflow, the second read of `talaria -p` and a peek at a session whose history is too large ask Hermes to leave the
+messages out. The two entries in DECISIONS.md that said Hermes ignores this are corrected.
 
 ### I-106. A recording of `session.resume` after a turn that edited a file
 

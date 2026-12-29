@@ -69,6 +69,8 @@ mod capabilities_manage;
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]
 mod capabilities_rows;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/capabilities_state.rs"]
 mod capabilities_state;
 #[path = "integration/capabilities_text.rs"]
@@ -285,6 +287,8 @@ mod model_roles_subagents;
 mod model_saved;
 #[path = "integration/mutation_fences.rs"]
 mod mutation_fences;
+#[path = "integration/older_history.rs"]
+mod older_history;
 #[path = "integration/pager_copy.rs"]
 mod pager_copy;
 #[path = "integration/permissions_command.rs"]
@@ -429,6 +433,8 @@ mod subagent_tree;
 mod text_sanitize;
 #[path = "integration/tool_generating.rs"]
 mod tool_generating;
+#[path = "integration/tool_runs.rs"]
+mod tool_runs;
 #[path = "integration/tool_view.rs"]
 mod tool_view;
 #[path = "integration/turn_author.rs"]

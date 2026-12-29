@@ -36,6 +36,7 @@ fn main() {
         connection: ConnectionBanner::Connected,
         history_truncated: false,
         times: None,
+        older: None,
     };
     let mut index = SearchIndex::new();
     let mut pager = Pager::open(&ctx, COLS, ROWS, &mut index);

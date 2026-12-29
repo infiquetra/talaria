@@ -214,6 +214,22 @@ impl RestClient {
         )
     }
 
+    /// Like `request`, with the time at which the gateway answered, by its own clock.
+    pub(crate) async fn request_dated(
+        &self,
+        method: Method,
+        path: &str,
+        opts: RequestOpts,
+    ) -> Result<(Value, Option<f64>), RestError> {
+        let repeat = opts.ticket && (method != Method::Put || self.retry_put);
+        let (reply, ticket) = self.exchange_with(method, path, None, opts, repeat).await?;
+        let ticket = ticket.as_ref().map(Ticket::expose);
+        let bytes = map_reply(method, path, reply.status, reply.bytes, ticket)?;
+        let answer = serde_json::from_slice(&bytes)
+            .map_err(|_| RestError::BadBody("invalid JSON".into()))?;
+        Ok((answer, reply.date))
+    }
+
     /// Send one request and return the raw status and body, with the ticket it carried so a
     /// caller can redact it. By default a 401 is retried once with a fresh ticket.
     pub(crate) async fn exchange(
@@ -224,7 +240,8 @@ impl RestClient {
         opts: RequestOpts,
     ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
         let repeat = opts.ticket && (method != Method::Put || self.retry_put);
-        self.exchange_with(method, path, body, opts, repeat).await
+        let (reply, ticket) = self.exchange_with(method, path, body, opts, repeat).await?;
+        Ok((reply.status, reply.bytes, ticket))
     }
 
     /// Like `exchange`, for a change that must reach the gateway at most once: whatever it
@@ -235,8 +252,10 @@ impl RestClient {
         path: &str,
         body: Option<Vec<u8>>,
     ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
-        self.exchange_with(method, path, body, RequestOpts::default(), false)
-            .await
+        let (reply, ticket) = self
+            .exchange_with(method, path, body, RequestOpts::default(), false)
+            .await?;
+        Ok((reply.status, reply.bytes, ticket))
     }
 
     async fn exchange_with(
@@ -246,7 +265,7 @@ impl RestClient {
         body: Option<Vec<u8>>,
         opts: RequestOpts,
         repeat: bool,
-    ) -> Result<(u16, Vec<u8>, Option<Ticket>), RestError> {
+    ) -> Result<(Reply, Option<Ticket>), RestError> {
         validate_path(path)?;
         if !path.starts_with("/api/plugins/kanban/")
             && body
@@ -271,24 +290,24 @@ impl RestClient {
                 if attempt > 0 {
                     ticket = Some(self.minter.mint().await.map_err(RestError::Ticket)?);
                 }
-                let (status, bytes) = self
+                let reply = self
                     .attempt(method, path, body.as_deref(), ticket.as_ref(), sent.clone())
                     .await?;
-                if status == 401 && attempt == 0 && repeat {
+                if reply.status == 401 && attempt == 0 && repeat {
                     continue;
                 }
-                return Ok((status, bytes));
+                return Ok(reply);
             }
             Err(RestError::Unauthorized)
         };
-        let (status, bytes) = tokio::time::timeout(deadline, operation)
+        let reply = tokio::time::timeout(deadline, operation)
             .await
             .unwrap_or_else(|_| {
                 Err(RestError::Timeout {
                     sent: sent.load(Ordering::Relaxed),
                 })
             })?;
-        Ok((status, bytes, ticket))
+        Ok((reply, ticket))
     }
 
     async fn attempt(
@@ -298,7 +317,7 @@ impl RestClient {
         body: Option<&[u8]>,
         ticket: Option<&Ticket>,
         sent: Arc<AtomicBool>,
-    ) -> Result<(u16, Vec<u8>), RestError> {
+    ) -> Result<Reply, RestError> {
         let stream = TcpStream::connect(self.address)
             .await
             .map_err(RestError::Connect)?;
@@ -354,7 +373,11 @@ impl RestClient {
             recording.complete(&response.headers, &bytes, ticket);
         }
         drop(connection);
-        Ok((status, bytes))
+        Ok(Reply {
+            status,
+            bytes,
+            date: crate::recent_api::answered_at(&response.headers),
+        })
     }
 
     pub async fn get_json(&self, path: &str) -> Result<Value, RestError> {
@@ -383,13 +406,13 @@ impl RestClient {
         let sent = Arc::new(AtomicBool::new(false));
         let ticket = self.minter.mint().await.map_err(RestError::Ticket)?;
         let operation = async {
-            let (first, _) = self
+            let first = self
                 .attempt(Method::Get, path, None, Some(&ticket), sent.clone())
                 .await?;
-            let (second, _) = self
+            let second = self
                 .attempt(Method::Get, path, None, Some(&ticket), sent.clone())
                 .await?;
-            Ok((first, second))
+            Ok((first.status, second.status))
         };
         tokio::time::timeout(self.options.get_deadline, operation)
             .await
@@ -399,6 +422,14 @@ impl RestClient {
                 })
             })
     }
+}
+
+/// What the gateway sent back.
+struct Reply {
+    status: u16,
+    bytes: Vec<u8>,
+    /// Seconds since 1970 by the clock of the gateway, in whole seconds.
+    date: Option<f64>,
 }
 
 /// A recorded attempt owns no writer reference across an await or during cancellation.
@@ -743,6 +774,16 @@ impl RestError {
 #[cfg(test)]
 mod tests {
     use super::flight_route;
+
+    #[test]
+    fn a_key_of_a_toolset_leaves_neither_its_route_nor_its_body() {
+        for route in ["env", "provider", "config?profile=work"] {
+            assert_eq!(
+                flight_route(&format!("/api/tools/toolsets/web/{route}")),
+                ("/[redacted]", false)
+            );
+        }
+    }
 
     #[test]
     fn usage_totals_keep_their_route_and_never_their_body() {

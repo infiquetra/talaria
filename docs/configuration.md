@@ -426,6 +426,7 @@ reasoning = "collapsed"
 tool_verbosity = "compact"
 startup_header = "full"
 fold_read_only = true
+fold_repeated_calls = true
 [fleet]
 enabled = true
 hot_poll_ms = 2000
@@ -524,6 +525,7 @@ In the fleet view, a working session whose last activity is older than `quiet_af
 (0 to 86400) shows a muted mark such as `quiet 12m`; 0 turns the mark off. The mark is display
 only: it changes no session state, no order and no notification.
 The [costs](terminal-ui.md#what-the-sessions-have-cost) in the view have no interval: they are read when it opens and after a turn in it has ended.
+At the start the link also tells which sessions still work, so that they are not counted among those that [finished while Talaria was closed](terminal-ui.md#what-finished-while-talaria-was-closed). That line and its marks have no setting.
 Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
 gateway from a profile that the gateway does not serve.
 
@@ -1305,6 +1307,7 @@ false submits unwrapped bodies as plain prompt text. The retired polling keys (`
 | `tool_verbosity` | string | compact | full, compact, quiet, off | full |
 | `startup_header` | string | full | full, compact, off | compact |
 | `fold_read_only` | boolean | true | true or false | false |
+| `fold_repeated_calls` | boolean | true | true or false | false |
 
 `mouse` enables wheel navigation in the transcript and workflow views. Use
 `/layout mouse` to toggle it in a running client. In a run,
@@ -1369,6 +1372,12 @@ calls that never fold. `false` keeps one receipt per call. Either way, while a t
 reading, its finished read-only calls wait in the live region and reach scrollback together
 when something else happens, so a run never reaches scrollback half folded. An invalid value
 produces one notice and uses true.
+
+In `compact` or `full`, `fold_repeated_calls` draws two or more consecutive successful calls of the same tool of a tool server or
+connector as one receipt with their number, such as `Lab · echo · 12 calls`. See
+[several calls of one tool](terminal-ui.md#several-calls-of-one-tool-of-a-tool-server) for the calls that keep a line of their
+own. `false` keeps one receipt per call, and each reaches scrollback as soon as it has finished. The two settings are independent of
+each other. An invalid value produces one notice and uses true.
 
 ### `fleet`
 

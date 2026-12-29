@@ -1,6 +1,6 @@
 //! The picker's state machine: modes, inputs and effects (#231).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::export::{ExportFormat, REDACT_BY_DEFAULT};
 use super::foreign::{ForeignEffect, ForeignInput, ForeignKey, ForeignSource, ForeignState, Next};
@@ -198,6 +198,8 @@ pub struct PickerState {
     /// The conversations with the words of the search in their messages. They come below the
     /// rows, and the cursor counts them after the visible ones.
     words: Box<Words>,
+    /// The sessions that finished while Talaria was closed and that nobody has opened since.
+    finished: BTreeSet<RowKey>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -234,6 +236,7 @@ impl PickerState {
             shows_foreign: false,
             away: Box::new(Away::new()),
             words: Box::default(),
+            finished: BTreeSet::new(),
         }
     }
 
@@ -275,6 +278,19 @@ impl PickerState {
     #[must_use]
     pub fn put_away(&self) -> &put_away::PutAway {
         &self.away.work
+    }
+
+    /// Mark these sessions as finished while Talaria was closed, and no other ones.
+    pub fn set_finished(&mut self, finished: BTreeSet<RowKey>) {
+        self.finished = finished;
+    }
+
+    /// Whether this session finished while Talaria was closed. One that works again has not.
+    #[must_use]
+    pub fn has_finished(&self, row: &DirectoryRow) -> bool {
+        !row.running
+            && self.foreground.as_ref() != Some(&row.key)
+            && self.finished.contains(&row.key)
     }
 
     /// Whether the archived conversations are in front of the two lists.

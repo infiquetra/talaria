@@ -35,6 +35,145 @@ A plugin for Zellij: it asks the person for rights and has to be kept up.
 
 **Revisit when.** Zellij says in its variables what it runs in, or `new-pane` fails for a program that is not there.
 
+### "Finished while Talaria was closed" is a claim about Hermes and about every window
+
+Hermes keeps no time at which a turn ended, and nothing in its answers says what time it is there. Talaria can also be open in several
+windows, and it can be killed.
+
+**Decision.** Talaria says it only when every part of the sentence is true, and says nothing otherwise.
+
+1. **Finished** is a session with a message, active after the kept time, that rests now. It rests when Hermes ended it, or when its row
+   has an empty word for what the agent does and the fleet does not see it at work. Jobs, subagents, chats, single questions, archived
+   ones and those that a person ended are left out: nobody waits for them, or somebody was there.
+2. **One question for each profile, at the start.** `GET /api/sessions` has live and stored sessions in one answer. `session.list` would
+   need two. How a turn ended is asked when the fleet view opens, and only for the marked sessions that are still live.
+3. **The time is the clock of Hermes.** It is the `Date` of that one answer or the newest activity in it, whichever is later, and it goes
+   on by the uptime of this computer. It is never ahead of the truth, so an error counts one too many and never one too few.
+4. **The start writes before it speaks.** If the file can't be written, there is no line and no mark. Otherwise the same line would come
+   at every start. The end writes again, before anything slow. A killed Talaria leaves the time of its start.
+5. **What was in front counts as seen.** `Date` has whole seconds, so the end of the last turn can look later than the end of Talaria. The
+   file keeps the session in front with the latest time that this can have been.
+6. **Closed means that no window is open.** Each window holds a shared lock on a file for its gateway, which the system takes away however
+   the window ends. A window that starts beside another one moves the time and says nothing.
+7. **The mark lives in memory.** It goes when a person opens, peeks, ends or archives the session, and with the program.
+
+**Revisit when** Hermes sends the time at which a turn ended, or says without a delay that a session works.
+
+### Older history is put in only where both parts are known to meet
+
+Hermes leaves the oldest messages out of the reply that opens a long session. `session.transcript` has all of them, in pages from the
+newest to the oldest. The two replies share no name for a message.
+
+**Decision.** Going up at the top of the transcript view loads what is missing and puts it in its place
+([`older`](../../crates/talaria-core/src/session/older/mod.rs)).
+
+1. **A message is known by its role, its stored time and its tool call** ([`seam.rs`](../../crates/talaria-core/src/session/older/seam.rs)).
+   The id of its row does not serve: the rows of tools have none, and a compaction gives new ones. A row with neither a time nor a call is
+   compared by its words.
+2. **What the pages have between two common messages is what was missing there.** So the hole can also be in the middle, which is where it
+   is after a single compaction, since Hermes keeps the first messages.
+3. **If the order is not certain, the loaded part goes.** That is when both sides have something of their own between the same two common
+   messages, when the common messages stand in another order, when a page repeats or overtakes a loaded one, when Hermes says that the
+   place is no longer valid, and when the session was read again and no longer meets the pages. One line says so, and the next step starts
+   anew. Nothing is repaired by guess.
+4. **Every loaded row is kept, also those that the session shows.** After a compaction or a break in the connection the session begins
+   elsewhere, and then the loaded part is compared again instead of loaded again.
+5. **Nothing loads by itself.** The only thing that is asked without a step is whether this Hermes has the read, when the view opens on a
+   session that Hermes says it has cut. A page that holds only what is on the screen is followed by the next one, because the step has
+   brought nothing yet. Leaving the view stops the request.
+6. **At most 20,000 older rows or 32 MiB.** They are freed with the session.
+7. **The older cells stay beside the session and not in it.** Scrollback, `/copy`, `/export` and prompts read the session, so they can't
+   pick one up. The view gets both through one list that joins them ([`view.rs`](../../crates/talaria-core/src/session/older/view.rs)).
+
+**Where Talaria attaches without the history.** With `omit_messages`: the agents of a workflow, by its page and by the runner itself, the second read of `talaria -p`, and what comes after an answer that was too large, which is a second try for a peek and for the first read
+of `talaria -p`. When the link of such a session breaks, it is attached again in the same way, or the large answer would break the next one
+too. A peek then reads the last page of the stored transcript, up to three times if messages arrive meanwhile. Opening, resuming, rewinding
+and the first try of a peek ask for everything, since they show it. If Hermes sends the messages although nobody asked, they are used.
+
+**Measured.** Stock Hermes v1.1.1 with a scripted model. A session of 961 turns opened with the turns from 592 on. Four steps up led to
+the first prompt, while 60 turns with compactions ran, the gateway was killed and started again, and one more turn ran. A walk from the top
+to the end found each of the 961 prompts once, in order and with a time. So it did after a rewind, after a single compaction with the hole
+in the middle, and with `sessions.max_resume_messages` lowered to 500. The `pager` benchmark, an unoptimised build on a busy machine, two rounds:
+a key with its frame took 5.7 and 6.6 ms (median) below 20,000 older messages, 5.4 and 5.5 ms without them. Putting in a page of 500 rows
+above 20,000 took at most 37 and 45 ms.
+
+**Rejected.** The id of the row as the seam, for the reason above. Loading the rest in the background, or for a search: a session can have
+hundreds of megabytes, and nobody asked. Putting the older cells into the session: everything that counts, copies or commits cells would
+have to know them. A small page for the first try of a peek: every other session would need a second request.
+
+**Known limits.** Above `sessions.max_resume_messages` (20,000 rows) Hermes sends only the live messages and does not say that it cut
+anything. The banner then comes only after the first step up. If Hermes also continued such a session under a new id after a compaction, the
+transcript has only the messages since then, and Hermes doesn't say that either. The older part is not kept when another session comes to
+the front.
+
+**Revisit when.** Hermes gives each message one name in every reply, or says in the reply of `session.resume` where its messages begin.
+
+### Calls of a tool server share a receipt only when they are the same tool and all succeeded
+
+**Decision.** In `compact` and `full`, consecutive successful calls of one tool of a tool server or connector are one receipt with the
+name and the number. [`tool_runs.rs`](../../crates/talaria-core/src/session/tool_runs.rs) holds the rules, beside those for Hermes's own
+read-only tools, which stay as they were.
+
+- **The same tool** has the same `name`, `app` and `action` in its label. The words on the screen are the same for `lab_two` and
+  `lab-two`, and the name is the same for two accounts of a connector. The name of the call doesn't count, because a call through the
+  bridge is stored as `tool_call`. A call without a label, or with several, never joins.
+- **What ends a run:** a failure, a stop, a note about an approval, another tool, text, reasoning, a question, an approval, a lost
+  connection and the end of the turn.
+- **A stopped call is told apart by its result**, because Hermes reports it without an error
+  ([measured](LEARNINGS.md#2026-12-29--a-stopped-call-can-arrive-as-a-success)). Only the beginning of the result counts, so a tool that
+  quotes such a sentence isn't taken for stopped. After a stop from this window Talaria used to drop every event of the turn. It now takes
+  the end of a call of a tool server that is still shown as running, because such a call can have changed something. Without that event
+  the line says `not finished`, as before.
+- **The receipt never says "read" or "explored"**, and no failed or stopped call is inside its number. These tools can change things
+  outside, and Hermes doesn't say which of them only read.
+- **A note about an approval is the word of the tool.** It is shown as that and is not in the permissions log, or a server could write
+  there that the person had agreed.
+
+**The finished calls wait in the live region** until the run ends, so that scrollback gets the receipt once. With the setting off, and in
+`quiet` and `off`, nothing waits.
+
+**Rejected.** A list of what the calls were about, as in `Explored`: the arguments of a foreign tool have no field that is known to say it.
+One setting for both kinds: a person can want to see each call that may change something and still have reads as one line.
+
+**Revisit when** Hermes says of a call that it was stopped, or stores the outcome of a call.
+
+### The page of a toolset says only what Hermes says
+
+**Decision.** [`toolset.rs`](../../crates/talaria-core/src/capabilities/toolset.rs) holds the answer of
+`GET /api/tools/toolsets/{name}/config`, and the page of `/capabilities` draws no conclusion that this answer doesn't have.
+
+- **"Ready" is shown as Hermes's word.** Tavily, Firecrawl and the free rows are ready without a key, and no key is ever tried. So the
+  provider has its state and each key has "set" or "not set" beside it.
+- **"In use" needs `is_active` or `active_provider`.** For web both can be missing although a search works, because Hermes then chooses by itself,
+  and two rows of Exa share one backend. The lines above the list then name the backend from
+  `active_search_backend` and `active_extract_backend`, and no row is marked.
+- **After every change the state is read back, and the message comes from that.** Hermes answers 200 to the choice of a provider that the
+  administrator's `config.yaml` overrides, and choosing a whole provider leaves `web.search_backend` and `web.extract_backend` as they are.
+  The receipt alone would report a success that isn't one.
+- **A lost answer is "not known"**, then the state is read. For up to 30 seconds Talaria looks for the gateway anew, because one that started again can have
+  another address. Nothing is sent a second time. For a key that was set
+  before, the state can't tell the old one from the new one, and the page says that.
+- **Costs come before the choice**: Enter in the list opens the page of a provider and chooses nothing.
+- **An install or a sign-in is a command to copy.** `post-setup` runs programs on the computer of Hermes, and its answer comes before its end.
+
+**Revisit when** Hermes says which row serves a use while nothing is chosen, or when it checks a key.
+
+### A typed key of a toolset is only in the field and in its request
+
+**Decision.** The terminal keeps what is typed in a `SecretField`
+([`capabilities_wiring.rs`](../../crates/talaria-cli/src/capabilities_wiring.rs)). The state of the page hears only that something was typed or
+sent, so no `Debug` output, message or recorded event of it can have the key. When the effect that saves runs, the
+screen hands the value over and keeps none. The state asks for the field to be erased whenever it goes away in another way, and so
+does the end of Talaria.
+
+**A refusal can quote the key.** Every part of the sentence that has six characters in a row of it is replaced before the sentence
+leaves the service, because the client cuts long sentences and can cut one inside the key.
+
+**An address stays readable.** A name that ends in `_URL` holds an address, and a typing mistake in it is found by reading. It takes the same
+way as a key otherwise.
+
+**Revisit when** Hermes marks in its answer which values are secret.
+
 ### A hit in the messages is a message that Hermes names
 
 `GET /api/sessions/search` answers with ids first, then messages, then titles, in one list. For an id or a title it sends the first prompt
@@ -4884,7 +5023,10 @@ pane reusable. Two viewers of the same Hermes session are normal; an existing pe
 
 **Operator decisions.** Issue #240's question 1 asks the operator to accept this third connection and the ignore rule; it is open as of this entry, and the design above is the specification's, not an operator's choice.
 
-**Revisit when** the foreground link can route events by session, Hermes honours `omit_messages` on attach, or the operator answers question 1 differently.
+A session whose history is too large for one message is attached a second time without it, since 2026-12-29
+([why](#older-history-is-put-in-only-where-both-parts-are-known-to-meet)).
+
+**Revisit when** the foreground link can route events by session, or the operator answers question 1 differently.
 
 ### Status line subagent counts come from the session's own tree
 
@@ -4904,11 +5046,11 @@ Keeping that value after hydration would present other sessions' work as this se
 
 **Decision.** The fleet registry (issue #239) learns about sessions nobody in this Talaria is attached to only through reads with no side effect on a live session: `session.list` (membership and labels), `session.active_list` (liveness), `approval.pending` (what a waiting session asks) and `session.events.since` (how a turn that just ended finished). Sessions this Talaria is attached to (today the foreground session) are reported by their owner as a `SubscribedView` built from its `SessionState`. Two architecture rules are adapted for unattached sessions: a `snapshot_required` reply means the outcome is `Unknown`, never a `session.resume`; replies from a replaced connection are still dropped, by link generation, in the service.
 
-**Rationale.** At Hermes v0.22.4 every attach returns the whole history (the session authority ignores `omit_messages`), cancels a pending close and re-reads the profile's settings, so attaching every session would move megabytes per refresh and change Hermes's own housekeeping. Unattached state is coarser (a sudo or secret prompt reads `working`; polled approvals carry no execution generation), so such items are never answered as they stand.
+**Rationale.** Every attach cancels a pending close and re-reads the profile's settings, so attaching every session would change Hermes's own housekeeping. (Corrected on 2026-12-29: this entry also said that every attach returns the whole history. Hermes honours `omit_messages` since v0.23.0, and the rest of the reason stands.) Unattached state is coarser (a sudo or secret prompt reads `working`; polled approvals carry no execution generation), so such items are never answered as they stand.
 
 **Rejected alternatives.** Attaching every session (cost and side effects above). Polling only, without `sessions.changed` (new sessions and finished turns would wait for a timer).
 
-**Revisit when** Hermes honours `omit_messages` on the session authority or publishes a "session started waiting" signal.
+**Revisit when** Hermes has an attach that leaves a pending close and the settings alone, or publishes a "session started waiting" signal.
 
 ### A long-lived host-scoped fleet connection
 

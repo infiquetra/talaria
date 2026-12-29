@@ -68,6 +68,8 @@ mod background_view;
 mod capabilities_keys;
 #[path = "integration/capabilities_render.rs"]
 mod capabilities_render;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/checklist_keys.rs"]
 mod checklist_keys;
 #[path = "integration/checklist_render.rs"]
@@ -209,6 +211,8 @@ mod overlay_cursor;
 mod pager_keys;
 #[path = "integration/pager_nav.rs"]
 mod pager_nav;
+#[path = "integration/pager_older.rs"]
+mod pager_older;
 #[path = "integration/pager_prop.rs"]
 mod pager_prop;
 #[path = "integration/pager_render.rs"]
@@ -257,6 +261,8 @@ mod queue_preview;
 mod reasoning_label;
 #[path = "integration/reopened_session.rs"]
 mod reopened_session;
+#[path = "integration/repeated_calls.rs"]
+mod repeated_calls;
 #[path = "integration/replay_commit.rs"]
 mod replay_commit;
 #[path = "integration/reply_commit.rs"]
@@ -277,6 +283,8 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+#[path = "integration/session_picker_finished.rs"]
+mod session_picker_finished;
 #[path = "integration/session_picker_found.rs"]
 mod session_picker_found;
 

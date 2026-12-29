@@ -29,6 +29,7 @@ pub mod kanban;
 pub mod layout;
 pub mod local_zone;
 pub mod mcp;
+pub mod meanwhile;
 pub mod memory;
 pub mod model_roles;
 pub mod models;

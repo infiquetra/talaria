@@ -131,6 +131,7 @@ pub fn context(cells: &[Cell]) -> PagerContext<'_> {
         connection: ConnectionBanner::Connected,
         history_truncated: false,
         times: None,
+        older: None,
     }
 }
 
