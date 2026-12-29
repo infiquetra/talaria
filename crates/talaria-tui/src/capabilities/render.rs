@@ -83,11 +83,9 @@ fn row_line(
     } else {
         style(t::LIST_ROW)
     };
-    let secondary = if selected {
-        base
-    } else {
-        style(t::PICKER_ROW_DESCRIPTION)
-    };
+    // Every other style has a background and an ink of its own, which would spoil a selected row.
+    let style = |token| if selected { base } else { style(token) };
+    let secondary = style(t::PICKER_ROW_DESCRIPTION);
     let mut line = Line::styled(if selected { " > " } else { "   " }, base);
     if !view.catalog && view.tab != CapTab::Hub {
         let token = match row.marker.as_str() {

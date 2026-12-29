@@ -409,6 +409,12 @@ fn draw_command(
     }
     if let (Some((text, style)), Some(start)) = (tag, tag_start) {
         let x = area.x + u16::try_from(start).unwrap_or(0);
+        let mut style = style;
+        let themed = views.is_some_and(ViewStyles::active);
+        if themed && buf[(x, y)].modifier.contains(Modifier::REVERSED) {
+            // On a reversed row the colour of the text would be a fill of its own.
+            (style.fg, style.bg) = (None, None);
+        }
         buf.set_stringn(x, y, text, width - start, style);
     }
 }
