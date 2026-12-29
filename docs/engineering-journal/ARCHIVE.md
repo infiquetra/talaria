@@ -13,6 +13,12 @@ DECISIONS.md has [how a hunk is told apart](DECISIONS.md#a-hunk-is-one-of-two-di
 and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays). `/changes` also opens
 [the folder that the session works in](DECISIONS.md#changes-follows-the-folder-that-the-session-works-in-inside-the-repositories-of-the-launch-folder).
 
+### I-159. Post the findings of a review on its pull request
+
+[`talaria workflow post-review`](../workflows/builtins.md#post-the-findings-on-a-pull-request) shows the text and posts it as one comment
+review after a typed yes. DECISIONS.md has
+[the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the

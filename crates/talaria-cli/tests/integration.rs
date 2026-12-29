@@ -152,6 +152,8 @@ mod workflow_join_search;
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]
 mod workflow_live;
+#[path = "integration/workflow_post_review.rs"]
+mod workflow_post_review;
 #[path = "integration/workflow_questions.rs"]
 mod workflow_questions;
 #[path = "integration/workflow_skill_cli.rs"]

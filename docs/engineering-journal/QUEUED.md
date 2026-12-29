@@ -123,10 +123,6 @@ hooks. M.
 
 ### Workflows and swarms
 
-#### I-159. Post the findings of a review on its pull request
-
-One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
-
 #### The keys below the list of runs
 
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
