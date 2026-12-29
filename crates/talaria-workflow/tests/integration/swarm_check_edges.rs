@@ -892,9 +892,88 @@ fn a_piece_that_waits_for_its_worker_survives_a_clean_up_of_git() {
     let resume = Start::Resume(h.resume(&id_of(&folder)));
     let (exit, _) = Worker::start(resume, services(&h.wire, true)).finish();
     assert_eq!(exit.code, 0, "{commit}: {:?}", exit.problems);
-    // Its folder had it next, so nothing else holds a commit any more.
-    let refs = ["for-each-ref", "refs/talaria/"];
-    assert_eq!(git(&repo, &refs), "");
+    // Its folder had it next, so nothing else holds it any more. What is joined stays held, because
+    // anybody can delete its branch.
+    let joined = outcome_file(&folder)["result"]["commit"].clone();
+    let refs = ["for-each-ref", "--format=%(objectname)", "refs/talaria/"];
+    assert_eq!(git(&repo, &refs).trim(), joined);
+}
+
+/// The branch with the joined work is there for people, and they can delete it while the swarm works.
+#[test]
+fn joined_work_outlives_its_branch_and_the_run_leaves_nothing_behind() {
+    #[derive(PartialEq)]
+    enum Then {
+        GoesOn,
+        IsKilled,
+        /// The version that began it held joined work by the branch alone.
+        IsOlder,
+    }
+    for then in [Then::GoesOn, Then::IsKilled, Then::IsOlder] {
+        let (h, request) = swarm(
+            SRC,
+            &[json!([one("p", "src/p"), held("q", "src/q")])],
+            vec![
+                ("You are @p,", Box::new(|f| put(f, "src/p"))),
+                ("You are @q,", Box::new(|f| put(f, "src/q"))),
+            ],
+        );
+        let repo = request.cwd.clone();
+        let mut worker = Worker::start(Start::New(request), services(&h.wire, true));
+        let folder = run_folder(&worker);
+        wait_for(|| nth(&folder, 1)["pieces"][0]["end"] == "landed");
+        let first = nth(&folder, 1);
+        let branch = first["branch"].as_str().unwrap();
+        let held = || {
+            git(
+                &repo,
+                &["for-each-ref", "--format=%(refname)", "refs/talaria/"],
+            )
+        };
+        let clean_up = || {
+            git(&repo, &["branch", "-q", "-D", branch]);
+            git(&repo, &["gc", "-q", "--prune=now"]);
+        };
+        if then == Then::IsOlder {
+            git(&repo, &["update-ref", "-d", held().trim()]);
+        } else {
+            clean_up();
+        }
+        if then != Then::GoesOn {
+            worker.kill();
+            let resume = Start::Resume(h.resume(&id_of(&folder)));
+            worker = Worker::start(resume, services(&h.wire, true));
+        }
+        if then == Then::IsOlder {
+            wait_for(|| !held().is_empty());
+            clean_up();
+        }
+        release(&h, "You are @q,");
+        let (exit, _) = worker.finish();
+        assert_eq!(exit.code, 0, "{:?}", exit.problems);
+        let result = outcome_file(&folder)["result"].clone();
+        let commit = result["commit"].as_str().unwrap();
+        let at = result["branch"].as_str().unwrap();
+        assert_eq!(git(&repo, &["rev-parse", at]).trim(), commit);
+        let files = ["ls-tree", "-r", "--name-only", commit, "src/"];
+        assert_eq!(git(&repo, &files), "src/p\nsrc/q\n");
+
+        // Merged, the folders go although nothing in them is committed, and all else with them.
+        git(&repo, &["merge", "-q", "--ff-only", at]);
+        let removed = talaria_workflow::runner::worktrees::clean_up(&folder, false, false);
+        for entry in removed.unwrap().entries {
+            let action = talaria_workflow::worktree::CleanupAction::Removed;
+            assert_eq!(entry.action, action, "{entry:?}");
+        }
+        let left = [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/talaria",
+            "refs/heads/talaria",
+        ];
+        let left = git(&repo, &left);
+        assert!(left.lines().all(|name| name.ends_with("-saved")), "{left}");
+    }
 }
 
 /// The script goes on after the swarm could not join its work. What does a list of the runs say?

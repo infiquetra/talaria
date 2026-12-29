@@ -826,8 +826,12 @@ in that order. Credential previews appear only inside a key card. See the
 The status line reads `approvals: manual` or `smart` (the profile's mode, bypass off), `off` (the
 profile asks for nothing), `off (this session)` (the bypass is on) or `unknown` (a read failed or a
 change was not confirmed). `approvals_toggle` (Shift+Tab) switches only this session's bypass and
-does nothing while the profile's mode is `off`. Talaria rereads both when a session opens, a turn
-ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A gateway started with `--yolo` is not visible: the line may say `manual` while Hermes approves everything.
+does nothing while the profile's mode is `off`. Talaria reads both when a session opens, a turn
+ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A mode that is changed anywhere
+else, in another window, with `hermes config set` or in the file, shows within seconds. While
+Talaria reads it, the line says nothing about approvals. Hermes reports neither a changed bypass
+nor a mode that an administrator pins while it runs, so those show after the next turn. A gateway
+started with `--yolo` is not visible: the line may say `manual` while Hermes approves everything.
 
 ```text
 /permissions                    show this session's setting, the profile's mode and the bypass

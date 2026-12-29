@@ -31,8 +31,24 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
 [theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
-[the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null) and for
-[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
+[the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null), for
+[the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer), for
+[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none), for
+[folders whose files have landed](DECISIONS.md#a-folder-goes-without---force-when-all-its-files-have-landed) and for
+[the joined work of a swarm](DECISIONS.md#a-ref-holds-the-newest-joined-commit-of-a-swarm).
+
+### Four small gaps of swarms and workflows
+
+- The hints and questions below the [agents of a run](../workflows/progress-view.md) name the bound keys at every width.
+- A conflict names [who changed the file](../workflows/joining.md#join-the-work), and not who only stands on Talaria's merge of it.
+- `worktrees prune` takes a folder with [uncommitted files that have landed](../workflows/worktrees.md#uncommitted-files-that-have-landed).
+- The joined work of a swarm [outlives its branch](../workflows/swarms.md#when-a-swarm-changes-files), also after `git gc --prune=now`.
+
+### I-071 and I-166. The approval mode changed somewhere else, and why it can't be changed
+
+The status line [follows a change that was made outside the window](../terminal-ui.md#when-approvals-change-somewhere-else) within
+seconds, and a change to `off` is said once in the conversation. A refusal names the administrator who manages the mode. Hermes reports
+neither a changed bypass nor a mode that is pinned while it runs: that is in [QUEUED.md](QUEUED.md#i-071-six-more).
 
 ### I-011, the rest. "More above" and "more below" in the session picker
 

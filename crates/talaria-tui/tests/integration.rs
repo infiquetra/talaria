@@ -345,6 +345,8 @@ mod work_map;
 mod work_panel_content;
 #[path = "integration/workflow_dock.rs"]
 mod workflow_dock;
+#[path = "integration/workflow_keys.rs"]
+mod workflow_keys;
 #[path = "integration/workflow_results.rs"]
 mod workflow_results;
 #[path = "integration/workflow_view.rs"]

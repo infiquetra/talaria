@@ -9,7 +9,7 @@ pub(crate) use git::{ALL_REFS, AgentTree, Step, Survey, commit_of, holder, older
 pub(crate) use git::{
     Both, CheckFolder, Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip,
     commit_named, different, different_since, has_changes_of, has_file, independent, is_document,
-    merge_program, no_commit, tree_of,
+    merge_program, no_commit, settled, tree_of,
 };
 pub(crate) use git::{LandedWork, NOTHING_IN_COMMON, own_changes};
 pub(crate) use git::{POINTS_ELSEWHERE, STATUS, UNTOUCHED, submodules_hold_more};

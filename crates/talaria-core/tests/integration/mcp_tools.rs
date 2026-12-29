@@ -324,9 +324,8 @@ fn nothing_is_sent_before_the_save_and_the_header_counts() {
         "one save at a time"
     );
     screen.takes(&lists);
-    screen.has("Saved: 3 of 5 tools on.");
-    screen.has("Ctrl+Y applies");
-    screen.has("30 s");
+    screen.has("Saved for new sessions. This one uses it after Ctrl+Y.");
+    assert_eq!(screen.text().matches("Saved").count(), 1, "it is said once");
     assert_eq!(screen.counts(), "3 of 5 tools on");
     assert!(matches!(
         screen.action(McpAction::Apply).as_slice(),
@@ -519,7 +518,8 @@ fn entries_that_a_save_cannot_carry_over_are_named_first() {
     let lists = sent(&effects);
     assert_eq!(lists, include(&["add_book", "find_*", "delete_book"]));
     screen.takes(&lists);
-    screen.has("Saved: 3 of 5 tools on.");
+    screen.has("Saved for new sessions.");
+    assert_eq!(screen.counts(), "3 of 5 tools on");
 }
 
 #[test]
@@ -583,7 +583,8 @@ fn an_unknown_outcome_is_read_and_never_sent_twice() {
         assert!(matches!(effects.as_slice(), [McpEffect::ReadTools { .. }]));
         assert!(screen.answer_read().is_empty());
         if landed {
-            screen.has("Saved: 4 of 5 tools on.");
+            screen.has("Saved for new sessions.");
+            assert_eq!(screen.counts(), "4 of 5 tools on");
         } else {
             screen.has("its list does not show it");
             assert_eq!(screen.mark("add_book"), ToolMark::TurnsOff);
@@ -601,7 +602,7 @@ fn saved_is_said_only_for_what_hermes_shows_afterwards() {
     assert_eq!(screen.answer_save(Ok(())).len(), 1);
     screen.answer_read();
     screen.has("Hermes saved it, but uses another filter, probably one set by an administrator.");
-    assert!(!screen.text().contains("Saved:"));
+    assert!(!screen.text().contains("Saved"));
     assert_eq!(screen.mark("find_book"), ToolMark::Off);
     assert_eq!(screen.counts(), "1 of 5 tools on");
 
@@ -612,7 +613,7 @@ fn saved_is_said_only_for_what_hermes_shows_afterwards() {
     screen.answer_save(Ok(()));
     screen.answer_read_with(Err(Failure::Unknown));
     screen.has("could not be read back. Ctrl+R");
-    assert!(!screen.text().contains("Saved:"));
+    assert!(!screen.text().contains("Saved"));
     screen.input(McpInput::Connection { connected: false });
     let effects = screen.input(McpInput::Connection { connected: true });
     assert!(
@@ -621,7 +622,8 @@ fn saved_is_said_only_for_what_hermes_shows_afterwards() {
             .any(|e| matches!(e, McpEffect::ReadTools { .. }))
     );
     screen.answer_read();
-    screen.has("Saved: 4 of 5 tools on.");
+    screen.has("Saved for new sessions.");
+    assert_eq!(screen.counts(), "4 of 5 tools on");
 }
 
 #[test]
@@ -701,7 +703,7 @@ fn the_line_of_an_earlier_save_waits_for_the_newer_one() {
     screen.switch(&["add_book"]);
     let lists = sent(&screen.save());
     screen.takes(&lists);
-    screen.has("Saved for new sessions; this session still uses the old servers");
+    screen.has("Saved for new sessions. This one uses it after Ctrl+Y.");
 
     // A switch waits, then its save runs, and the connection breaks before Hermes has it.
     screen.switch(&["find_book"]);

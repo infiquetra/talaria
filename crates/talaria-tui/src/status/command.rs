@@ -1,7 +1,7 @@
 //! Running the external command and deciding when to run it.
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -31,16 +31,25 @@ const STOP_GRACE: Duration = Duration::from_millis(100);
 #[cfg(unix)]
 const STOP_POLL: Duration = Duration::from_millis(10);
 
-/// Split with POSIX quoting, never through a shell.
+/// Split with POSIX quoting, never through a shell. `~/` at the start of the program is the home
+/// folder, as in the other paths of the configuration; every other word stays as it is.
 ///
 /// The reason never repeats the command, so a configured command holding a secret cannot reach
 /// a log through the notice.
-pub fn parse_command(command: &str) -> Result<Vec<String>, String> {
+pub fn parse_command(command: &str, home: Option<&Path>) -> Result<Vec<String>, String> {
     if command.trim().is_empty() {
         return Err("the status command must not be empty; it is disabled".to_string());
     }
     match shlex::split(command) {
-        Some(parts) if !parts.is_empty() => Ok(parts),
+        Some(mut parts) if !parts.is_empty() => {
+            if let Some(home) = home.filter(|home| home.is_absolute())
+                && let Some(rest) = parts[0].strip_prefix("~/")
+                && let Some(program) = home.join(rest).to_str()
+            {
+                parts[0] = program.to_owned();
+            }
+            Ok(parts)
+        }
         _ => Err("the status command has invalid quoting; it is disabled".to_string()),
     }
 }

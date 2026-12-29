@@ -327,8 +327,8 @@ impl Tour {
 }
 
 /// Every text with a key in it, as it reads with the default keys.
-const TEXTS: [&str; 34] = [
-    "Saved for new sessions; this session still uses the old servers · Ctrl+Y apply",
+const TEXTS: [&str; 33] = [
+    "Saved for new sessions. This one uses it after Ctrl+Y.",
     "Enter tools · Ctrl+T test · Ctrl+E on/off · Ctrl+K key · Ctrl+O sign in · Ctrl+D remove · Ctrl+N add · Ctrl+Y apply · Esc close",
     "failed to connect · ctrl+t shows why",
     "Local servers take keys as environment variables: ctrl+k.",
@@ -361,7 +361,6 @@ const TEXTS: [&str; 34] = [
     "Your changes are not saved yet. Ctrl+S saves them first.",
     "but the filter could not be read back. Ctrl+R reads it.",
     "Ctrl+R reads the filter first.",
-    "for 30 s; Ctrl+Y applies the new ones now.",
 ];
 
 /// The same text with the rebound keys.
@@ -447,7 +446,7 @@ fn an_action_without_a_key_is_not_offered() {
     };
     shows("Enter tools · Esc close");
     shows("Space on/off · Esc back");
-    shows("Saved for new sessions; this session still uses the old servers");
+    shows("Saved for new sessions. This one uses it after /mcp apply.");
     shows("Your changes are not saved yet.");
     shows("signed signs in with OAuth.");
     shows("No MCP servers in profile fixture yet.");

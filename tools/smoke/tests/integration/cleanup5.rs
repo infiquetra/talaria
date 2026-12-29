@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 use support::FakeTerminal;
+use support::readiness::Readiness;
 
 #[test]
 fn tab_closed_after_pass() {
@@ -160,16 +161,16 @@ fn installed_signal_handlers_close_the_tab() {
             .cmd()
             .args(["--suite", "phase5"])
             .env("PATH", path)
-            .spawn();
-        if !harness
-            .fake
-            .wait_for_call(&["pane", "read"], Duration::from_secs(5))
-        {
+            .spawn_ready(Readiness::new("screen-read"));
+        // The fake holds the read, so that the step still waits when the signal comes.
+        if !process.wait_ready(Duration::from_secs(240)) {
+            process.release_ready();
             process.kill();
             let out = process.finish();
             panic!("the suite ended before {signal}: {}", out.stderr);
         }
         process.signal(signal);
+        process.release_ready();
         let out = process.finish();
         assert_eq!(out.code, Some(1));
         assert!(out.stdout.contains("SMOKE_RESULT: FAILED (interrupted)"));

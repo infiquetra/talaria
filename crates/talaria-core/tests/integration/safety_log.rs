@@ -1087,3 +1087,45 @@ fn reconfirmed_mode_after_pending_adds_no_entry() {
     assert_eq!(state.safety_log().entries().len(), 2);
     assert_eq!(state.safety_log().confirmed_approvals_off(), None);
 }
+
+#[test]
+fn a_command_that_began_before_approvals_went_off_does_not_name_them() {
+    let denied = r#"{"output": "", "exit_code": -1, "error": "BLOCKED: Command denied by user.",
+        "status": "blocked", "user_summary": "You denied this command — it did not run."}"#;
+    let mut state = session();
+    let mut seq = 0;
+    let mut tool = |state: &mut SessionState, kind: &str, id: &str, result: &str| {
+        seq += 1;
+        let payload = json!({"tool_id": id, "name": "terminal", "args": {"command": id},
+            "result": result});
+        update(state, ev(seq, kind, payload));
+    };
+    state.set_approval_mode(Reading::Known(ApprovalMode::Manual), Reading::Known(false));
+    tool(&mut state, "tool.start", "rm -rf build", "");
+    tool(&mut state, "tool.start", "make", "");
+    // Changed elsewhere while a card is open and a command runs.
+    state.set_approval_mode(Reading::Pending, Reading::Known(false));
+    tool(&mut state, "tool.start", "began unread", "");
+    state.set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+    tool(&mut state, "tool.start", "began off", "");
+    tool(&mut state, "tool.complete", "rm -rf build", denied);
+    for id in ["make", "began unread", "began off"] {
+        tool(
+            &mut state,
+            "tool.complete",
+            id,
+            r#"{"output": "ok", "exit_code": 0}"#,
+        );
+    }
+    let notes: Vec<_> = state
+        .cells()
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Tool(tool) => Some(tool_view(tool).provenance.is_some()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, [false, false, true, true]);
+    let log = state.permissions_log();
+    assert!(!log.contains("build") && !log.contains("make"), "{log}");
+}

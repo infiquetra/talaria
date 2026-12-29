@@ -2596,6 +2596,11 @@ pub enum Behavior {
         reason: String,
         field: String,
     },
+    /// Refuse a setting that an administrator manages, as Hermes v1.1.1 does.
+    RefuseManaged {
+        /// The key of the setting.
+        field: String,
+    },
     /// Answer with a refusal carrying this code and `data.reason`.
     RefuseCode {
         /// The error reason.
@@ -4195,6 +4200,14 @@ fn plan_session_method(
                 refusal_code_text(id, reason, *code),
                 reply_meta(id, method),
             ));
+            return;
+        }
+        Behavior::RefuseManaged { field } => {
+            let error = json!({"code": 4001, "message": "permission_denied", "data": {
+                "detail": "managed by your administrator", "field": field,
+                "reason": "permission_denied"}});
+            let text = json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string();
+            outgoing.push((None, text, reply_meta(id, method)));
             return;
         }
         Behavior::RefuseBare { message } => {

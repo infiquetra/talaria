@@ -262,6 +262,67 @@ fn a_question_keeps_its_answers_in_sight_and_the_letters_do_nothing_there() {
     }
 }
 
+/// The mark alone is easy to miss: the chosen answer is filled, the other one is not.
+#[test]
+fn only_the_chosen_answer_of_a_question_stands_out_in_every_theme() {
+    use crate::view_colours_support as colours;
+    use ratatui::style::Modifier;
+    use talaria_app::theme_file::{BUILTIN_THEMES, builtin};
+    use talaria_tui::{memory::draw_memory_with_theme, theme::*};
+    let size = (80, 24);
+    let area = Rect::new(0, 0, size.0, size.1);
+    let mut page = Page::new(many(1));
+    page.press("d", size);
+    let mut settings = page.state.view(page.now);
+    settings.learned = None;
+    settings.confirm = Some(ConfirmView {
+        lines: vec!["Delete MEMORY.md?".into()],
+        buttons: ["Cancel".into(), "Remove".into()],
+        selected: 0,
+    });
+    for id in BUILTIN_THEMES {
+        let file = builtin(id).unwrap();
+        for depth in [
+            ColorDepth::TrueColor,
+            ColorDepth::Ansi256,
+            ColorDepth::Ansi16,
+            ColorDepth::None,
+        ] {
+            let inputs = colours::inputs((depth, DepthSource::Config));
+            let resolved = resolve_with_theme_file(&inputs, Some(&file));
+            let views = &resolved.theme.views;
+            for selected in [0, 1] {
+                let mut question = page.view();
+                question.question.as_mut().unwrap().selected = selected;
+                settings.confirm.as_mut().unwrap().selected = selected;
+                for tab in ["Learned", "Settings"] {
+                    let mut buffer = Buffer::empty(area);
+                    match tab {
+                        "Learned" => draw_learned(&question, &page.map, area, &mut buffer, views),
+                        _ => draw_memory_with_theme(&settings, area, &mut buffer, views),
+                    }
+                    let fill = |text: &str| {
+                        let cell = colours::at_text(&buffer, text);
+                        let reversed = cell.modifier.contains(Modifier::REVERSED);
+                        (if reversed { cell.fg } else { cell.bg }, reversed)
+                    };
+                    let canvas = (buffer[(79, 23)].bg, false);
+                    let [chosen, other] = match selected {
+                        0 => ["[ Cancel ]", "[ Remove ]"],
+                        _ => ["[ Remove ]", "[ Cancel ]"],
+                    };
+                    let case = format!("{id} {depth:?} {tab} {selected}");
+                    assert_ne!(fill(chosen), canvas, "{case}");
+                    assert_eq!(fill(other), canvas, "{case}");
+                    // It can be told without colour too, and the mark is no part of the button.
+                    let marked = text_of(&buffer).contains(&format!("> {chosen}"));
+                    assert!(marked && !text_of(&buffer).contains(&format!("> {other}")));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn both_versions_of_a_text_can_be_told_apart_without_colour() {
     let old = "The build server is called alder and runs at two.";

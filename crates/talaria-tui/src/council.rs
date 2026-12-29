@@ -7,6 +7,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use talaria_core::session::text::provider_sentence;
 use talaria_core::session::{Advice, CouncilCell, Progress, Round, Verdict};
 use unicode_width::UnicodeWidthStr;
 
@@ -17,9 +18,6 @@ use crate::markdown::{MarkdownOptions, render_markdown_with_theme};
 use crate::pager::Details;
 use crate::subagents::SubagentStyle;
 use crate::theme::surfaces::ViewStyles;
-
-/// The most live rows one advisor takes.
-const ROWS_PER_ADVISOR: u16 = 2;
 
 /// What the working row says while the advisors work: what Hermes's last frame said.
 #[must_use]
@@ -82,8 +80,9 @@ impl<'a> CouncilSection<'a> {
         }
     }
 
-    /// The block in at most `rows` rows: every advisor gets the same number of them, and the
-    /// ones that do not fit are counted.
+    /// The block in at most `rows` rows. Every advisor has one, and a text that needs a second one
+    /// gets it while there are rows left. The advisors that do not fit are counted. The height is the
+    /// number of these lines, so that the rows are shared out in one place only.
     #[must_use]
     pub fn lines(&self, width: u16, rows: u16) -> Vec<Line<'static>> {
         let rows = usize::from(rows.min(self.max_rows));
@@ -109,9 +108,11 @@ impl<'a> CouncilSection<'a> {
         } else {
             room.saturating_sub(1)
         };
-        let each = (room / advisors.max(1)).clamp(1, usize::from(ROWS_PER_ADVISOR));
+        let mut spare = room - advisors.min(room);
         for (place, advice) in self.round.answers().take(shown) {
-            lines.extend(self.advisor(place, advice, width, each));
+            let rows = self.advisor(place, advice, width, 1 + spare.min(1));
+            spare -= rows.len() - 1;
+            lines.extend(rows);
         }
         if shown < advisors && room > 0 {
             lines.push(Line::styled(
@@ -126,11 +127,14 @@ impl<'a> CouncilSection<'a> {
         let inner = width.saturating_sub(2).max(1);
         // A long label leaves half of the row to the text.
         let label = cut_to_width(&label(place, advice), (inner / 2).max(1));
-        let (text, rows) = match advice.verdict() {
-            Verdict::Answered(text) => (text.to_owned(), rows),
-            Verdict::Failed(reason) => (noted("failed", reason), 1),
-            Verdict::Skipped(reason) => (noted("skipped", reason), 1),
-            Verdict::Empty => ("empty answer".to_owned(), 1),
+        let text = match advice.verdict() {
+            Verdict::Answered(text) => text.to_owned(),
+            Verdict::Failed(reason) => match provider_sentence(reason) {
+                Some(sentence) => noted("failed", &sentence),
+                None => noted("failed", reason),
+            },
+            Verdict::Skipped(reason) => noted("skipped", reason),
+            Verdict::Empty => "empty answer".to_owned(),
         };
         let first = usize::from(inner).saturating_sub(label.width() + 2);
         // One row more than fits tells whether the text goes on.

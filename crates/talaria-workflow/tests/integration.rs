@@ -88,6 +88,8 @@ mod hermes_validate;
 mod hyper_shared_files;
 #[path = "integration/join_both.rs"]
 mod join_both;
+#[path = "integration/join_merges.rs"]
+mod join_merges;
 #[path = "integration/join_pieces.rs"]
 mod join_pieces;
 #[path = "integration/join_search.rs"]

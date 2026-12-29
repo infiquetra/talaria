@@ -1,6 +1,9 @@
 //! Read the final cells after overlays, inlined styles and selection fills have been applied.
 use crate::view_colours_support as support;
-use ratatui::style::Color;
+use ratatui::{
+    buffer::{Buffer, Cell},
+    style::{Color, Modifier, Style},
+};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use talaria_app::theme_file::{BUILTIN_THEMES, Base, builtin};
 use talaria_tui::theme::{self, ColorDepth, DepthSource, Polarity, PolaritySource, Rgb, color};
@@ -196,11 +199,20 @@ fn homebrew_status_purple_respects_terminal_color_depth() {
     }
 }
 
-#[test]
-fn builtins_keep_visible_text_and_structure_legible() {
+/// One built-in theme on one kind of terminal.
+struct Look {
+    id: &'static str,
+    depth: ColorDepth,
+    polarity: Polarity,
+    default_fg: Rgb,
+    default_bg: Rgb,
+    /// The style of a selected row.
+    selected: Style,
+}
+
+/// Draw every screen in every built-in theme, at every colour depth.
+fn every_look(mut check: impl FnMut(&Look, Vec<support::Fixture>)) {
     support::warm_syntax();
-    let mut failures = BTreeSet::new();
-    let mut original_text = BTreeMap::new();
     for id in BUILTIN_THEMES {
         let file = builtin(id).unwrap();
         let dark = file.extends != Base::Light;
@@ -215,14 +227,12 @@ fn builtins_keep_visible_text_and_structure_legible() {
         .chain((file.extends == Base::Terminal).then_some((ColorDepth::TrueColor, false)))
         {
             let mut inputs = support::inputs((depth, DepthSource::Config));
-            inputs.polarity = (
-                if dark {
-                    Polarity::Dark
-                } else {
-                    Polarity::Light
-                },
-                PolaritySource::Config,
-            );
+            let polarity = if dark {
+                Polarity::Dark
+            } else {
+                Polarity::Light
+            };
+            inputs.polarity = (polarity, PolaritySource::Config);
             let resolved = theme::resolve_with_theme_file(&inputs, Some(&file));
             let canvas = resolved.elements["transcript.background"];
             // Terminal delegates its named colours to the emulator. The other themes own
@@ -240,68 +250,186 @@ fn builtins_keep_visible_text_and_structure_legible() {
             let mut fixtures = support::fixtures(&resolved);
             fixtures.extend(crate::theme_scenarios::fixtures(&resolved));
             fixtures.extend(crate::theme_tabs::fixtures(&resolved));
-            let mut lowest = [f64::INFINITY; 2];
-            for frame in fixtures {
-                assert!(
-                    frame
-                        .buffer
-                        .content
-                        .iter()
-                        .any(|cell| !cell.symbol().trim().is_empty()),
-                    "{} blank",
-                    frame.name
-                );
-                if depth == ColorDepth::TrueColor {
-                    let visible = support::text(&frame.buffer);
-                    let original = original_text
-                        .entry(frame.name)
-                        .or_insert_with(|| visible.clone());
-                    assert_eq!(
-                        original, &visible,
-                        "{id}: {} changed screen content",
-                        frame.name
-                    );
-                }
-                let mut checked = HashSet::new();
-                for cell in &frame.buffer.content {
-                    let glyph = cell.symbol();
-                    if glyph.trim().is_empty() {
-                        continue;
-                    }
-                    let structural = support::is_chrome(glyph) || glyph == "▎";
-                    if !checked.insert((cell.fg, cell.bg, cell.underline_color, structural)) {
-                        continue;
-                    }
-                    let fg = color::rgb_of(cell.fg).unwrap_or(default_fg);
-                    let bg = color::rgb_of(cell.bg).unwrap_or(default_bg);
-                    let ratio = color::contrast_ratio(fg, bg);
-                    let minimum = &mut lowest[usize::from(structural)];
-                    *minimum = minimum.min(ratio);
-                    if depth == ColorDepth::None {
-                        assert_eq!(
-                            (cell.fg, cell.bg, cell.underline_color),
-                            (Color::Reset, Color::Reset, Color::Reset),
-                            "{id} {} {glyph}",
-                            frame.name
-                        );
-                    } else if ratio < if structural { 3.0 } else { 4.5 } {
-                        failures.insert(format!(
-                            "{id} {depth:?} {} {glyph:?} {} on {} {ratio:.2}",
-                            frame.name,
-                            fg.hex(),
-                            bg.hex()
-                        ));
-                    }
-                }
-            }
-            if depth != ColorDepth::None {
-                println!(
-                    "{id} {depth:?} {:?}: text {:.2}:1, structure {:.2}:1",
-                    inputs.polarity.0, lowest[0], lowest[1]
-                );
-            }
+            let look = Look {
+                id,
+                depth,
+                polarity,
+                default_fg,
+                default_bg,
+                selected: resolved.elements["list.selected"],
+            };
+            check(&look, fixtures);
         }
     }
+}
+
+#[test]
+fn builtins_keep_visible_text_and_structure_legible() {
+    let mut failures = BTreeSet::new();
+    let mut original_text = BTreeMap::new();
+    every_look(|look, fixtures| {
+        let Look { id, depth, .. } = *look;
+        let mut lowest = [f64::INFINITY; 2];
+        for frame in fixtures {
+            assert!(
+                frame
+                    .buffer
+                    .content
+                    .iter()
+                    .any(|cell| !cell.symbol().trim().is_empty()),
+                "{} blank",
+                frame.name
+            );
+            if depth == ColorDepth::TrueColor {
+                let visible = support::text(&frame.buffer);
+                let original = original_text
+                    .entry(frame.name)
+                    .or_insert_with(|| visible.clone());
+                assert_eq!(
+                    original, &visible,
+                    "{id}: {} changed screen content",
+                    frame.name
+                );
+            }
+            let mut checked = HashSet::new();
+            for cell in &frame.buffer.content {
+                let glyph = cell.symbol();
+                if glyph.trim().is_empty() {
+                    continue;
+                }
+                let structural = support::is_chrome(glyph) || glyph == "▎";
+                if !checked.insert((cell.fg, cell.bg, cell.underline_color, structural)) {
+                    continue;
+                }
+                let fg = color::rgb_of(cell.fg).unwrap_or(look.default_fg);
+                let bg = color::rgb_of(cell.bg).unwrap_or(look.default_bg);
+                let ratio = color::contrast_ratio(fg, bg);
+                let minimum = &mut lowest[usize::from(structural)];
+                *minimum = minimum.min(ratio);
+                if depth == ColorDepth::None {
+                    assert_eq!(
+                        (cell.fg, cell.bg, cell.underline_color),
+                        (Color::Reset, Color::Reset, Color::Reset),
+                        "{id} {} {glyph}",
+                        frame.name
+                    );
+                } else if ratio < if structural { 3.0 } else { 4.5 } {
+                    failures.insert(format!(
+                        "{id} {depth:?} {} {glyph:?} {} on {} {ratio:.2}",
+                        frame.name,
+                        fg.hex(),
+                        bg.hex()
+                    ));
+                }
+            }
+        }
+        if depth != ColorDepth::None {
+            println!(
+                "{id} {depth:?} {:?}: text {:.2}:1, structure {:.2}:1",
+                look.polarity, lowest[0], lowest[1]
+            );
+        }
+    });
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures.into_iter().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// The colour that a cell is filled with on the screen, and the one of its text.
+fn painted(cell: &Cell, look: &Look) -> (Rgb, Rgb) {
+    let fg = color::rgb_of(cell.fg).unwrap_or(look.default_fg);
+    let bg = color::rgb_of(cell.bg).unwrap_or(look.default_bg);
+    if cell.modifier.contains(Modifier::REVERSED) {
+        (fg, bg)
+    } else {
+        (bg, fg)
+    }
+}
+
+/// The columns of a selected row: from its mark to the last cell with the fill of the mark. A row
+/// without a mark is known by the fill of a selected row. `None` for every other row.
+fn selection(buffer: &Buffer, y: u16, width: u16, look: &Look) -> Option<(bool, u16, u16)> {
+    let fill = |x: u16| painted(&buffer[(x, y)], look).0;
+    let first = (0..width).find(|x| {
+        let symbol = buffer[(*x, y)].symbol();
+        !symbol.trim().is_empty() && !support::is_chrome(symbol)
+    })?;
+    let marked = matches!(buffer[(first, y)].symbol(), ">" | "›" | "▸" | "▶" | "→");
+    let start = if marked {
+        first
+    } else {
+        let mut selected = Cell::default();
+        selected.set_style(look.selected);
+        let selected = painted(&selected, look).0;
+        // With 16 colours the fill of a selected row can be the one of the screen.
+        (0..width).find(|x| fill(*x) == selected && selected != look.default_bg)?
+    };
+    let end = (start..width).rev().find(|x| fill(*x) == fill(start))?;
+    Some((marked, start, end))
+}
+
+/// A row with parts in colours of their own is easy to spoil when it is selected: such a part keeps
+/// a background, which reads as a hole, or an ink made for another background.
+#[test]
+fn a_selected_row_has_one_background_and_readable_text_in_every_theme() {
+    /// The pages whose rows have such parts. Here the fill reaches the end of the row.
+    const FILLED: [&str; 2] = ["mcp-page-", "capabilities-row-"];
+    let mut failures = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut unmarked = BTreeSet::new();
+    every_look(|look, fixtures| {
+        let place = format!("{} {:?}", look.id, look.depth);
+        for frame in fixtures {
+            let page = FILLED.iter().any(|start| frame.name.starts_with(start));
+            let narrow = frame.name.ends_with("-narrow");
+            let width = if narrow { 60 } else { frame.buffer.area.width };
+            let (mut rows, mut filled_rows) = (0, 0);
+            for y in 0..frame.buffer.area.height {
+                let Some((marked, start, end)) = selection(&frame.buffer, y, width, look) else {
+                    continue;
+                };
+                let filled = page && marked;
+                let fill = painted(&frame.buffer[(start, y)], look).0;
+                // Elsewhere a row with a mark alone may have parts with a background.
+                let above = (y > 0).then(|| painted(&frame.buffer[(start, y - 1)], look).0);
+                if !filled && above == Some(fill) {
+                    continue;
+                }
+                rows += 1;
+                filled_rows += usize::from(filled);
+                seen.insert(frame.name);
+                for x in start..=end {
+                    let cell = &frame.buffer[(x, y)];
+                    let (background, text) = painted(cell, look);
+                    let ratio = color::contrast_ratio(text, background);
+                    let fault = if background != fill {
+                        "a hole"
+                    } else if ratio < 4.5 && !cell.symbol().trim().is_empty() {
+                        "weak text"
+                    } else {
+                        continue;
+                    };
+                    let from: String = (x..=end)
+                        .map(|x| frame.buffer[(x, y)].symbol())
+                        .take(12)
+                        .collect();
+                    failures.insert(format!("{} {fault} at {from:?}: {place}", frame.name));
+                    break;
+                }
+                if filled && end + 1 != width {
+                    failures.insert(format!("{} ends at column {end}: {place}", frame.name));
+                }
+            }
+            assert_eq!(filled_rows, usize::from(page), "{place} {}", frame.name);
+            if rows == 0 {
+                unmarked.insert(frame.name);
+            }
+        }
+    });
+    println!("{} screens with a selected row: {seen:?}", seen.len());
+    println!("without one: {:?}", unmarked.difference(&seen));
     assert!(
         failures.is_empty(),
         "{}",

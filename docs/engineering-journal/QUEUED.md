@@ -55,11 +55,10 @@ Save the time of the last look at the end, and compare it with the last activity
 Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
 where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
 
-#### I-071. The approval mode changed somewhere else, models of delegated tasks
+#### I-071. Models of delegated tasks
 
-- Hermes publishes a changed approval mode. Talaria can go on showing `manual` while it is `off`. S.
-- With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
-  routes, and Talaria shows none of them. M.
+With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
+routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
@@ -114,10 +113,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
 
-#### I-166. Why `/permissions` can't change the approval mode
-
-When an administrator pinned it, Talaria says that the connection may not change settings. Hermes sends the real reason. S.
-
 #### A screen for shell hooks (#217)
 
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
@@ -129,25 +124,10 @@ hooks. M.
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### The view of a swarm
+#### The keys below the list of runs
 
-In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not
-the bound ones. S.
-
-#### Folders of a swarm with uncommitted files that have landed
-
-`worktrees prune` keeps such a folder, although it knows that all files in it have landed. It could remove it once that commit is in
-`HEAD`. It deletes files, so the last look has to be right before that. S.
-
-#### The work an assignment starts from
-
-A conflict can name an agent that never touched the file, when that agent stands on Talaria's merge of others (`join/pieces.rs`,
-`own_changes`). S.
-
-#### The joined work of a swarm after `git gc --prune=now`
-
-If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`
-could hold the newest joined commit. S, last in the order.
+The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
+names the bound keys. S.
 
 ### Records and tests
 
@@ -214,7 +194,7 @@ Hermes once to stop [when it is connected again](DECISIONS.md#the-recording-goes
 ### I-071. Six more
 
 Approval mode for one session; a question before each edit in an ordinary session (only one that is created as `acp` asks); an event when
-the bypass of a session changes; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
+the bypass of a session changes, or an administrator pins the approval mode while Hermes runs; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
 
 ### I-082 and I-084. A next page of a hub search, and why a list is short
 

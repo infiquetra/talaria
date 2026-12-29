@@ -2020,6 +2020,8 @@ async fn execute_inner(
     let run_id = dir.run_id().as_str().into();
     let worktrees = GitWorktrees::new(dir.path().to_path_buf(), original_cwd, run_id);
     let worktrees = Arc::new(worktrees.starting_from(commit.map(str::to_owned)));
+    // Without this the next landing finds the joined work only by a branch that anybody can delete.
+    let _ = worktrees.hold_joined();
     let approved = dir.manifest().approval_policy["hivecode_plan"] == true;
     let kept = approved.then(|| Kept::of(dir.path(), dir.manifest().args.as_ref()));
     let defaults = LaunchDefaults {

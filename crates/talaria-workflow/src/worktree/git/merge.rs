@@ -544,10 +544,37 @@ pub(crate) fn has_changes_of(repo: &Path, commit: &str, tip: &str, alone: bool) 
     let base = format!("--merge-base={tip}^");
     let base: &[&str] = if alone { &[&base] } else { &[] };
     let merge = [&["merge-tree", "--write-tree"], base, &[commit, tip]].concat();
-    let programs = look(repo, &["config", "--get-regexp", r"^merge\..*\.driver$"]);
-    programs.is_ok_and(|programs| programs.status.code() == Some(1))
+    has_no_merge_program(repo)
         && told(repo, &merge)
             .is_ok_and(|merged| tree_of(repo, commit).as_deref() == Ok(merged.trim()))
+}
+
+fn has_no_merge_program(repo: &Path) -> bool {
+    let programs = look(repo, &["config", "--get-regexp", r"^merge\..*\.driver$"]);
+    programs.is_ok_and(|programs| programs.status.code() == Some(1))
+}
+
+/// The files in which `tip` had to decide a conflict, in a merge that none of `not` has. There are
+/// none when Git cannot tell. It has a command for this since 2.38.
+pub(crate) fn settled(repo: &Path, tip: &str, not: &[&str]) -> Result<HashSet<Vec<u8>>, String> {
+    let args = [&["rev-list", "--merges", "--parents", tip, "--not"], not].concat();
+    let merges = told(repo, &args)?;
+    let mut files = HashSet::new();
+    if merges.is_empty() || !has_no_merge_program(repo) {
+        return Ok(files);
+    }
+    for merge in merges.lines() {
+        let [_, one, other] = merge.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let again = ["merge-tree", "--write-tree", "--name-only", "--no-messages"];
+        let again = look(repo, &[&again[..], &["-z", one, other]].concat())?;
+        if again.status.code() == Some(1) {
+            // The first is the merged tree.
+            files.extend(listed(&again.stdout).skip(1));
+        }
+    }
+    Ok(files)
 }
 
 /// Whether the file `name` is of the same kind in `commit` as `here`: a link, a program or neither.

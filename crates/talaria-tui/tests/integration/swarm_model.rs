@@ -331,6 +331,25 @@ fn a_role_that_waits_for_its_only_model_says_which_key_helps() {
     assert!(!seat.text().contains("is closed"), "{}", seat.text());
 }
 
+/// Nothing has failed while every model of the workers is closed, and no cell says so.
+#[test]
+fn work_that_waits_for_a_model_has_not_failed() {
+    let mut told = story::workers_with(&[("alder", "nous"), ("birch", "openrouter")]);
+    told.cut_off(4.0, "@wren p", "rate_limit", None);
+    told.cut_off(5.0, "@wren p (try 2)", "rate_limit", None);
+    let mut seat = Seat::first(&told.goes_on(6.0), "now", 120, 40);
+    seat.go(Focus::Piece("p".into()));
+    let text = seat.text();
+    for shown in [
+        "1 working · 1 waiting",
+        "○ waiting",
+        "A model that is open.",
+    ] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!text.contains("failed"), "{text}");
+}
+
 /// What was approved stays on the page, and what was added stands beside it with who, when and what.
 #[test]
 fn the_charter_keeps_what_was_approved_and_what_was_added() {

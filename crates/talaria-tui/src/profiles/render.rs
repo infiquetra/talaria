@@ -242,7 +242,9 @@ fn list(
         } else {
             t::LIST_ROW
         });
-        let status = if row.tone == RowTone::Warning {
+        let status = if selected {
+            base
+        } else if row.tone == RowTone::Warning {
             views.style(
                 t::PROFILES_WARNING,
                 crate::theme::legacy::profiles_warning(),

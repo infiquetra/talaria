@@ -1,4 +1,4 @@
-use super::{WorkflowTheme, agent_status, subagent_status};
+use super::{Keys, WorkflowTheme, agent_status, nothing_shown, subagent_status};
 use crate::theme::surfaces::{ViewStyles, tokens, workflow_focus_title};
 use crate::work_map::Card;
 pub(super) use crate::work_map::Map;
@@ -72,24 +72,21 @@ impl Map<'_, NodeKey> {
 
     pub(super) fn draw(
         &self,
-        state: &ProgressState,
+        keys: Keys<'_>,
         theme: &WorkflowTheme,
         styles: Option<&ViewStyles>,
         buf: &mut Buffer,
     ) {
-        let alone = if state.collapsed.contains(&NodeKey::Run) {
-            "everything is collapsed · → expands".to_owned()
-        } else if state.filter != Default::default() {
-            format!(
-                "no agents match the {} filter · f changes it",
-                state.filter.as_str()
-            )
+        let state = keys.state;
+        let is_hidden = state.collapsed.contains(&NodeKey::Run);
+        let alone = if is_hidden || state.filter != Default::default() {
+            nothing_shown(keys)
         } else {
             "No agents recorded".into()
         };
         self.draw_tree(
             |_, key| {
-                let row = Row::of(state, key);
+                let row = Row::of(keys, key);
                 let selected = key == &state.selection && key != &NodeKey::Run;
                 let tone = row.tone.style(theme, styles);
                 let mut card = Card {
@@ -184,8 +181,9 @@ pub(super) struct Row {
 }
 
 impl Row {
-    pub(super) fn of(state: &ProgressState, key: &NodeKey) -> Self {
+    pub(super) fn of(keys: Keys<'_>, key: &NodeKey) -> Self {
         use Tone::{Failure, Muted, Running, Success, Warning};
+        let state = keys.state;
         let (label, status, tone) = match key {
             NodeKey::Run => {
                 let run = &state.progress.run;
@@ -229,7 +227,7 @@ impl Row {
                         tone: Muted,
                     };
                 };
-                let (glyph, status) = agent_status(agent);
+                let (glyph, status) = agent_status(agent, keys);
                 let tone = match agent.state {
                     AgentState::Done
                         if agent.cut_short.is_none() && agent.guardrail_halt.is_none() =>

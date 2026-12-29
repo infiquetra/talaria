@@ -25,7 +25,8 @@ interval_seconds = 10
 
 `command` is a plain command-line string, split into an argument array with POSIX quoting rules —
 **never passed to a shell**. Pipes, `&&`, globs, and `$VAR` expansion do not work; write a small
-script and point `command` at it if you need those. Leaving `command` unset disables the runner
+script and point `command` at it if you need those. The program itself may start with `~/`, your
+home folder, as in `~/.talaria/status.sh`; its arguments are not changed. Leaving `command` unset disables the runner
 entirely: no child process is ever spawned, and the status region renders nothing.
 
 `status.interval_seconds` sets the time between ticks. It accepts whole seconds from 1 to 3600

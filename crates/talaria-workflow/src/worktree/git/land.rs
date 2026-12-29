@@ -9,7 +9,8 @@
 use super::{
     changed::{Changes, NOTHING_IN_COMMON, changes, clash, own_changes},
     join::rev_list,
-    merge::{branch_tip, holds_exactly, tree_of},
+    manage::{delete_merged, plural, unmerged},
+    merge::{branch_tip, tree_of},
     save::identity,
     *,
 };
@@ -139,7 +140,11 @@ impl GitWorktrees {
             End::Broke { commit, .. } => Some(commit),
             _ => None,
         });
-        self.keep(&repo, landing.swarm, landing.held.iter().chain(broke))?;
+        // The branch is there for people, and they can delete it at any time. What the next work goes
+        // on may not hang on that.
+        let joined = branch.is_some().then_some(&tip);
+        let held = landing.held.iter().chain(broke).chain(joined);
+        self.keep(&repo, landing.swarm, held)?;
         observe()?;
         let answer = |(work, end): (&Work, End)| Answer {
             piece: work.piece.clone(),
@@ -387,20 +392,11 @@ impl GitWorktrees {
 
     /// A place for a temporary index. Every one is new: a Git command of a runner that was killed
     /// can still be at work.
-    fn index(&self) -> PathBuf {
+    pub(super) fn index(&self) -> PathBuf {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let (process, number) = (std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
         self.run_dir
             .join(format!("landing-{process}-{number}.index"))
-    }
-
-    /// What to tell somebody who wonders whether to remove this folder, when all that is in it has
-    /// landed, also what is not committed there.
-    pub(super) fn landed_as_they_are(&self, folder: &Path, call: &str) -> Option<String> {
-        let (all, commit) = self.landed(call.strip_suffix("-0")?).ok()??;
-        holds_exactly(folder, &all, &self.index()).then(|| {
-            format!("all files in it have landed as they are, as commit {commit}, so --force loses none of them")
-        })
     }
 
     fn message(&self, repo: &Path, tip: &str, work: &Work, swarm: u32) -> Result<String, String> {
@@ -476,19 +472,7 @@ impl GitWorktrees {
         if is_in_use(repo, name)? {
             return Ok(false);
         }
-        let name = format!("refs/heads/{name}");
-        let newest = [
-            "log",
-            "-1",
-            "--walk-reflogs",
-            "--no-show-signature",
-            "--format=%H %gs",
-            &name,
-            "--",
-        ];
-        Ok(at == landing.tip
-            || text(repo, &newest.map(OsStr::new))
-                .is_ok_and(|line| line == format!("{at} {MOVED}")))
+        Ok(at == landing.tip || moved_by_landing(repo, name, at))
     }
 
     /// The branches with the joined work of this swarm. A worker can have merged them.
@@ -531,13 +515,123 @@ impl GitWorktrees {
         Ok(())
     }
 
-    /// Nobody goes on with this run, so no commit is held for that.
-    pub(super) fn holds_nothing(&self, repo: &Path) -> Result<(), String> {
-        // A run without a swarm has no such file.
-        match self.run_dir.join(crate::swarm::board::FILE).exists() {
-            true => self.let_go(repo, &self.held(), |_| false),
-            false => Ok(()),
+    /// Let a ref hold what the swarms of this run have joined so far. A run that an older version
+    /// began has none for that. A commit that is gone is missed by the next landing, which says so.
+    pub(crate) fn hold_joined(&self) -> Result<(), String> {
+        let repo = self.source_root()?;
+        for (swarm, (tip, _)) in self.joined()? {
+            let place = format!("{}{swarm}/{tip}", self.held());
+            let _ = checked(&repo, &["update-ref", &place, &tip].map(OsStr::new));
         }
+        Ok(())
+    }
+
+    /// What each swarm of this run has joined last, and the branch that it told people of.
+    fn joined(&self) -> Result<BTreeMap<u32, (String, String)>, String> {
+        // A run without a swarm has no such file, and one that nobody has started no journal.
+        let files = [crate::swarm::board::FILE, "journal.jsonl"];
+        if files.iter().any(|file| !self.run_dir.join(file).exists()) {
+            return Ok(BTreeMap::new());
+        }
+        let records = crate::runner::control::read_records(&self.run_dir);
+        let records = records.map_err(|e| e.to_string())?;
+        let (_, last) = crate::runner::swarm_work::of_swarms(&self.run_dir, &records);
+        let last = last.into_iter();
+        Ok(last
+            .filter_map(|(swarm, landed)| Some((swarm, (landed.tip, landed.branch?))))
+            .collect())
+    }
+
+    /// Every folder of this run is gone, or would be in a preview. Nobody goes on with it, so no
+    /// commit is held for that, and the branches with its joined work go as well, when `HEAD` has
+    /// all of them. What `HEAD` does not have stays, and only `force` lets go of what no branch has.
+    /// When nobody hears of it, because there was no folder, nothing goes that a person can see.
+    pub(super) fn without_folders(
+        &self,
+        repo: &Path,
+        force: bool,
+        dry_run: bool,
+        is_told: bool,
+    ) -> Result<Rest, String> {
+        let mut rest = Rest::default();
+        // A run without a swarm has no such file.
+        if !self.run_dir.join(crate::swarm::board::FILE).exists() {
+            return Ok(rest);
+        }
+        let joined = self.joined()?;
+        let mut stays = BTreeSet::new();
+        for (tip, _) in joined.values() {
+            let not = ["--not", "HEAD", "--branches", "--tags", "--remotes"];
+            let elsewhere = [&["rev-list", "-1", tip], &not[..]].concat();
+            let elsewhere: Vec<&OsStr> = elsewhere.into_iter().map(OsStr::new).collect();
+            // It is no error when the commit is gone.
+            if text(repo, &elsewhere).is_ok_and(|told| !told.is_empty()) {
+                let back = format!("git branch <name> {tip}");
+                if force && is_told {
+                    rest.discarded.push(format!(
+                        "joined work that no branch has, at {tip} ({back} restores it)"
+                    ));
+                } else {
+                    stays.insert(tip.clone());
+                    rest.kept.push(format!(
+                        "joined work kept at {tip}: no branch has it ({back} makes one)"
+                    ));
+                }
+            }
+        }
+        let branches = if is_told {
+            self.swarm_tips(repo)?
+        } else {
+            Vec::new()
+        };
+        for (name, tip) in branches {
+            let recorded = joined.values().any(|(at, _)| *at == tip);
+            let missing = unmerged(repo, &[&tip], &[])?;
+            let why = if missing > 0 {
+                let commits = plural(missing, "commit");
+                format!("{commits} not contained in the source checkout's HEAD")
+            } else if is_in_use(repo, &name)? {
+                "a folder has it checked out".into()
+            } else if !recorded && !moved_by_landing(repo, &name, &tip) {
+                "somebody has moved it since the last work was joined".into()
+            } else {
+                let deleted = if dry_run {
+                    Ok(())
+                } else {
+                    delete_merged(repo, &name, &[])
+                };
+                match deleted {
+                    Ok(()) => {
+                        rest.deleted.push(name);
+                        continue;
+                    }
+                    Err(why) => why,
+                }
+            };
+            rest.kept.push(format!("branch {name} kept: {why}"));
+        }
+        if !dry_run {
+            self.let_go(repo, &self.held(), |name| {
+                stays.iter().any(|tip| name.ends_with(&format!("/{tip}")))
+            })?;
+        }
+        Ok(rest)
+    }
+
+    /// The branches that this run's swarms made for their joined work, and where they are.
+    fn swarm_tips(&self, repo: &Path) -> Result<Vec<(String, String)>, String> {
+        let start = format!("refs/heads/{}", self.swarm_branches());
+        let format = "--format=%(objectname) %(refname)";
+        let args = ["for-each-ref", format, &format!("{start}*")];
+        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let told = text(repo, &args.map(OsStr::new))?;
+        let ours = told.lines().filter_map(|line| {
+            let (tip, name) = line.split_once(' ')?;
+            let mut numbers = name.strip_prefix(&start)?.splitn(2, '-');
+            let is_ours = numbers.all(is_number);
+            is_ours.then(|| (name["refs/heads/".len()..].to_owned(), tip.to_owned()))
+        });
+        Ok(ours.collect())
     }
 
     /// Where the refs are that hold a commit until its piece has begun again.
@@ -591,7 +685,7 @@ impl GitWorktrees {
     }
 
     /// What the folder of this call had when its piece ended, and the commit that it landed as.
-    fn landed(&self, folder: &str) -> Result<Option<(String, String)>, String> {
+    pub(super) fn landed(&self, folder: &str) -> Result<Option<(String, String)>, String> {
         let landed = self.finished.get_or_init(|| {
             let records = crate::runner::control::read_records(&self.run_dir);
             let records = records.map_err(|e| e.to_string())?;
@@ -599,6 +693,30 @@ impl GitWorktrees {
         });
         Ok(landed.as_ref().map_err(Clone::clone)?.get(folder).cloned())
     }
+}
+
+/// What becomes of the joined work of a run when its last folder goes.
+#[derive(Debug, Default)]
+pub(super) struct Rest {
+    pub(super) deleted: Vec<String>,
+    /// With the reasons.
+    pub(super) kept: Vec<String>,
+    pub(super) discarded: Vec<String>,
+}
+
+/// Whether a landing has put the branch where it is, at that commit.
+fn moved_by_landing(repo: &Path, name: &str, at: &str) -> bool {
+    let newest = [
+        "log",
+        "-1",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--format=%H %gs",
+        &format!("refs/heads/{name}"),
+        "--",
+    ];
+    let told = text(repo, &newest.map(OsStr::new));
+    told.is_ok_and(|line| line == format!("{at} {MOVED}"))
 }
 
 /// Whether a folder has this branch checked out, or will have it again when a rebase or a bisect ends.
@@ -633,37 +751,37 @@ fn is_in_use(repo: &Path, branch: &str) -> Result<bool, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::changed::meet;
     use super::*;
     use crate::swarm::files::Home;
     use crate::{engine::AgentRequest, swarm::SwarmTurn};
 
-    fn git(folder: &Path, args: &[&str]) -> String {
+    pub(in crate::worktree::git) fn git(folder: &Path, args: &[&str]) -> String {
         let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
         let args: Vec<&OsStr> = identity.iter().chain(args).map(OsStr::new).collect();
         text(folder, &args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
     }
-    fn write(folder: &Path, name: &str, text: &str) {
+    pub(in crate::worktree::git) fn write(folder: &Path, name: &str, text: &str) {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    fn commit_all(folder: &Path, message: &str) {
+    pub(in crate::worktree::git) fn commit_all(folder: &Path, message: &str) {
         git(folder, &["add", "-A"]);
         git(folder, &["commit", "-q", "--allow-empty", "-m", message]);
     }
 
-    struct Play {
+    pub(in crate::worktree::git) struct Play {
         temp: tempfile::TempDir,
-        repo: PathBuf,
-        run: PathBuf,
-        provider: GitWorktrees,
-        tip: String,
-        branch: Option<String>,
+        pub(in crate::worktree::git) repo: PathBuf,
+        pub(in crate::worktree::git) run: PathBuf,
+        pub(in crate::worktree::git) provider: GitWorktrees,
+        pub(in crate::worktree::git) tip: String,
+        pub(in crate::worktree::git) branch: Option<String>,
         landings: u32,
     }
-    fn play() -> Play {
+    pub(in crate::worktree::git) fn play() -> Play {
         let temp = tempfile::tempdir().unwrap();
         let root = canonical(temp.path()).unwrap();
         let (repo, run) = (root.join("repo"), root.join("run1"));
@@ -684,11 +802,11 @@ mod tests {
             landings: 0,
         }
     }
-    fn digest(number: usize) -> String {
+    pub(in crate::worktree::git) fn digest(number: usize) -> String {
         format!("{number:064x}")
     }
     /// A folder as a turn of a piece gets it.
-    fn begins(play: &Play, number: usize) -> PathBuf {
+    pub(in crate::worktree::git) fn begins(play: &Play, number: usize) -> PathBuf {
         let turn: AgentRequest = serde_json::from_value(serde_json::json!({
             "call_id": {"digest": digest(number), "occurrence": 0},
             "label": "x", "prompt": "x", "workflow_path": [],
@@ -709,7 +827,7 @@ mod tests {
         play.provider.folder_for(&turn).unwrap()
     }
     /// What the runner finds in the folder of a piece that is done.
-    fn ends(play: &Play, number: usize, base: &str) -> Work {
+    pub(in crate::worktree::git) fn ends(play: &Play, number: usize, base: &str) -> Work {
         let folder = play.run.join(format!("worktrees/{}-0", digest(number)));
         let branch = format!("talaria/wf/run1/{}-0-saved", digest(number));
         let saved = save_uncommitted(&folder, &branch, "Save").unwrap();
@@ -739,7 +857,7 @@ mod tests {
                 pieces,
             }
         }
-        fn lands(&mut self, pieces: Vec<Work>) -> Landed {
+        pub(in crate::worktree::git) fn lands(&mut self, pieces: Vec<Work>) -> Landed {
             let landing = self.landing(pieces);
             let landed = self
                 .provider
@@ -1475,35 +1593,33 @@ mod tests {
         };
         assert_eq!(kept(&play), "123");
         git(&play.repo, &["merge", "-q", "--ff-only", &landed.tip]);
-        assert_eq!(kept(&play), "23");
+        assert_eq!(kept(&play), "2");
         let reasons = |number: usize| {
             let provider = GitWorktrees::new(play.run.clone(), play.repo.clone(), "run1".into());
             let mut entries = provider.clean_up(false, true).unwrap().into_iter();
             let entry = entries.find(|entry| entry.worktree.call.starts_with(&digest(number)));
             entry.unwrap().reasons.join("; ")
         };
-        // Whoever removes the third loses nothing, until somebody writes there.
-        let End::Landed { commit } = &landed.pieces[2].end else {
-            panic!("{landed:?}")
-        };
-        let told = format!("have landed as they are, as commit {commit}");
-        assert!(reasons(3).contains(&told), "{}", reasons(3));
+        // The third goes as well, until somebody writes there.
+        assert_eq!(reasons(3), "");
         for (file, back) in [("ui/c", "new\n"), ("untracked", "")] {
             write(&third, file, "later\n");
-            assert!(!reasons(3).contains("landed"), "{}", reasons(3));
+            assert_eq!(kept(&play), "23");
+            let why = reasons(3);
+            assert!(
+                why.contains("uncommitted") && !why.contains("landed"),
+                "{why}"
+            );
             match back {
                 "" => fs::remove_file(third.join(file)).unwrap(),
                 back => write(&third, file, back),
             }
         }
-        assert!(reasons(3).contains(&told));
+        assert_eq!(kept(&play), "2");
         assert!(!reasons(2).contains("landed"), "{}", reasons(2));
         let provider = GitWorktrees::new(play.run.clone(), play.repo.clone(), "run1".into());
         for entry in provider.clean_up(false, false).unwrap() {
-            let stays = [2, 3]
-                .map(digest)
-                .iter()
-                .any(|one| entry.worktree.call.starts_with(one));
+            let stays = entry.worktree.call.starts_with(&digest(2));
             let expected = [CleanupAction::Removed, CleanupAction::Kept][usize::from(stays)];
             assert_eq!(entry.action, expected, "{entry:?}");
         }

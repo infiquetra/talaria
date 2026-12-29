@@ -15,6 +15,7 @@ pub use motion::Motions;
 
 use super::{
     Keys, WorkflowTheme, clean,
+    foot::question,
     map::{Tone, run_mark},
     overview::run_elapsed,
     put, with_origin, workflow_block,
@@ -239,7 +240,7 @@ pub(super) fn render(
 /// Turn a key into what it does here. Where the next card is and how far a page scrolls depends
 /// on what is drawn.
 pub(super) fn route(state: &ProgressState, area: Rect, key: ProgressKey) -> ProgressKey {
-    if state.confirmation_text().is_some() || state.is_typing() {
+    if state.asks().is_some() || state.is_typing() {
         return key;
     }
     let Some(facts) = Facts::new(state) else {
@@ -796,7 +797,7 @@ fn draw_plan(area: Rect, facts: &Facts<'_>, is_wide: bool, paint: Paint<'_>, buf
 /// There is something that a person has to know before anything else.
 fn has_notice(state: &ProgressState) -> bool {
     let asks = !state.swarm.asks(&state.progress).is_empty();
-    let takes_keys = state.confirmation_text().is_some() || state.steer_input.is_some();
+    let takes_keys = state.asks().is_some() || state.steer_input.is_some();
     asks || takes_keys || state.footer.is_some()
 }
 
@@ -858,39 +859,6 @@ fn asks(facts: &Facts<'_>, keys: Keys<'_>, width: u16) -> Option<String> {
         title => format!(" on “{title}”"),
     };
     Some(format!("{before}{who}{after}{title}{end}"))
-}
-
-/// The question that has to be answered before another key counts.
-fn question(keys: Keys<'_>, width: u16) -> Option<String> {
-    let text = keys.state.confirmation_text()?;
-    let piece = keys.state.asks_to_stop_piece();
-    let stops = match (keys.state.asks_to_stop_run(), piece) {
-        (true, _) => Action::StopRun,
-        (_, Some(_)) => Action::StopAgent,
-        _ => return Some(text.to_owned()),
-    };
-    let yes = [stops, Action::ProgressConfirm].map(|yes| keys.of(&[yes]));
-    let yes = yes.into_iter().flatten().collect::<Vec<_>>().join(" or ");
-    let no = keys.of(&[Action::CloseView]);
-    let end = |cancels: &str| {
-        let no = no.as_ref();
-        no.map_or(String::new(), |no| format!(" · {no} {cancels}"))
-    };
-    let Some(piece) = piece else {
-        return Some(format!("stop run? {yes} confirms{}", end("cancels")));
-    };
-    // The keys stay readable where the line is short.
-    let ends = [
-        format!("? Its work is kept · {yes} confirms{}", end("cancels")),
-        format!("? {yes} stops it{}", end("cancels")),
-        format!("? {yes}{}", end("cancels")),
-    ];
-    let lead = "Stop piece ";
-    let room = |end: &String| usize::from(width).saturating_sub(lead.width() + end.width());
-    let fits = ends.iter().find(|end| piece.width() <= room(end));
-    let end = fits.unwrap_or(&ends[2]);
-    let piece = clean(piece, u16::try_from(room(end)).unwrap_or(u16::MAX));
-    Some(format!("{lead}{piece}{end}"))
 }
 
 /// What a person writes to an agent. The end of it is where they are.
@@ -1002,12 +970,7 @@ fn hints(facts: &Facts<'_>, keys: Keys<'_>, scrolls: bool, width: u16) -> [Vec<H
     let bound = |actions: &[Action], label, rank| Some((keys.of(actions)?, label, rank));
     let fixed = |key, label, rank| Some((keys.fixed(&key)?.to_owned(), label, rank));
     // Several keys for one thing, such as the arrows.
-    let each = |actions: &[Action], label| {
-        let keys: Vec<_> = actions.iter().filter_map(|key| keys.of(&[*key])).collect();
-        let is_short = keys.iter().all(|key| key.width() == 1);
-        let keys = keys.join(if is_short { "" } else { "/" });
-        (!keys.is_empty()).then_some((keys, label, 0))
-    };
+    let each = |actions: &[Action], label| Some((keys.each(actions)?, label, 0));
     if state.steer_input.is_some() {
         // These two are the same whatever a person bound.
         let send = [("Enter".into(), "Send", 0), ("Esc".into(), "Cancel", 0)];

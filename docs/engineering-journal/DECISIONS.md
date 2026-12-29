@@ -39,7 +39,74 @@ that a person ended here*: they know it.
 
 **Revisit when** Hermes says in its answer whether the session ended, or lists archived conversations over its socket.
 
+### A folder goes without `--force` when all its files have landed
+
+**Decision.** `worktrees prune`, and `worktrees remove` without `--force`, take a folder with uncommitted files when each of them is
+byte for byte what a checkout of its landed commit gives, and the project's `HEAD` has that commit
+([`landed.rs`](../../crates/talaria-workflow/src/worktree/git/landed.rs)). The preview names the commit. A worker of a swarm rarely
+commits, so before this nearly every folder of a swarm needed `--force`, and people who type that every time lose something one day.
+
+**The last look is Git's.** `git worktree remove --force` deletes what came a moment before; that was measured. So the folder is set
+aside, looked at again, and its branch and index are put on the commit that has all its files. Then it is clean, and Git removes it
+without `--force`, which looks once more. The index from before is kept beside it under a name with both commits. If anything has
+changed, or after a kill, the next step puts the branch, the index and the folder back.
+
+**Bytes, not `git status`.** With `text` attributes Git calls a file with other line endings unchanged. The bytes are compared
+with what a checkout would write.
+
+**A saved branch no longer keeps the folder by itself.** It does when it has anything that has not landed. One with exactly the
+landed files says nothing new. The branch stays either way, and the output names it: saved work is only deleted by a person.
+
+**Rejected.** A rule for work that a person took over with a rebase, a squash or a cherry-pick. `HEAD` then has other commits, and
+"the same content somewhere in the history" is a guess about files that are gone afterwards.
+
+**Revisit when.** People report folders that stay although everything in them has landed.
+
+### A ref holds the newest joined commit of a swarm
+
+**Decision.** The branch of a swarm belongs to the person, who may delete it while the swarm works. The newest joined commit now also
+has a ref under `refs/talaria/swarm/<run>/`, like the commits of a failed check. A resume sets it for a run that an older version began.
+So `git gc --prune=now` takes nothing that the next piece needs.
+
+**What is left afterwards.** With the last folder of a run, these refs go, and so do the branches of its joined work if `HEAD` has
+them, no folder has them checked out and nobody has moved them. In every other case they stay, with `--force` too, and the output
+says why. Joined work that no branch has keeps its ref. Only `--force` lets go of it, and names the commit. So only `…-saved` branches
+are left of a run whose work was merged.
+
 ## 2026-12-28
+
+### An event about the approval mode is a reason to read it, and no answer
+
+This changes the entry of 2026-10-24, [The approvals segment shows only values Hermes confirmed](#2026-10-24--the-approvals-segment-shows-only-values-hermes-confirmed),
+whose "Revisit when" has come true for the profile's mode. Hermes v1.1.1 sends `session.info` with `approval_mode` to each
+open session when the mode has changed, whoever changed it. For the bypass of a session it still sends nothing.
+
+**Decision.** The segment still shows only what a read has confirmed. An event is a reason to read:
+
+1. Only a mode that differs from the last one known is news. Hermes puts the mode into every `session.info` with the facts of a
+   session, several in each turn, so the same mode asks for nothing. There is no timer.
+2. News takes the confirmed mode away at once. Between the event and the answer the segment is empty.
+3. An answer that was asked for before the news does not count, whether it is a value or an error. The mode is read once more, and never
+   with two reads on their way. The same holds when the answer to an own change and the last event name different modes.
+4. An own change is known by what this window asked for: with `/permissions`, `/approvals`, `/config` or `/configure`. The event and
+   the answer come 0 to 12 ms apart in either order, so neither order may decide whose change it is.
+5. A change to `off` from elsewhere gives one line. A read at the end of a turn can find it before the event does. If this gateway has
+   never named a mode in an event, the line waits for the first one that does, so an older gateway stays silent as before.
+6. A refusal that names `approvals.mode` puts the known mode in doubt too, and it is read once.
+7. Lost events do the same. Hermes v1.1.1 numbers events that a window never gets, so the next event leaves a gap: the client drops it
+   and asks for a snapshot, which does not name the mode. The event about the mode can be the one that is dropped.
+
+The code is in [`permissions.rs`](../../crates/talaria-core/src/permissions.rs), and which event counts is in
+[`approval_news.rs`](../../crates/talaria-app/src/app/approval_news.rs).
+
+**Rejected.** Show the word of the event: it can be older than an answer that is already there, and a replay after a reconnect brings old
+ones. Keep the old mode with a mark until the read is done: a mark that is seen for 10 ms teaches nobody anything, and the old mode is
+the one thing that is certainly in doubt. A poll: it would ask for nothing nearly always.
+
+**Known limit.** An administrator can pin the mode while Hermes runs. Hermes sends no event then, so the segment is wrong until the next
+turn ends or somebody tries to change the mode.
+
+**Revisit when.** Hermes sends an event for the bypass of a session or for a pinned mode.
 
 ### The cost of a turn is a difference that the token counts prove, or null
 
@@ -8521,6 +8588,10 @@ setting that no longer holds. Polling: Hermes sends no change event, and reads a
 turn end and reconnect cover the changes Talaria can cause or observe.
 
 **Revisit when.** Hermes publishes an event when either setting changes.
+
+**Changed on 2026-12-28.** It does for the profile's mode, and
+[the event is a reason to read it](#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer). For the bypass this
+entry stands.
 
 ## 2026-10-24 — `/permissions`, not `/approvals`, and `/cd` refused while a turn runs
 

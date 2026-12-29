@@ -20,6 +20,7 @@ pub(crate) use checked::CheckFolder;
 mod expiry;
 mod join;
 mod land;
+mod landed;
 mod manage;
 mod merge;
 mod save;
@@ -33,7 +34,8 @@ pub use manage::{
 };
 pub(crate) use merge::{
     Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, commit_named, different,
-    different_since, has_changes_of, has_file, independent, merge_program, no_commit, tree_of,
+    different_since, has_changes_of, has_file, independent, merge_program, no_commit, settled,
+    tree_of,
 };
 pub(crate) use save::submodules_hold_more;
 pub use save::{SAVED_SUFFIX, SavedWork, save_uncommitted};

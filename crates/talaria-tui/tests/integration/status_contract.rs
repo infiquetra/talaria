@@ -1054,41 +1054,65 @@ fn failure_markers_have_the_documented_text() {
 #[test]
 fn parse_command_splits_posix_quoting_without_a_shell() {
     assert_eq!(
-        parse_command("git status --short"),
+        parse_command("git status --short", None),
         Ok(names(&["git", "status", "--short"]))
     );
     assert_eq!(
-        parse_command("echo \"a b\" 'c d'"),
+        parse_command("echo \"a b\" 'c d'", None),
         Ok(names(&["echo", "a b", "c d"]))
     );
-    assert_eq!(parse_command("echo a\\ b"), Ok(names(&["echo", "a b"])));
     assert_eq!(
-        parse_command("  spaced   out  "),
+        parse_command("echo a\\ b", None),
+        Ok(names(&["echo", "a b"]))
+    );
+    assert_eq!(
+        parse_command("  spaced   out  ", None),
         Ok(names(&["spaced", "out"]))
     );
 
     // Shell syntax is plain words: nothing expands, nothing pipes.
     assert_eq!(
-        parse_command("one | two && three $HOME * ;"),
+        parse_command("one | two && three $HOME * ;", None),
         Ok(names(&[
             "one", "|", "two", "&&", "three", "$HOME", "*", ";"
         ]))
     );
 
     let empty = "the status command must not be empty; it is disabled";
-    assert_eq!(parse_command(""), Err(empty.to_string()));
-    assert_eq!(parse_command("   \t "), Err(empty.to_string()));
+    assert_eq!(parse_command("", None), Err(empty.to_string()));
+    assert_eq!(parse_command("   \t ", None), Err(empty.to_string()));
 
     // A bad quote gives a fixed reason that never repeats the command.
     let invalid = "the status command has invalid quoting; it is disabled";
     assert_eq!(
-        parse_command("echo \"unterminated fixture-secret"),
+        parse_command("echo \"unterminated fixture-secret", None),
         Err(invalid.to_string())
     );
     assert_eq!(
-        parse_command("echo 'unterminated fixture-secret"),
+        parse_command("echo 'unterminated fixture-secret", None),
         Err(invalid.to_string())
     );
+}
+
+#[test]
+fn the_program_of_the_status_command_may_be_in_the_home_folder() {
+    let home = std::path::Path::new("/homes/a person");
+    let program = |command: &str, home| parse_command(command, home).expect(command);
+
+    // Only the program: what it gets stays as it was written.
+    assert_eq!(
+        program("~/bin/status.sh ~/notes '~/x'", Some(home)),
+        names(&["/homes/a person/bin/status.sh", "~/notes", "~/x"])
+    );
+    for (command, home) in [
+        ("~/status.sh", None),
+        ("~/status.sh", Some(std::path::Path::new("relative"))),
+        ("~other/status.sh", Some(home)),
+        ("./~/status.sh", Some(home)),
+        ("~", Some(home)),
+    ] {
+        assert_eq!(program(command, home), names(&[command]));
+    }
 }
 
 #[test]
