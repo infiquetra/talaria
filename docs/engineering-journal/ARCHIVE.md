@@ -21,6 +21,10 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person) and for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
 
+### Small gaps of swarms and workflows
+
+- The hints and questions below the [agents of a run](../workflows/progress-view.md) name the bound keys at every width.
+
 ### #854. See, correct and remove what Hermes has learned
 
 The [tab "Learned" of `/memory-settings`](../terminal-ui.md#what-hermes-has-learned) lists the skills and memories of a profile. One can be read in full, corrected in the person's editor, removed or archived. No text of it is recorded. What Hermes cannot do yet is in [QUEUED.md](QUEUED.md#854-a-skill-that-changes-between-the-last-look-and-the-write).

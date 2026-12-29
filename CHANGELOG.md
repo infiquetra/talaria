@@ -71,6 +71,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - A changed line that is longer than the window keeps every letter where it wraps in the chat. Before, the last letter of each full row was missing, in the short and in the full view of an edit. `/changes` was right.
 - A provider's error with several lines keeps them apart in its card, in place of a sign for each line break. A session title that is cut in a notice ends with `…`.
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
+- In the overview of a workflow run and in the list of its agents, the hints at the bottom and the questions "stop run?", "restart?" and "stop agent …?" [name the keys that you bound](docs/workflows/progress-view.md). An action without a key has no hint, and a question fits into its line in a narrow window. Before, these places always named the default keys.
 
 - [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
 - [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.

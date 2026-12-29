@@ -1088,7 +1088,7 @@ fn r_replays_the_rounds_and_any_key_stops_that() {
             ("hang", false),
             "{key:?}"
         );
-        assert_eq!(seat.state.confirmation_text(), None);
+        assert_eq!(seat.state.asks(), None);
     }
 
     // From a page of an earlier round and back to it.
@@ -1148,7 +1148,7 @@ fn r_means_what_it_is_bound_to_outside_the_comb() {
     // A question comes first.
     let mut seat = see(&told, "coordinator #7", 120, 40);
     seat.keys(&[Char('X'), Char('r')]);
-    assert_eq!(seat.state.confirmation_text(), None);
+    assert_eq!(seat.state.asks(), None);
     assert!(!seat.state.swarm.replays());
 }
 

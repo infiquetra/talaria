@@ -1086,7 +1086,7 @@ fn the_bound_key_opens_the_results_except_where_the_run_view_takes_text() {
     // A pending confirmation is cancelled by any key that does not confirm it, this one too.
     state.steer_input = None;
     update(&mut state, ProgressInput::Key(ProgressKey::StopRun));
-    assert!(state.confirmation_text().is_some());
+    assert!(state.asks().is_some());
     assert!(!opens_results(&map, l, Some(&state)));
     assert_eq!(
         talaria_tui::workflow_view::key_input(&map, l, &state),

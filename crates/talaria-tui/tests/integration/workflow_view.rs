@@ -362,7 +362,7 @@ fn paint(state: &ProgressState, cols: u16, rows: u16) -> String {
     screen
 }
 
-fn card_point(screen: &str, label: &str) -> Option<(u16, u16)> {
+pub(super) fn card_point(screen: &str, label: &str) -> Option<(u16, u16)> {
     for (y, row) in screen.lines().enumerate() {
         for (offset, _) in row.match_indices(label) {
             let prefix = &row[..offset];
@@ -474,13 +474,7 @@ fn the_outline_wraps_usage_and_preserves_each_key_hint() {
     for width in [60, 80] {
         let height = 24;
         let screen = paint(&state, width, height);
-        for hint in [
-            "Enter",
-            "Esc close",
-            "f filter",
-            "p pause",
-            "Shift+x stop run",
-        ] {
+        for hint in ["Enter", "Esc close", "f filter", "p pause", "X stop run"] {
             assert!(screen.contains(hint), "missing {hint:?}\n{screen}");
         }
         let rows = screen.lines().collect::<Vec<_>>();
@@ -1004,7 +998,17 @@ pub(super) fn mixed_outcome_state() -> ProgressState {
     ))
 }
 
-fn branch_map_state() -> ProgressState {
+/// A run at work whose second agent has failed.
+pub(super) fn failed_agent_state() -> ProgressState {
+    let lines = mixed_lines(RunOutcomeKind::CompletedWithFailures);
+    let progress = RunProgress::from_records(&manifest(), &lines[..5]);
+    let mut state = ProgressState::new(progress);
+    state.connected = true;
+    state.select_agent(&"a".repeat(32));
+    state
+}
+
+pub(super) fn branch_map_state() -> ProgressState {
     use talaria_workflow::progress::AgentState;
     // Stop after the second agent starts, while the run is still in progress.
     let lines = mixed_lines(RunOutcomeKind::CompletedWithFailures);

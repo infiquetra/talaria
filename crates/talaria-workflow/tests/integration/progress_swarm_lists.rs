@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use talaria_workflow::{
     progress::{
         ProgressEffect, ProgressInput, ProgressKey, ProgressState,
+        live::Asks,
         swarm::Standing,
         swarm_view::{Focus, Kind, Only, Row, SwarmKey, Tab},
         update,
@@ -447,10 +448,9 @@ fn the_selected_member_can_be_steered_stopped_and_opened() {
         let session_id = agent.unwrap().session_id.clone().unwrap();
         works(&mut state, session_id);
         keys(&mut state, &[ProgressKey::StopAgent]);
-        let asks = state.confirmation_text().unwrap();
-        assert!(asks.starts_with("stop piece force?"), "{asks}");
+        assert_eq!(state.asks(), Some(Asks::StopPiece("force")));
         keys(&mut state, &[ProgressKey::CloseView]);
-        assert!(state.confirmation_text().is_none());
+        assert!(state.asks().is_none());
         keys(&mut state, &[ProgressKey::Steer]);
         assert_eq!(state.steer_input.as_deref(), Some(""), "{:?}", state.footer);
         let sent = keys(
@@ -499,7 +499,7 @@ fn nobody_works_on_the_goal_or_on_a_piece_that_waits_or_is_done() {
             state.footer = None;
             keys(&mut state, &[key]);
             assert_eq!(state.footer.as_deref(), why);
-            assert_eq!(state.confirmation_text().is_some(), why.is_none());
+            assert_eq!(state.asks().is_some(), why.is_none());
         }
         keys(&mut state, &[ProgressKey::CloseView]);
     }

@@ -155,10 +155,10 @@ It is the last model picker with a plain look of its own. Its steps, warnings an
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### The view of a swarm
+#### The keys below the list of runs
 
-In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not
-the bound ones. S.
+The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
+names the bound keys. S.
 
 #### Folders of a swarm with uncommitted files that have landed
 

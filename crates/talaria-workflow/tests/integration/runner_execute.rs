@@ -3410,8 +3410,8 @@ fn a_stop_from_the_view_parks_the_agent_until_the_operator_answers() {
     // The stop-agent key asks first, naming the agent.
     assert!(update(&mut view, ProgressInput::Key(ProgressKey::StopAgent)).is_empty());
     assert_eq!(
-        view.confirmation_text(),
-        Some("stop agent stopped? x or y confirms · esc cancels")
+        view.asks(),
+        Some(talaria_workflow::progress::live::Asks::StopAgent("stopped"))
     );
     let note = view_write(
         update(&mut view, ProgressInput::Key(ProgressKey::StopAgent)),

@@ -1,4 +1,5 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
+mod foot;
 mod map;
 mod model;
 mod note;
@@ -22,6 +23,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Paragraph, Widget},
 };
+use std::borrow::Cow;
 pub use swarm::Motions as SwarmMotions;
 use talaria_core::background::format_elapsed;
 use talaria_core::subagents::RowState;
@@ -483,7 +485,7 @@ impl WorkflowView {
         let takes_keys = details.is_some()
             || state.evidence.is_some()
             || state.steer_input.is_some()
-            || state.confirmation_text().is_some();
+            || state.asks().is_some();
         let block = match keys.fixed(&SwarmKey::Tab) {
             Some(tab) if state.error.is_none() && !takes_keys => {
                 let way = format!(" {tab} shows the swarm ");
@@ -506,7 +508,13 @@ impl WorkflowView {
             for (y, line) in (inner.y..).zip(message.into_iter().take(room)) {
                 put(y, line, theme.warning, buf);
             }
-            put(inner.bottom() - 1, "Esc close".into(), theme.muted, buf);
+            let close = keys.before(Action::CloseView, "close");
+            put(
+                inner.bottom() - 1,
+                close.unwrap_or_default(),
+                theme.muted,
+                buf,
+            );
             return;
         }
         if let Some(view) = &state.evidence {
@@ -529,33 +537,35 @@ impl WorkflowView {
             return;
         }
         if let Some(offset) = details {
-            let lines = detail_lines(state, inner.width);
+            let lines = detail_lines(keys, inner.width);
             let room = usize::from(inner.height.saturating_sub(1));
             let start = offset.min(lines.len().saturating_sub(room));
             for (y, line) in (inner.y..).zip(lines.into_iter().skip(start).take(room)) {
                 put(y, line, theme.normal, buf);
             }
-            put(
-                inner.bottom() - 1,
-                "↑↓ scroll  d / Esc back".into(),
-                theme.muted,
-                buf,
-            );
+            let scroll = keys.each(&[Action::ProgressUp, Action::ProgressDown]);
+            let scroll = scroll.map(|keys| format!("{keys} scroll"));
+            let back = [Action::ProgressDetails, Action::CloseView].map(|key| keys.of(&[key]));
+            let back = back.into_iter().flatten().collect::<Vec<_>>().join(" / ");
+            let back = (!back.is_empty()).then(|| format!("{back} back"));
+            let hints: Vec<_> = scroll.into_iter().chain(back).collect();
+            put(inner.bottom() - 1, hints.join("  "), theme.muted, buf);
             return;
         }
         if let Some(overview) = overview {
             let nodes = state.visible_nodes();
-            overview.draw(state, theme, styles, buf);
-            map::Map::new(overview.map, state, &nodes).draw(state, theme, styles, buf);
-            overview::draw_inspector(overview.inspector, state, theme, styles, buf);
-            overview::draw_footer(overview.footer, state, theme, buf);
+            overview.draw(keys, theme, styles, buf);
+            map::Map::new(overview.map, state, &nodes).draw(keys, theme, styles, buf);
+            overview::draw_inspector(overview.inspector, keys, theme, styles, buf);
+            foot::overview(overview.footer, keys, theme, buf);
             return;
         }
         let header = run_header(state, inner.width);
         let nodes = state.visible_nodes();
         let nodes = &nodes[1..]; // The run is drawn as the header.
-        let layout = RunLayout::new(inner, state, nodes, header.len());
-        for (y, (text, style)) in (inner.y..layout.tree.y).zip(header) {
+        let layout = RunLayout::new(inner, keys, nodes, header.len());
+        for (y, (mut text, style)) in (inner.y..layout.tree.y).zip(header) {
+            style.name_its_key(&mut text, keys);
             let style = match style {
                 HeaderRole::Normal | HeaderRole::Evidence(_) => theme.normal,
                 HeaderRole::Muted => theme.muted,
@@ -565,17 +575,9 @@ impl WorkflowView {
         }
         if nodes.is_empty() && !state.progress.agents.is_empty() && layout.tree.height > 0 {
             // Name the real cause and the key that brings the rows back.
-            let text = if state.collapsed.contains(&NodeKey::Run) {
-                "everything is collapsed · → expands".to_owned()
-            } else {
-                format!(
-                    "no agents match the {} filter · f changes it",
-                    state.filter.as_str()
-                )
-            };
-            put(layout.tree.y, text, theme.muted, buf);
+            put(layout.tree.y, nothing_shown(keys), theme.muted, buf);
         }
-        draw_tree(state, theme, styles, nodes, &layout, buf);
+        draw_tree(keys, theme, styles, nodes, &layout, buf);
         for (y, text) in (layout.tree.bottom()..layout.footer_y).zip(layout.preview) {
             put(y, text, theme.muted, buf);
         }
@@ -627,7 +629,7 @@ impl WorkflowView {
         let inner = Block::bordered().inner(area);
         let Some(offset) = state.detail_offset else {
             if state.error.is_none()
-                && state.confirmation_text().is_none()
+                && state.asks().is_none()
                 && state.steer_input.is_none()
                 && let Some(overview) = overview::Overview::new(inner, state)
             {
@@ -636,7 +638,13 @@ impl WorkflowView {
             }
             return key;
         };
-        let lines = detail_lines(state, inner.width);
+        // Which keys the details name does not change how many rows they have.
+        let defaults = KeyMap::defaults();
+        let keys = Keys {
+            map: &defaults,
+            state,
+        };
+        let lines = detail_lines(keys, inner.width);
         let room = usize::from(inner.height.saturating_sub(1));
         let max = lines.len().saturating_sub(room);
         let offset = offset.min(max);
@@ -649,6 +657,18 @@ impl WorkflowView {
 
     /// Select the node under a terminal coordinate. Activation stays on Enter.
     pub fn click(state: &ProgressState, area: Rect, column: u16, row: u16) -> Option<ProgressKey> {
+        Self::click_bound(state, area, &KeyMap::defaults(), column, row)
+    }
+
+    /// Like [`Self::click`], for a person who bound these keys: the longer their names are, the
+    /// more rows the hints take.
+    pub fn click_bound(
+        state: &ProgressState,
+        area: Rect,
+        keys: &KeyMap,
+        column: u16,
+        row: u16,
+    ) -> Option<ProgressKey> {
         if state.evidence.is_some() {
             let inner = Block::bordered().inner(area);
             return (inner.height > 1
@@ -660,7 +680,7 @@ impl WorkflowView {
         if state.detail_offset.is_some()
             || state.error.is_some()
             || state.steer_input.is_some()
-            || state.confirmation_text().is_some()
+            || state.asks().is_some()
         {
             return None;
         }
@@ -676,7 +696,8 @@ impl WorkflowView {
         }
         let nodes = &nodes[1..];
         let header = run_header(state, inner.width);
-        let layout = RunLayout::new(inner, state, nodes, header.len());
+        let keys = Keys { map: keys, state };
+        let layout = RunLayout::new(inner, keys, nodes, header.len());
         if (inner.x..inner.right()).contains(&column)
             && (inner.y..layout.tree.y).contains(&row)
             && let Some((_, HeaderRole::Evidence(action))) = header.get(usize::from(row - inner.y))
@@ -717,6 +738,32 @@ enum HeaderRole {
     Evidence(ProgressKey),
 }
 
+impl HeaderRole {
+    /// Say which key opens what the line is about.
+    fn name_its_key(&self, text: &mut String, keys: Keys<'_>) {
+        if let Self::Evidence(ProgressKey::ViewResult) = self
+            && let Some(view) = keys.before(Action::ProgressViewResult, "view")
+        {
+            text.push_str(&format!(" · {view}"));
+        }
+    }
+}
+
+/// Why there is no agent to see although the run has some, and the key that brings them back.
+fn nothing_shown(keys: Keys<'_>) -> String {
+    let (why, action, does) = if keys.state.collapsed.contains(&NodeKey::Run) {
+        let why = "everything is collapsed".to_owned();
+        (why, Action::ProgressRight, "expands")
+    } else {
+        let why = format!("no agents match the {} filter", keys.state.filter.as_str());
+        (why, Action::CycleFilter, "changes it")
+    };
+    match keys.before(action, does) {
+        Some(way) => format!("{why} · {way}"),
+        None => why,
+    }
+}
+
 fn result_notices(state: &ProgressState, limit: usize) -> Vec<(String, HeaderRole)> {
     let mut notices = Vec::new();
     let run = &state.progress.run;
@@ -727,10 +774,7 @@ fn result_notices(state: &ProgressState, limit: usize) -> Vec<(String, HeaderRol
         || "Workflow result".into(),
         |status| format!("Workflow verdict · {status}"),
     );
-    notices.push((
-        format!("{verdict} · v view"),
-        HeaderRole::Evidence(ProgressKey::ViewResult),
-    ));
+    notices.push((verdict, HeaderRole::Evidence(ProgressKey::ViewResult)));
     if run.state == RunState::CompletedWithFailures {
         let failures = state
             .progress
@@ -957,7 +1001,8 @@ fn agent_usage(agent: &AgentNode) -> String {
     }
 }
 
-fn agent_preview(state: &ProgressState, agent: &AgentNode) -> Vec<String> {
+fn agent_preview(keys: Keys<'_>, agent: &AgentNode) -> Vec<String> {
+    let state = keys.state;
     if let Some(child) = selected_subagent(state, agent) {
         let mut lines = Vec::new();
         if let Some(activity) = child.activity.back() {
@@ -971,7 +1016,9 @@ fn agent_preview(state: &ProgressState, agent: &AgentNode) -> Vec<String> {
     }
     let mut lines = Vec::new();
     if let Some(path) = &agent.recovered_report {
-        lines.push(format!("Saved report · d open · {path}"));
+        let open = keys.before(Action::ProgressDetails, "open");
+        let open = open.map_or(String::new(), |open| format!(" · {open}"));
+        lines.push(format!("Saved report{open} · {path}"));
     }
     if let Some(warning) = warning_title(agent) {
         lines.push(warning.to_owned());
@@ -995,7 +1042,8 @@ fn agent_preview(state: &ProgressState, agent: &AgentNode) -> Vec<String> {
     lines
 }
 
-fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
+fn detail_lines(keys: Keys<'_>, width: u16) -> Vec<String> {
+    let state = keys.state;
     if let Some((node, dependencies)) = state.selected_assignment() {
         return [
             node.title.clone(),
@@ -1109,7 +1157,11 @@ fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
     if agent.restart_requested {
         lines.push("Restart requested · runs again on resume".into());
     } else if agent.stopped || agent.state == AgentState::Failed {
-        lines.push("Restart (r) runs this agent again".into());
+        // A key with a long name is left out, so that the text has as many rows with every key.
+        let named = |key| format!("Restart ({key}) runs this agent again");
+        let named = keys.of(&[Action::RestartAgent]).map(named);
+        let named = named.filter(|line| line.width() <= usize::from(width));
+        lines.push(named.unwrap_or_else(|| "Restart runs this agent again".into()));
     }
     lines.push(format!(
         "Prompt {}",
@@ -1134,9 +1186,10 @@ struct RunLayout {
 }
 
 impl RunLayout {
-    fn new(inner: Rect, state: &ProgressState, nodes: &[VisibleNode], header_lines: usize) -> Self {
+    fn new(inner: Rect, keys: Keys<'_>, nodes: &[VisibleNode], header_lines: usize) -> Self {
+        let state = keys.state;
         let selection = nodes.iter().position(|node| node.key == state.selection);
-        let footer = outline_footer(inner, state, selection, nodes.len());
+        let footer = foot::outline(inner, keys, selection, nodes.len());
         let footer_height = u16::try_from(footer.len()).unwrap_or_default();
         let body = inner.height - footer_height;
         let reserved_header = if nodes.is_empty() && state.progress.agents.is_empty() {
@@ -1150,7 +1203,7 @@ impl RunLayout {
         let available = body - header;
         let preview: Vec<_> = selected_agent(state)
             .into_iter()
-            .flat_map(|agent| agent_preview(state, agent))
+            .flat_map(|agent| agent_preview(keys, agent))
             .flat_map(|text| crate::history::word_wrapped(&cut_to_width(&text, 1024), inner.width))
             .take(usize::from((available / 2).min(7)))
             .collect();
@@ -1170,119 +1223,15 @@ impl RunLayout {
     }
 }
 
-fn outline_footer(
-    area: Rect,
-    state: &ProgressState,
-    selection: Option<usize>,
-    count: usize,
-) -> Vec<String> {
-    let status = state.confirmation_text().or(state.footer.as_deref());
-    let limit = usize::from(area.height.saturating_sub(2));
-    if limit == 0 {
-        return Vec::new();
-    }
-    if let Some(input) = &state.steer_input {
-        let entry = format!("steer> {input}");
-        return if limit == 1 {
-            vec![entry]
-        } else {
-            vec![status.unwrap_or("Enter send  Esc cancel").into(), entry]
-        };
-    }
-    let navigation = match area.width {
-        76.. => "↑↓ move · ← fold / parent · → expand / child · Enter transcript · Esc close",
-        36.. => "↑↓ move  ← fold  → expand  Esc close",
-        _ => "↑↓ move  Esc close",
-    };
-    let mut footer = vec![status.unwrap_or(navigation).to_owned()];
-    if area.height < 9 {
-        append_hints(
-            &mut footer,
-            &[
-                "v evidence",
-                "d info/report",
-                "Enter open",
-                "a attention",
-                "f filter",
-            ],
-            "  ",
-            area.width,
-        );
-        footer.truncate(limit.min(2));
-        return footer;
-    }
-    let (actions, separator): (&[&str], &str) = if area.width < 76 {
-        (
-            &[
-                "v evidence",
-                "d info/report",
-                "Enter open",
-                "a attention",
-                "f filter",
-            ],
-            "  ",
-        )
-    } else {
-        (
-            &[
-                "v evidence",
-                "d details/report",
-                "a next attention",
-                "f filter",
-            ],
-            " · ",
-        )
-    };
-    append_hints(&mut footer, actions, separator, area.width);
-    append_hints(
-        &mut footer,
-        &[
-            "s steer",
-            "x stop",
-            "r restart",
-            "p pause",
-            "Shift+x stop run",
-        ],
-        separator,
-        area.width,
-    );
-    footer.truncate(limit);
-    if let Some(index) = selection
-        && let Some(last) = footer.last_mut()
-    {
-        let position = format!(" · {}/{}", index + 1, count);
-        if last.width() + position.width() <= usize::from(area.width) {
-            last.push_str(&position);
-        }
-    }
-    footer
-}
-
-fn append_hints(rows: &mut Vec<String>, hints: &[&str], separator: &str, width: u16) {
-    let mut line = String::new();
-    for hint in hints {
-        if !line.is_empty() && line.width() + separator.width() + hint.width() > usize::from(width)
-        {
-            rows.push(std::mem::take(&mut line));
-        }
-        if !line.is_empty() {
-            line.push_str(separator);
-        }
-        line.push_str(hint);
-    }
-    if !line.is_empty() {
-        rows.push(line);
-    }
-}
-
 fn draw_tree(
-    state: &ProgressState,
+    keys: Keys<'_>,
     theme: &WorkflowTheme,
     styles: Option<&crate::theme::surfaces::ViewStyles>,
     nodes: &[VisibleNode],
     layout: &RunLayout,
     buf: &mut ratatui::buffer::Buffer,
 ) {
+    let state = keys.state;
     let mut next_branch = vec![false; nodes.len()];
     let mut upcoming = Vec::new();
     for (i, node) in nodes.iter().enumerate().rev() {
@@ -1325,7 +1274,7 @@ fn draw_tree(
             if state.collapsed.contains(&node.key) {
                 prefix.push_str("▸ ");
             }
-            let text = node_line(state, &node.key);
+            let text = node_line(keys, &node.key);
             let node_text = sanitize(&text);
             let row = tree.y + (i - layout.first) as u16;
             let agent = match &node.key {
@@ -1388,13 +1337,14 @@ pub fn opens_results(
     let busy = state.is_some_and(|state| {
         state.evidence.is_some()
             || state.is_typing()
-            || state.confirmation_text().is_some()
+            || state.asks().is_some()
             || state.swarm.replays()
     });
     !busy && map.resolve(&key, KeyContext::WorkflowProgress) == Some(Action::ProgressResults)
 }
 
-fn node_line(s: &ProgressState, node: &NodeKey) -> String {
+fn node_line(keys: Keys<'_>, node: &NodeKey) -> String {
+    let s = keys.state;
     match node {
         NodeKey::Run => run_line(s),
         NodeKey::Child(path) => s
@@ -1438,7 +1388,7 @@ fn node_line(s: &ProgressState, node: &NodeKey) -> String {
             .progress
             .agent(key)
             .map(|a| {
-                let (glyph, status) = agent_status(a);
+                let (glyph, status) = agent_status(a, keys);
                 let mut row = format!("{glyph} {} · {status}", a.label);
                 if a.state == AgentState::Running
                     && let Some(note) = a.progress_note()
@@ -1460,10 +1410,13 @@ fn node_line(s: &ProgressState, node: &NodeKey) -> String {
     }
 }
 
-fn agent_status(agent: &AgentNode) -> (char, &'static str) {
+fn agent_status(agent: &AgentNode, keys: Keys<'_>) -> (char, Cow<'static, str>) {
     if agent.recovered_report.is_some() {
-        ('✗', "reply failed · d saved report")
-    } else if agent.guardrail_halt.is_some() && agent.state == AgentState::Done {
+        let report = keys.before(Action::ProgressDetails, "saved report");
+        let report = report.unwrap_or_else(|| "saved report".into());
+        return ('✗', format!("reply failed · {report}").into());
+    }
+    let (glyph, status) = if agent.guardrail_halt.is_some() && agent.state == AgentState::Done {
         ('!', "done · review warning")
     } else if agent.cut_short.is_some() {
         ('✓', "cut short")
@@ -1471,7 +1424,8 @@ fn agent_status(agent: &AgentNode) -> (char, &'static str) {
         ('—', "stopped")
     } else {
         (agent.state.glyph(), agent.state.as_str())
-    }
+    };
+    (glyph, status.into())
 }
 
 fn subagent_status(state: &RowState, stopping: bool) -> (char, &'static str) {
@@ -1565,13 +1519,13 @@ pub fn key_input(
     if state.swarm.replays() && action != Some(Action::ProgressNextAttention) {
         return Some(K::Swarm(SwarmKey::Replay));
     }
-    if state.confirmation_text().is_none()
+    if state.asks().is_none()
         && let Some(key) = swarm_key(map, key, state)
     {
         return Some(K::Swarm(key));
     }
     Some(
-        match action.or_else(|| state.confirmation_text().map(|_| Action::CloseView))? {
+        match action.or_else(|| state.asks().map(|_| Action::CloseView))? {
             Action::ProgressUp => K::Up,
             Action::ProgressDown => K::Down,
             Action::ProgressLeft => K::Left,
@@ -1603,7 +1557,7 @@ pub fn key_input(
             Action::ProgressConfirm => K::Confirm,
             // The results key opens nothing while a confirmation waits: like any key that
             // does not confirm, it cancels.
-            Action::ProgressResults if state.confirmation_text().is_some() => K::CloseView,
+            Action::ProgressResults if state.asks().is_some() => K::CloseView,
             _ => return None,
         },
     )

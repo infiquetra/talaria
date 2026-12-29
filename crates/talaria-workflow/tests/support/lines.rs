@@ -744,7 +744,7 @@ pub fn confirm_stop(
     use talaria_workflow::progress::live::{ProgressInput, ProgressKey, update};
     use talaria_workflow::progress::{ControlOutcome, ControlRequest, ProgressEffect};
     let armed = update(state, ProgressInput::Key(ProgressKey::StopAgent));
-    if !armed.is_empty() || state.confirmation_text().is_none() {
+    if !armed.is_empty() || state.asks().is_none() {
         return armed;
     }
     let noted = update(state, ProgressInput::Key(ProgressKey::Confirm));
