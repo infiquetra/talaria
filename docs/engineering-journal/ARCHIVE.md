@@ -18,9 +18,10 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
 [another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
-[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none), for
-[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save) and for
-[theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge).
+[theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge), for
+[the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
+[the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null) and for
+[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
 
 ### I-011, the rest. "More above" and "more below" in the session picker
 
@@ -41,6 +42,10 @@ answer goes on after two seconds; before, the screen stayed empty.
 
 [The picker in `/models`](../model-roles.md#keys) has the filter, the details, the scroll marks and the two lines of keys of the model picker.
 Esc now goes back from the models to the providers before it closes.
+
+### I-169. Status command input, version 3
+
+The [document of the status command](../formats/status-line.md) has cache, context, allowance, latency and the cost of the last turn. The session's own total is not in it, because Hermes starts it at zero again with each new agent. The built-in line forgets the allowance of the old provider after a change.
 
 ### #854. See, correct and remove what Hermes has learned
 

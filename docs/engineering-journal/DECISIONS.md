@@ -4,6 +4,54 @@
 
 ## 2026-12-28
 
+### The cost of a turn is a difference that the token counts prove, or null
+
+**Decision.** Version 3 of the [status command's document](../formats/status-line.md) has the five fields decided on
+[2026-12-22](#version-2-of-the-status-command-input-including-cache-hit-counts), and also allowance, latency and the cost of the last
+turn. That entry left these three out: the first two arrive without a request, and the cost needs one for each finished turn.
+
+`estimated_cost_usd` in a receipt of Hermes v1.1.1 is no cost of a turn. It is the total since the agent was built
+(`gateway/session_controls.py` takes it from the agent). Three turns of 0.106, 0.318 and 0.105 US dollars gave 0.106, 0.424 and 0.529. The
+receipt's own `usage` counts the turn alone, but has no cost. So [`turn_cost.rs`](../../crates/talaria-core/src/session/turn_cost.rs)
+takes one of two:
+
+1. The tokens of the total are those of the turn: the agent is new, and the total is the turn's cost.
+2. The tokens of the total read before, plus those of this turn, are those of the new total: nothing but this turn lies between
+   them, and the difference is its cost.
+
+Everything else is null. That covers a model change, `/compress`, a restart, a missed receipt and calls that Hermes makes between two
+turns. The cost is also null with the status `unknown`, with a negative difference, for a turn that was stopped and for one without
+counted tokens: for those last two Hermes has no complete count. `included` counts only with a difference of zero, because the status speaks of the last call alone.
+
+| Figure | Counts | Null |
+| --- | --- | --- |
+| Cache reads and hit rate | since the agent was built | after a change of provider; the rate also while nothing was read |
+| Context | the conversation as the model last saw it | before the first figure and after a compaction |
+| Allowance | one window that Hermes chooses | none sent, another provider's, or started again |
+| Latency | the mean of whole calls, the last ten at most | after a change of provider |
+| Cost | one turn | unless one of the two rules above holds |
+
+**Whose figures they are.** [`usage_owner.rs`](../../crates/talaria-core/src/session/usage_owner.rs) compares the provider in each reading
+with the one in `session.info`. After a change of provider, and while another one answers in place of the session's own, allowance and
+latency are dropped. This holds for the built-in line too, which showed the old plan until the next turn. Hermes calls every endpoint that
+a person added `custom` in a reading, and by its name in `session.info`, so there the model decides. A snapshot of a session without a
+loaded agent has the allowance of the signed-in Nous account, whatever its provider. It is taken for a session on Nous alone.
+
+**The request.** `prompt.receipt` is asked for once after a turn, in a task of its own, only with a status command. No answer, a refusal
+and an old gateway all leave the cost null, without a notice and without a second try. An answer counts only for its own turn and
+session. When it is late, its total still serves the next difference.
+
+**Rejected.** A total for the session: it would fall back to zero with each new agent. The price of a turn worked out from its tokens:
+Talaria has no price list. Showing the total as it comes: it reads like the turn's cost, and is the wrong one from the second turn on. A
+zero for an unknown cost. Counting a stopped turn by the same rule: Hermes does not count a stream that was cut off, so the
+figure would be too low.
+
+**Consequence.** The first turn after a resume or a reconnect often has no cost. A subagent that ends after its turn adds its cost to the
+next one, because Hermes adds it to the total without tokens. Calls for a title or a summary are in no total of the agent, so they are
+in no turn's cost. The page says both.
+
+**Revisit when.** Hermes puts the cost of the turn into the receipt or into `message.complete`. Then the request can go.
+
 ### A key press looks at the theme file, and "default" is the one mark beside a badge
 
 **Decision.** This replaces "File watching remains deferred" from the decision about theme files, and it adds one exception to
@@ -1784,6 +1832,9 @@ jobs is not known.
 ## 2026-12-22
 
 ### Version 2 of the status-command input, including cache-hit counts
+
+**Changed on 2026-12-28.** Version 3 also has allowance, latency and the cost of the last turn, which this entry left out. See
+[the newer entry](#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null).
 
 **Context.** A status command is a program the operator names under `[status]` in `config.toml`.
 Talaria runs it on a timer and writes one JSON document to its standard input

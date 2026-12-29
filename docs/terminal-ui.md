@@ -303,7 +303,8 @@ configured model. The context figure reads `ctx ~34%` when Hermes estimated it r
 the provider's count. On a window plan, a `plan 72% · resets 14:05` segment shows how much of the
 allowance is used and when it resets, in the local time in force at the reset, so a reset after a
 daylight-saving change reads as the clock will show then; a reset a day or more away names its
-day, as `resets Mon 14:05`, and a reset that has passed is left out. While the prompt cache is warm, `cache warm until 14:05` shows
+day, as `resets Mon 14:05`, and a reset that has passed is left out. When the session moves to
+another provider, the segment leaves until Hermes sends the new provider's allowance. While the prompt cache is warm, `cache warm until 14:05` shows
 when it goes cold, and the segment leaves when that time passes: the screen wakes once for it and
 does not redraw on a timer. Each of these is absent when Hermes does not send its field, so an
 older gateway shows none of them. After opening or resuming a session, the context figure, plan

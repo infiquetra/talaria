@@ -158,13 +158,6 @@ could hold the newest joined commit. S, last in the order.
 
 ### Records and tests
 
-#### I-169. Status command input: cache and context, version 3
-
-The [decision](DECISIONS.md) names five fields. The first two steps are on `main`, the document is still version 2. Best before
-1.0.0, because a command that checks for an exact version breaks at each later one. S. Cost, plan allowance
-and latency belong into the same version: allowance and latency are there already, and cost needs one request after each finished turn
-(`prompt.receipt`, as `talaria -p` does it).
-
 #### Record a `session.resume` fixture after the tool-diff turn
 
 I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by

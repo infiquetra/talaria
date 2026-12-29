@@ -2,6 +2,32 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A short silence does not show that nothing was asked
+
+**Evidence.** `with_the_hermes_of_this_computer_every_page_asks_it_as_before` in
+[`remote_pages_tests.rs`](../../crates/talaria-app/src/app/remote_pages_tests.rs) failed once on the macOS runner with "/config never
+asked", and passed 48 of 48 times on a busy Linux machine. The test took 150 ms without a message for the end of the work. With the
+request held for 300 ms it fails every time with the same words.
+
+**Mechanism.** The first page finds the control socket, connects and names itself before it asks. All of that is one task that sends no
+message, so to the test a pause of the machine in there looks like a finished page.
+
+**Generalizable rule.** When a test says that something happens, wait for that thing with a long limit. Use a silence only for what must
+not happen, and hold the answer back to see that the test is right.
+
+## 2026-12-28 — The cost in a turn's receipt is the cost of all turns so far
+
+**Evidence.** Three turns against stock Hermes v1.1.1 with a scripted model of a known price. They cost 0.106, 0.318 and 0.105 US dollars.
+The receipts said 0.106, 0.424 and 0.529, and `talaria -p` with a stream of two equal turns prints 0.212 for the second.
+`each_finished_turn_shows_its_own_cost` in `crates/talaria-app/tests/integration/turn_receipts.rs` has three such turns.
+
+**Mechanism.** A receipt has two counts side by side. `usage` belongs to the turn. The tokens and the cost in `result` are read from the agent,
+which adds up since it was built. Both are right in the first turn, so a test with one turn can't tell them apart. After a model
+change or a restart the total starts again, and a difference of two totals is then as wrong as the total.
+
+**Generalizable rule.** Test a figure that a service gives "for this turn" with three turns of different size. Two equal ones can hide a
+total, and one always does.
+
 ## 2026-12-28 — A new message draws the screen even when it changed nothing
 
 **Evidence.** A look at the theme file after a key press found the same text and changed nothing. The screen was drawn once more

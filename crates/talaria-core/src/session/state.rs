@@ -144,6 +144,10 @@ pub struct Usage {
     /// When the prompt cache goes cold, in seconds since 1970: nested `cache_warm_until` or
     /// top-level `prompt_cache_warm_until`. Zero says the cache is cold now.
     pub cache_warm_until: Option<f64>,
+    /// The average length of the session's latest model calls, in seconds: top-level
+    /// `avg_latency_s`, or the nested one, which Hermes rounds more. A whole `session.usage`
+    /// reading without one clears it.
+    pub avg_latency_s: Option<f64>,
 }
 
 /// What the running turn is doing now, for the working row.
@@ -221,6 +225,10 @@ pub struct SessionState {
     pub(crate) status_log: Vec<StatusNote>,
     pub(crate) notices: NoticeStore,
     pub(crate) usage: Usage,
+    /// Whose provider the usage figures belong to.
+    pub(super) usage_owner: super::usage_owner::UsageOwner,
+    /// What the last turn cost. In a box, like `side`.
+    pub(super) turn_costs: Box<super::TurnCosts>,
     pub(crate) todo: Option<TodoState>,
     pub(crate) cursor: ReplayCursor,
     /// Session events applied, with or without a `seq`. Wraps rather than overflows.
@@ -358,6 +366,8 @@ impl SessionState {
             status_log: Vec::new(),
             notices: NoticeStore::default(),
             usage: Usage::default(),
+            usage_owner: Default::default(),
+            turn_costs: Box::default(),
             todo: None,
             cursor: ReplayCursor {
                 replay_epoch: None,
@@ -823,6 +833,17 @@ impl SessionState {
         &self.usage
     }
 
+    /// What the session's last turn cost, and the receipts it is read from.
+    #[must_use]
+    pub fn turn_costs(&self) -> &super::TurnCosts {
+        &self.turn_costs
+    }
+
+    /// What the session's last turn cost, to ask for a receipt and to hand one over.
+    pub fn turn_costs_mut(&mut self) -> &mut super::TurnCosts {
+        &mut self.turn_costs
+    }
+
     /// Checklist, if a `todo.updated` or a snapshot `todo_state` has been seen.
     pub fn todo(&self) -> Option<&TodoState> {
         self.todo.as_ref()
@@ -1063,6 +1084,7 @@ impl SessionState {
         self.suggestion = None;
         self.turn_started_ms = None;
         self.usage.last_turn_tokens = None;
+        self.turn_costs.turn_started();
         self.observed_from_start = false;
         self.tool_events = 0;
         self.seal_all();
