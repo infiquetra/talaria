@@ -120,6 +120,9 @@ mod fleet_notice_count;
 mod fleet_pane_screens;
 #[path = "integration/fleet_pr_column.rs"]
 mod fleet_pr_column;
+#[path = "integration/fleet_view_plan.rs"]
+mod fleet_view_plan;
+
 #[path = "integration/fleet_view_screens.rs"]
 mod fleet_view_screens;
 #[path = "integration/fleet_view_steer.rs"]

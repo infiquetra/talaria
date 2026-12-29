@@ -5,6 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use talaria_core::checklist::Checklist;
 use talaria_core::directory::rows::format_age;
 use talaria_core::fleet::{Accept, FleetRow, Outcome, ParkedAnswer, ParkedCall, RowState};
 use talaria_core::fleet_view::{FleetViewState, glyph, row_detail, title_or_untitled};
@@ -15,7 +16,7 @@ use super::{FleetTheme, Panel, PeekPanel};
 use crate::history::{CellLines, sanitize, sanitize_line, word_wrapped, wrap_lines};
 use crate::live::LiveSection;
 use crate::markdown::{MarkdownTheme, cells::MarkdownCellLines};
-use crate::prompts::PromptStack;
+use crate::prompts::{PromptSection, PromptStack};
 use crate::tool_cell::{Detail, ToolCellLines, ToolRenderOptions, ToolTheme};
 
 /// The line above the panel.
@@ -26,6 +27,9 @@ const CHROME_ROWS: usize = 2;
 const TITLE_CHARS: usize = 40;
 /// Shown when a failed turn left no error text.
 const FAILED_FALLBACK: &str = "Hermes could not finish the turn.";
+
+/// Rows of the latest output that stay before the plan gets a line.
+const OUTPUT_ROWS: usize = 3;
 
 /// How the latest turn ended.
 enum Ended {
@@ -200,6 +204,26 @@ fn render(
                 text.clone()
             };
             put(scratch, &text, header_style, &mut y);
+        }
+    }
+    if let Panel::Session(panel) = &panel
+        && let Some(plan) = plan_line(panel.session, width)
+    {
+        // It takes only a row that nothing else needs.
+        let count = chrome.show_count && count_line(panel.subagents, panel.background).is_some();
+        let footer = if chrome.show_footer {
+            session_footer_rows(panel, row)
+        } else {
+            0
+        };
+        let body = panel
+            .stack
+            .and_then(PromptStack::section)
+            .map_or(OUTPUT_ROWS, |card| {
+                card_of(card, views).height(width_u16(width)).into()
+            });
+        if y + 1 + usize::from(count) + footer + body <= height {
+            put(scratch, &plan, theme.idle, &mut y);
         }
     }
     if chrome.show_count
@@ -478,6 +502,27 @@ fn count_line(subagents: Option<u32>, background: Option<usize>) -> Option<Strin
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
+/// `Plan: 3 of 7 done · Write the tests`, or `None` without a task list.
+fn plan_line(session: &SessionState, width: usize) -> Option<String> {
+    let plan = Checklist::from_state(session.todo()?);
+    let progress = plan.progress()?;
+    let mut line = format!("Plan: {} of {} done", progress.done, progress.total);
+    if let Some(step) = progress.current {
+        line.push_str(" \u{b7} ");
+        line.push_str(&sanitize(&one_line(step)));
+    }
+    Some(cut(&line, width, false))
+}
+
+/// The open card as the peek draws it.
+fn card_of<'a>(card: PromptSection<'a>, views: Option<&ViewStyles>) -> PromptSection<'a> {
+    let card = card.without_key_hints().without_correction();
+    match views {
+        Some(views) => card.with_theme(views),
+        None => card,
+    }
+}
+
 /// `<glyph> <title> · <profile> · <model> · <state word> <age>`.
 fn header_line(row: &FleetRow, now: f64) -> String {
     let word = match row.state {
@@ -533,11 +578,7 @@ fn session_body(
 
     let section = panel.stack.and_then(PromptStack::section);
     if let Some(section) = section {
-        let section = section.without_key_hints().without_correction();
-        let section = match views {
-            Some(views) => section.with_theme(views),
-            None => section,
-        };
+        let section = card_of(section, views);
         let shown = usize::from(section.height(width)).min(room);
         if shown > 0 {
             let area = Rect::new(0, u16::try_from(*y).unwrap_or(0), width, width_u16(shown));

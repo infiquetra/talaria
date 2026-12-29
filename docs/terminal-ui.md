@@ -1322,6 +1322,17 @@ answers nothing and denies nothing: the agent reads it after you have answered. 
 plain text here. The key is not offered for [other vendors' agents](external-agents.md) and
 for a Hermes that cannot steer.
 
+## How far a session is
+
+When a session keeps a task list, its peek in `/fleet` has one line under the title:
+
+```text
+Plan: 1 of 3 done · Write the tests
+```
+
+It has the finished tasks, all tasks and the one in progress. Cancelled tasks are left out of both numbers. The line changes while the session works. A session without a list has no line. When the window is low, this
+line is the first to go, so that a question keeps all its rows.
+
 ## Workflows in the fleet
 
 With a local gateway, Alt+L lists active workflow runs below the sessions. Each

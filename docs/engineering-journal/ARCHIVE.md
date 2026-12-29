@@ -19,6 +19,10 @@ end while a turn runs, and the turn goes on. So Talaria stops the turn first.
 accepts words that a stopped turn never reads. They [come back now](DECISIONS.md#a-steer-is-handed-over-until-the-turn-takes-a-step-and-unread-words-come-back),
 also those of the composer's own steer.
 
+### The last point of I-131. Task progress of a session in the peek
+
+[One line under the title](../terminal-ui.md#how-far-a-session-is). It is drawn only when every other row of the peek has its place.
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
