@@ -235,6 +235,13 @@ pub enum FleetInput {
         /// Seconds since 1970.
         at: f64,
     },
+    /// These sessions finished while Talaria was closed. Only rows at rest change.
+    FinishedMeanwhile {
+        /// Each row, and its last activity by the clock of Hermes.
+        rows: Vec<(RowKey, f64)>,
+        /// Seconds since 1970.
+        at: f64,
+    },
     /// The person ended or archived this session, and Hermes confirmed it.
     PutAway {
         /// Row.
@@ -294,6 +301,9 @@ enum ProbeReason {
     CountRose { before: Option<u64> },
     /// A session first seen at rest, asked for its last turn's outcome.
     FirstSight,
+    /// A session that finished while Talaria was closed. It is done already; only a failure or
+    /// an interrupted turn changes that.
+    Meanwhile,
 }
 
 /// One row and what the rules remember about it.
@@ -1176,6 +1186,9 @@ pub fn update(reg: &mut FleetRegistry, input: FleetInput) -> Vec<FleetEffect> {
         FleetInput::Unsubscribed { key, at: _ } => on_unsubscribed(reg, &key, &mut dirty),
         FleetInput::Foreground { key, at } => on_foreground(reg, key, at, &mut dirty),
         FleetInput::Acknowledge { key, at } => on_acknowledge(reg, &key, at, &mut dirty),
+        FleetInput::FinishedMeanwhile { rows, at } => {
+            on_finished_meanwhile(reg, rows, at, &mut effects, &mut dirty)
+        }
         FleetInput::PutAway { key, archived } => {
             reg.remove_row(&key, &mut dirty);
             reg.put_away.insert(key, archived);
@@ -1883,8 +1896,8 @@ fn on_probed(
         if entry.view.is_some() {
             return;
         }
-        let first_sight = matches!(reason, ProbeReason::FirstSight);
-        if (first_sight || matches!(reason, ProbeReason::CountRose { .. })) && !found_complete {
+        let was_over = matches!(reason, ProbeReason::FirstSight | ProbeReason::Meanwhile);
+        if (was_over || matches!(reason, ProbeReason::CountRose { .. })) && !found_complete {
             return;
         }
         if entry.row.foreground {
@@ -1904,7 +1917,7 @@ fn on_probed(
         };
         let since = entry.row.state_since;
         set_state(entry, state, at);
-        if first_sight {
+        if was_over {
             // The turn finished before anyone was listening: keep Hermes's time, no alert.
             entry.row.state_since = since;
             return;
@@ -2200,6 +2213,43 @@ fn on_foreground(reg: &mut FleetRegistry, key: Option<RowKey>, at: f64, dirty: &
     }
 }
 
+/// Say Done with Hermes's own time, without an alert, and ask how the last turn ended.
+fn on_finished_meanwhile(
+    reg: &mut FleetRegistry,
+    finished: Vec<(RowKey, f64)>,
+    at: f64,
+    effects: &mut Vec<FleetEffect>,
+    dirty: &mut bool,
+) {
+    let FleetRegistry {
+        rows,
+        next_probe_id,
+        ..
+    } = reg;
+    for (key, last_active) in finished {
+        touch(rows, &key, dirty, |entry| {
+            if entry.row.backend != FleetBackend::Hermes
+                || entry.row.state != RowState::Idle
+                || entry.row.foreground
+                || entry.view.is_some()
+                || entry.latest != Some(LiveStatus::Idle)
+                || entry.probe.is_some()
+                || entry.row.outcome.is_some()
+            {
+                return;
+            }
+            entry.row.outcome = Some(Outcome::Unknown);
+            set_state(entry, RowState::Done, last_active.min(at));
+            *next_probe_id += 1;
+            entry.probe = Some((*next_probe_id, ProbeReason::Meanwhile));
+            effects.push(FleetEffect::ProbeOutcome {
+                key: key.clone(),
+                probe_id: *next_probe_id,
+            });
+        });
+    }
+}
+
 fn on_acknowledge(reg: &mut FleetRegistry, key: &RowKey, at: f64, dirty: &mut bool) {
     let Some(entry) = reg.rows.get(key) else {
         return;
@@ -2229,7 +2279,7 @@ fn on_connection_lost(reg: &mut FleetRegistry, dirty: &mut bool) {
                 Some((_, ProbeReason::TurnEnded)) => entry.turn_seen = true,
                 Some((_, ProbeReason::CountRose { before })) => entry.last_live_count = before,
                 Some((_, ProbeReason::FirstSight)) => entry.last_live_count = None,
-                None => {}
+                Some((_, ProbeReason::Meanwhile)) | None => {}
             }
         });
     }

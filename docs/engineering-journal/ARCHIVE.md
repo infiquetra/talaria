@@ -11,8 +11,14 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
-[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
+[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-036. Mark what finished while Talaria was closed
+
+One line at the start [says how many sessions finished](../terminal-ui.md#what-finished-while-talaria-was-closed), and `/resume` and the
+fleet view mark them until they are opened. The time of the last end is kept for each gateway and profile, by the clock of Hermes.
 
 ### I-131. Find a session by words in its messages
 

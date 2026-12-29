@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — The last activity of a session moves while it works, and its word comes late
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, `GET /api/sessions` read while scripted turns ran. When a turn begins, `last_active` is the
+time of its prompt already, and `last_activity_description` is "starting new turn". At rest the word is empty. An end by
+Hermes (`ws_orphan_reap`) and one by a person (`user_exit`) both leave `last_active` as it was. The empty session that each start leaves
+behind has `message_count` 0. `talaria -p` has the source `oneshot`, and `--bg` has `local` with `created_source` "tui". In a second turn that
+began seconds after the first, the row had 3 messages and an empty word while the model still worked on the answer.
+
+**Mechanism.** Hermes writes the word and the time of an activity at most once in 60 seconds for each agent
+(`SESSION_ACTIVITY_HEARTBEAT_MIN_INTERVAL_SECONDS` in `agent/session_activity.py`). So a long turn moves
+`last_active` before it ends, and a turn that begins within a minute of the one before has no word at all.
+
+**Fix.** "Active since" alone never means "finished". Talaria asks for the word too, and takes the state from the fleet where it has one. Without
+the fleet it leaves out a session that worked in its second or later turn when Talaria closed and was active in the last 90 seconds.
+
+**Generalizable rule.** A field that is written at most once a minute can prove that something is busy, but not that it rests. Look in
+the writer for the limit before you read the absence of a value.
+
 ## 2026-12-29 — A search answer does not say how it found a row
 
 **Evidence.** A stock Hermes v1.1.1 in the lab with 155 conversations, asked through `/resume`. "quagga zebra", two words that no message

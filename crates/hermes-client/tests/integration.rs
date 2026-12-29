@@ -76,6 +76,8 @@ mod model_roles_rest;
 mod native_method;
 #[path = "integration/providers_api.rs"]
 mod providers_api;
+#[path = "integration/recent_api.rs"]
+mod recent_api;
 #[path = "integration/reconnect.rs"]
 mod reconnect;
 #[path = "integration/record_file.rs"]

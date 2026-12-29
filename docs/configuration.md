@@ -524,6 +524,7 @@ In the fleet view, a working session whose last activity is older than `quiet_af
 (0 to 86400) shows a muted mark such as `quiet 12m`; 0 turns the mark off. The mark is display
 only: it changes no session state, no order and no notification.
 The [costs](terminal-ui.md#what-the-sessions-have-cost) in the view have no interval: they are read when it opens and after a turn in it has ended.
+At the start the link also tells which sessions still work, so that they are not counted among those that [finished while Talaria was closed](terminal-ui.md#what-finished-while-talaria-was-closed). That line and its marks have no setting.
 Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
 gateway from a profile that the gateway does not serve.
 

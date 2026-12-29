@@ -4,6 +4,30 @@
 
 ## 2026-12-29
 
+### "Finished while Talaria was closed" is a claim about Hermes and about every window
+
+Hermes keeps no time at which a turn ended, and nothing in its answers says what time it is there. Talaria can also be open in several
+windows, and it can be killed.
+
+**Decision.** Talaria says it only when every part of the sentence is true, and says nothing otherwise.
+
+1. **Finished** is a session with a message, active after the kept time, that rests now. It rests when Hermes ended it, or when its row
+   has an empty word for what the agent does and the fleet does not see it at work. Jobs, subagents, chats, single questions, archived
+   ones and those that a person ended are left out: nobody waits for them, or somebody was there.
+2. **One question for each profile, at the start.** `GET /api/sessions` has live and stored sessions in one answer. `session.list` would
+   need two. How a turn ended is asked when the fleet view opens, and only for the marked sessions that are still live.
+3. **The time is the clock of Hermes.** It is the `Date` of that one answer or the newest activity in it, whichever is later, and it goes
+   on by the uptime of this computer. It is never ahead of the truth, so an error counts one too many and never one too few.
+4. **The start writes before it speaks.** If the file can't be written, there is no line and no mark. Otherwise the same line would come
+   at every start. The end writes again, before anything slow. A killed Talaria leaves the time of its start.
+5. **What was in front counts as seen.** `Date` has whole seconds, so the end of the last turn can look later than the end of Talaria. The
+   file keeps the session in front with the latest time that this can have been.
+6. **Closed means that no window is open.** Each window holds a shared lock on a file for its gateway, which the system takes away however
+   the window ends. A window that starts beside another one moves the time and says nothing.
+7. **The mark lives in memory.** It goes when a person opens, peeks, ends or archives the session, and with the program.
+
+**Revisit when** Hermes sends the time at which a turn ended, or says without a delay that a session works.
+
 ### A hit in the messages is a message that Hermes names
 
 `GET /api/sessions/search` answers with ids first, then messages, then titles, in one list. For an id or a title it sends the first prompt

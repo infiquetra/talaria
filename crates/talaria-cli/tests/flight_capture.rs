@@ -195,8 +195,16 @@ fn simultaneous_starts_replace_the_backup_atomically_and_privately() {
             assert!(
                 matches!(
                     entry.file_name().to_str(),
-                    Some("config.toml" | "config.toml.last-good")
-                ),
+                    Some(
+                        "config.toml"
+                            | "config.toml.last-good"
+                            | "last-closed.json"
+                            | "last-closed.json.lock"
+                    )
+                ) || entry.file_name().to_str().is_some_and(|name| {
+                    // One for each gateway, held while a window is open.
+                    name.starts_with("last-closed.json.") && name.ends_with(".open")
+                }),
                 "unexpected file {:?}",
                 entry.path()
             );

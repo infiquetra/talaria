@@ -5931,6 +5931,8 @@ struct StandaloneInfo {
     search_reply: Mutex<Option<Value>>,
     search_seen: Mutex<Vec<String>>,
     search_held: std::sync::atomic::AtomicBool,
+    recent_reply: Mutex<(Value, &'static str)>,
+    recent_seen: Mutex<Vec<String>>,
     doctor: Mutex<DoctorMockState>,
 }
 
@@ -6077,6 +6079,8 @@ impl StandaloneGateway {
             search_reply: Mutex::new(None),
             search_seen: Mutex::new(Vec::new()),
             search_held: std::sync::atomic::AtomicBool::new(false),
+            recent_reply: Mutex::new((json!({"sessions": [], "total": 0}), "")),
+            recent_seen: Mutex::new(Vec::new()),
         });
         lock(&shared).sess.profile_id = info.home.clone();
         let socket = home.join("gateway.sock");
@@ -6343,6 +6347,17 @@ impl StandaloneGateway {
         self.info
             .search_held
             .store(is_held, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Set the newest sessions that `GET /api/sessions` has for the profile `fixture`, and what
+    /// the gateway's clock says. The other profiles have none.
+    pub fn set_recent_sessions(&self, sessions: Value, date: &'static str) {
+        *plain(&self.info.recent_reply) = (json!({ "sessions": sessions }), date);
+    }
+
+    /// The addresses at which the newest sessions were asked for.
+    pub fn recent_requests(&self) -> Vec<String> {
+        plain(&self.info.recent_seen).clone()
     }
 
     /// The addresses that were searched.
@@ -6703,6 +6718,8 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 config_http(stream, info).await;
             } else if head.starts_with("GET /api/sessions/search") {
                 search_http(stream, info).await;
+            } else if head.starts_with("GET /api/sessions?order=recent") {
+                recent_http(stream, info).await;
             } else if head.starts_with("DELETE /api/profiles/")
                 || head.starts_with("PATCH /api/profiles/")
             {
@@ -7414,8 +7431,12 @@ async fn config_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
     );
     let _ = stream.write_all(response.as_bytes()).await;
 }
-/// `GET /api/sessions/search`, behind one unused `native-http` ticket.
-async fn search_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
+/// Read a request up to its body: the connection, the address, and whether it had one unused
+/// `native-http` ticket.
+async fn native_request(
+    stream: TcpStream,
+    info: &StandaloneInfo,
+) -> (BufReader<TcpStream>, String, bool) {
     let mut reader = BufReader::new(stream);
     let mut target = String::new();
     let mut is_allowed = false;
@@ -7436,6 +7457,37 @@ async fn search_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
                 .is_some_and(|ticket| !std::mem::replace(&mut ticket.used, true));
         }
     }
+    (reader, target, is_allowed)
+}
+
+/// `GET /api/sessions` with the newest sessions of a profile.
+async fn recent_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
+    let (reader, target, is_allowed) = native_request(stream, &info).await;
+    let (mut reply, date) = plain(&info.recent_reply).clone();
+    if !target.ends_with("&profile=fixture") {
+        reply = json!({"sessions": [], "total": 0});
+    }
+    plain(&info.recent_seen).push(target);
+    let (status, data) = if is_allowed {
+        (200, reply.to_string())
+    } else {
+        (401, json!({"detail": "Unauthorized"}).to_string())
+    };
+    let date = if date.is_empty() {
+        String::new()
+    } else {
+        format!("Date: {date}\r\n")
+    };
+    let response = format!(
+        "HTTP/1.1 {status} response\r\n{date}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+        data.len(),
+    );
+    let _ = reader.into_inner().write_all(response.as_bytes()).await;
+}
+
+/// `GET /api/sessions/search`, behind one unused `native-http` ticket.
+async fn search_http(stream: TcpStream, info: Arc<StandaloneInfo>) {
+    let (reader, target, is_allowed) = native_request(stream, &info).await;
     plain(&info.search_seen).push(target);
     while info.search_held.load(std::sync::atomic::Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(5)).await;

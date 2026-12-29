@@ -1808,3 +1808,85 @@ fn an_unreadable_entry_that_names_no_session_leaves_every_omitted_session_unknow
     assert_eq!(children(&reg, "late"), (None, None));
     assert!(reg.diagnostics().is_empty());
 }
+
+const FINISHED_AT: f64 = RESTING_AT - 40.0;
+
+fn meanwhile(reg: &mut FleetRegistry, session: &str) -> Vec<FleetEffect> {
+    update(
+        reg,
+        FleetInput::FinishedMeanwhile {
+            rows: vec![(fixture(session), FINISHED_AT)],
+            at: RESTING_AT + 1.0,
+        },
+    )
+}
+
+#[test]
+fn what_finished_while_talaria_was_closed_is_done_without_an_alert() {
+    for (outcome, found_complete, state) in [
+        (Outcome::Completed, true, RowState::Done),
+        (Outcome::Failed, true, RowState::Failed),
+        (Outcome::Unknown, false, RowState::Done),
+    ] {
+        let mut reg = FleetRegistry::new();
+        let _ = rest(&mut reg, "s1", 4);
+        let asked = meanwhile(&mut reg, "s1");
+        assert_eq!(names(&asked), vec!["probe"], "one question, no alert");
+        let row = reg.row(&fixture("s1")).expect("row");
+        assert_eq!((row.state, row.state_since), (RowState::Done, FINISHED_AT));
+        let effects = update(
+            &mut reg,
+            FleetInput::OutcomeProbed {
+                key: fixture("s1"),
+                probe_id: probe_id(&asked),
+                outcome,
+                found_complete,
+                at: RESTING_AT + 5.0,
+            },
+        );
+        assert!(names(&effects).is_empty(), "{:?}", names(&effects));
+        let row = reg.row(&fixture("s1")).expect("row");
+        assert_eq!((row.state, row.outcome), (state, Some(outcome)));
+        assert_eq!(row.state_since, FINISHED_AT, "the time stays Hermes's own");
+        let _ = update(
+            &mut reg,
+            FleetInput::Foreground {
+                key: Some(fixture("s1")),
+                at: RESTING_AT + 6.0,
+            },
+        );
+        let row = reg.row(&fixture("s1")).expect("row");
+        assert_eq!((row.state, row.outcome), (RowState::Idle, None), "opened");
+    }
+}
+
+#[test]
+fn only_a_background_row_at_rest_can_have_finished_meanwhile() {
+    let mut reg = FleetRegistry::new();
+    assert!(meanwhile(&mut reg, "nobody").is_empty());
+    assert!(reg.row(&fixture("nobody")).is_none());
+
+    let _ = rest(&mut reg, "s1", 4);
+    let works = FleetInput::Liveness {
+        profile: "fixture".into(),
+        request: 3,
+        items: vec![live("s1", LiveStatus::Working, 5)],
+        malformed: 0,
+        at: RESTING_AT,
+    };
+    let _ = update(&mut reg, works);
+    assert!(meanwhile(&mut reg, "s1").is_empty());
+    let row = reg.row(&fixture("s1")).expect("row");
+    assert_eq!(row.state, RowState::Working);
+
+    let mut reg = FleetRegistry::new();
+    let _ = rest(&mut reg, "s1", 4);
+    let front = FleetInput::Foreground {
+        key: Some(fixture("s1")),
+        at: RESTING_AT,
+    };
+    let _ = update(&mut reg, front);
+    assert!(meanwhile(&mut reg, "s1").is_empty());
+    let row = reg.row(&fixture("s1")).expect("row");
+    assert_eq!(row.state, RowState::Idle);
+}
