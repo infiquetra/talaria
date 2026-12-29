@@ -179,6 +179,8 @@ mod effort_scale;
 mod failure_card;
 #[path = "integration/fleet_attention.rs"]
 mod fleet_attention;
+#[path = "integration/fleet_cost.rs"]
+mod fleet_cost;
 #[path = "integration/fleet_external_seam.rs"]
 mod fleet_external_seam;
 #[path = "integration/fleet_queue.rs"]

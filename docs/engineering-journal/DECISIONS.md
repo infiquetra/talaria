@@ -34,6 +34,24 @@ the person pressed the key in the conversation where they see it run. The fleet 
 
 **Revisit when** Hermes says in an event that a steer was read or dropped.
 
+### A cost in the fleet is shown only when Hermes stands by it
+
+**Decision.** A session that Talaria has open reports its own cost. Every other row takes it from `GET /api/sessions` of the dashboard,
+because no form of `session.list` has it. [`cost.rs`](../../crates/talaria-core/src/fleet/cost.rs) holds the rules.
+
+- **A sum counts only with a status or a source**, as in Hermes itself. A route without prices has the sum `0.0` and no status,
+  and after a change from a priced to an unpriced model the sum lacks a part and the status is `unknown`. Both stay empty.
+- **`included` shows `incl.`**, or the sum when an earlier part of the session had a price.
+- **The number of the session itself wins** over a list that was asked for before it, and over a smaller one: a cost only grows.
+- **No timer.** The list is read when the view opens and one second after a turn in it has ended, so ends close together are one read.
+  No session is attached for a number.
+
+**A gateway without the route or the fields** shows the view as before, without a notice, and isn't asked again until the view opens anew.
+
+**Known gap.** The list has the 100 sessions that were active last. An older live session stays empty.
+
+**Revisit when** `session.list` or an event has the cost.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first

@@ -1333,6 +1333,16 @@ Plan: 1 of 3 done · Write the tests
 It has the finished tasks, all tasks and the one in progress. Cancelled tasks are left out of both numbers. The line changes while the session works. A session without a list has no line. When the window is low, this
 line is the first to go, so that a question keeps all its rows.
 
+## What the sessions have cost
+
+From 100 columns on, `/fleet` has a column with the cost of each session, also of those that another program opened. The
+numbers are estimates of Hermes. `incl.` means that a plan pays, so a request has no price of its own. Nothing in the column means that
+Hermes doesn't know the cost, for example because the last model of the session has no known price. It never
+means free.
+
+Talaria asks for the costs when you open the view, and again after a turn in it has ended: one request for each profile, about
+its 100 most recently active sessions. Nothing is asked while the view is closed.
+
 ## Workflows in the fleet
 
 With a local gateway, Alt+L lists active workflow runs below the sessions. Each

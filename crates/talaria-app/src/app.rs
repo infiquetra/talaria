@@ -7,6 +7,8 @@
 
 mod approval_news;
 pub mod choice;
+mod fleet_costs;
+pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
 mod old_conversation;
 mod prompt_skills;
@@ -1576,6 +1578,8 @@ pub struct AppState {
     peek_subagent_key: Option<RowKey>,
     /// The foreground reply the overlay sent: its submission id and row.
     fleet_fg_reply: Option<(String, RowKey)>,
+    /// The reads of costs for the overlay.
+    fleet_costs: Box<fleet_costs::FleetCosts>,
     /// What the overlay's steer key learned, across openings.
     fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
@@ -1968,6 +1972,7 @@ impl AppState {
             peek_frame: None,
             peek_subagent_key: None,
             fleet_fg_reply: None,
+            fleet_costs: Box::default(),
             fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
@@ -2962,6 +2967,8 @@ pub enum AppMessage {
         ticket: OpTicket,
         events: Vec<Event>,
     },
+    /// Costs for the overlay, or the end of the wait before they are read.
+    FleetCosts(Option<Vec<ProfileCosts>>),
     /// The answer to words that the overlay handed to the turn in front.
     FleetSteered {
         key: RowKey,
@@ -3411,6 +3418,8 @@ pub enum AppEffect {
     ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
+    /// Read the costs of these profiles for the overlay, or wait a moment for more of them.
+    FleetCosts(Option<BTreeSet<String>>),
     /// Hand words of the overlay to the running turn of the session in front.
     FleetSteer {
         key: RowKey,
@@ -5977,6 +5986,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.fleet_snapshot = Some(Arc::clone(snapshot));
                 if state.fleet.is_some() {
                     effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
+                    effects.extend(fleet_costs::look(state));
                 }
             }
             // The hub reads the same notice for the counters, the alerts and the quiet
@@ -6397,6 +6407,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::FleetCosts(None) => fleet_costs::waited(state),
+        AppMessage::FleetCosts(Some(answers)) => fleet_costs::answered(state, answers),
         AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
         AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
         AppMessage::CorrectionSubmitDone {
@@ -23394,6 +23406,7 @@ fn apply<S: Screen>(
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
             }
+            AppEffect::FleetCosts(profiles) => fleet_costs::spawn(executor, state, profiles),
             AppEffect::FleetSteer { key, effect } => {
                 let call = fleet_steer::call(state, &key, effect);
                 executor.send_later(async move {
@@ -25334,6 +25347,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
             .map_or(0.0, |snapshot| snapshot.as_of);
         state.fleet = Some(FleetViewState::new(fleet_foreground_key(state), now));
         fleet_steer::opened(state);
+        fleet_costs::restart(state);
     }
     let mut effects = match state.fleet_snapshot.clone() {
         Some(snapshot) => fleet_input(state, fleet_snapshot_input(&snapshot)),
@@ -25343,6 +25357,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         view.take_frame();
     }
     refresh_fleet_warning_count(state);
+    effects.extend(fleet_costs::look(state));
     effects.push(AppEffect::Redraw);
     effects
 }
@@ -25925,6 +25940,7 @@ fn close_overlay(state: &mut AppState) -> Vec<AppEffect> {
         return Vec::new();
     };
     fleet_steer::closed(state, &view);
+    fleet_costs::restart(state);
     state.client_voice_drafts.clear();
     if let Some(pr) = state.review_pr.as_ref() {
         pr.want(crate::review::PrDemand::Fleet(false));

@@ -40,6 +40,7 @@ pub mod replay;
 pub mod replay_source;
 pub mod rest;
 pub mod rpc;
+pub mod session_costs_api;
 pub mod ticket;
 pub mod voice_api;
 

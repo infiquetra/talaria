@@ -23,6 +23,11 @@ also those of the composer's own steer.
 
 [One line under the title](../terminal-ui.md#how-far-a-session-is). It is drawn only when every other row of the peek has its place.
 
+### Part of I-056. Cost of sessions that this Talaria did not open
+
+[A column of the fleet view](../terminal-ui.md#what-the-sessions-have-cost), filled from
+[the list of the dashboard](DECISIONS.md#a-cost-in-the-fleet-is-shown-only-when-hermes-stands-by-it).
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the

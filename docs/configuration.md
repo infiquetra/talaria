@@ -522,6 +522,7 @@ timings and ignores `enabled`; its JSON is [`talaria.fleet.v1`](formats/fleet-li
 In the fleet view, a working session whose last activity is older than `quiet_after_s` seconds
 (0 to 86400) shows a muted mark such as `quiet 12m`; 0 turns the mark off. The mark is display
 only: it changes no session state, no order and no notification.
+The [costs](terminal-ui.md#what-the-sessions-have-cost) in the view have no interval: they are read when it opens and after a turn in it has ended.
 Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
 gateway from a profile that the gateway does not serve.
 

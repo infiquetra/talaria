@@ -19,6 +19,19 @@ was in no request. `a_request_that_hermes_adds_behind_the_answer_has_the_words` 
 **Generalizable rule.** An acknowledgement says who holds the message, not who has read it. Keep the words until something happens that
 is only possible after they were read, and record the real frames before deciding what that something is.
 
+## 2026-12-29 — A cost of `0.0` in the session list of Hermes can mean "no price known"
+
+**Evidence.** Stock Hermes v1.1.1, `GET /api/sessions?order=recent&limit=100`. A session on a route without prices has
+`estimated_cost_usd: 0.0` with `cost_status: null`. A session that went from a priced to an unpriced model has the sum of the first part
+with `cost_status: "unknown"`. A plan has `0.0`, `included` and the source `none`.
+`only_a_sum_with_a_status_or_a_source_is_a_number` in
+[`fleet_cost.rs`](../../crates/talaria-core/tests/integration/fleet_cost.rs) holds these cases.
+
+**Mechanism.** One row has one sum over all models and the status of the last one.
+
+**Generalizable rule.** Read a number together with the field that says how it came about. Without that field, a zero is not a
+measurement.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right
