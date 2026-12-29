@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{Event, KeyCode};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use talaria_tui::terminal::{spawn_input, terminal_size};
+use talaria_tui::terminal::{TerminalGuard, spawn_input, terminal_size};
 
 const LIMIT: Duration = Duration::from_secs(20);
 const CHILD: &str = "TALARIA_TEST_RESIZE_READER";
@@ -50,7 +50,7 @@ fn reader() {
     let Ok(order) = std::env::var(CHILD) else {
         return;
     };
-    crossterm::terminal::enable_raw_mode().expect("raw mode");
+    let _guard = TerminalGuard::acquire().expect("raw mode");
     let (sender, events) = mpsc::channel();
     let input = spawn_input(move |event| sender.send(event).is_ok()).expect("a terminal");
     say("READY");
