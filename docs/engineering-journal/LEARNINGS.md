@@ -2,6 +2,36 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A prompt that Hermes took right before a stop still runs
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a second client that sends one prompt, and a stop 0 to 110 ms later: with SIGTERM to a cold
+session, to a warm one and beside a running turn of another session, and with Hermes's own request for a restart. 49 prompts were
+answered with `queued`. In all 49 the model was asked exactly once. 29 of them had the status `started` in the first snapshot after the
+restart and ran then, without a new request. Of 92 prompts that came too late, 14 got `runtime_draining` and the others no answer. None of
+those was stored or run.
+
+**Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
+together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
+of it, and that can have another form.
+
+## 2026-12-29 — One wait can report two things, and the event library reads one
+
+**Evidence.** `resize_reader` in `crates/talaria-tui/tests/integration/` changes the size of a pseudo-terminal and types a key while the
+reader is paused, so that both are there at its next look. With the key first, the reader got the key and no size within 20 seconds.
+With the size first, it got the size and no key, until something else was typed.
+
+**Mechanism.** `crossterm` 0.29 asks one `poll` about the terminal and the pipe of the signal, and returns with the first event that it can
+make. Its usual reader is edge-triggered, so what it did not read is not reported again until something new arrives. The reader
+behind the feature `use-dev-tty` is level-triggered and reports it at the next look.
+
+**Fix.** That feature, and one look at the size each time the reader wakes. See
+[DECISIONS.md](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+**Generalizable rule.** When a library hides a wait on several sources, test the case in which two are ready at once, and read the state
+itself where a lost event would leave it wrong.
+
 ## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another

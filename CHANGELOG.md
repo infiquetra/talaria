@@ -12,6 +12,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
+- The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
+- A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.
 - [See what Hermes has learned, and correct it](docs/terminal-ui.md#what-hermes-has-learned): the new tab "Learned" in `/memory-settings` lists the skills and memories that Hermes keeps, newest first. Enter shows one in full, `e` opens it in your editor, and `d` removes a memory or archives a skill after asking. If a background review changed the entry meanwhile, nothing is sent: you see both versions, or that the entry is gone, and your text is kept. No text of this tab is recorded. After a background review, a line in the chat names the tab.
 - Your own status command now gets [the cost of the last turn, your plan's allowance, the cache, the context and how long the model's calls take](docs/formats/status-line.md#what-the-command-receives). The cost says whether it is an estimate, and it is `null` when it is not known, never 0. The document has version 3. The older fields stay as they were, so a command that accepts "2 or higher" needs no change, and one that accepts only 2 has to accept 3. Talaria asks Hermes for the cost once after each turn, only while a status command is set, and nothing waits for the answer.
 - [Go on with an old conversation of Claude Code or Codex](docs/coming-from-other-agents.md#go-on-with-an-old-conversation): press S in the session picker to see them, read the end of one, and copy the whole conversation into a new Hermes session. Talaria asks once and shows the number of turns, the size, the folder and the profile first. No prompt is sent. When you write to a conversation that Hermes imported read-only, your message stays in the prompt box and Talaria offers the same way on. Needs a gateway with import.
@@ -67,6 +70,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A change of the window's size that came together with a key press could stay unseen until the next key. The screen now always takes the new size.
+- A prompt sent while the connection to Hermes was gone no longer says that Hermes refused it. A slash command that did not run for that reason is back in the empty input box.
 - `approvals: …` in the status line is true again within seconds when the mode of the profile is [changed somewhere else](docs/terminal-ui.md#when-approvals-change-somewhere-else): in another window, in Hermes Desktop, with `hermes config set` or by hand. Before, it could say `smart` or `manual` until the end of the next turn while Hermes no longer asked. A change to `off` from outside also gives one line in the conversation, and `/permissions log` names each such change.
 - When your administrator manages the approval mode, `/permissions` says so. Before, it said that the connection may not change settings.
 

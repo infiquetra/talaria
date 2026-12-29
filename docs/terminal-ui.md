@@ -106,6 +106,9 @@ who sent it: `check the build · from build-bot`. Another window of Talaria show
 `from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
 the name is cut first and then the time it has waited. The name is what the program calls itself.
 
+While Hermes restarts, a prompt stands in the same place with the words `waits for Hermes to come back`. See
+[When Hermes restarts](guide.md#when-hermes-restarts).
+
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press
 another key or paste again. Pause briefly and press Enter again to submit.

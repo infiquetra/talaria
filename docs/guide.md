@@ -72,6 +72,17 @@ Type `/` to see every command: Talaria's first, with the ones you run most at th
 
 To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
 
+### When Hermes restarts
+
+You can go on typing while Hermes restarts. A prompt that Hermes can't take now stays above the input box, marked "waits for Hermes to come back". Talaria sends it once when its session is connected again, with its pictures and pastes. Several prompts go one after the other, in the order you typed them. Up to ten can wait.
+
+- **It belongs to its session.** If you switch to another session meanwhile, the prompt still goes to the one you typed it for.
+- **Esc takes it back.** The newest prompt goes into the empty input box, where you can change it, and it isn't sent. If something else is in the box, send or clear that first. The key that selects a queued prompt, Alt+Up, does the same.
+- **After two minutes it comes back by itself.** One line says so, and nothing is sent later. If you have typed something else, the prompt goes into the prompt history instead: press Up in the empty box to get it. The same happens when you quit Talaria. If you don't keep a [prompt history](configuration.md), the last lines on the screen have the text.
+- **A prompt never runs twice.** Sometimes the connection breaks before Hermes confirms a prompt. It then waits too, and Talaria asks Hermes about that very prompt. Until Hermes has answered you can't take it back, because it may have run already.
+
+Commands that start with `/` are not repeated, because they can mean something else a minute later. The line goes back into the empty input box. A picture that you paste while Hermes is away is not taken, and a line says so.
+
 ### What Hermes has learned
 
 Hermes keeps memories and skills from your conversations. `/memory-settings`, then Tab, opens [Learned](terminal-ui.md#what-hermes-has-learned), which lists them. Enter shows the whole text, `e` corrects it in your editor, and `d` removes it after a question. A memory is gone for good. A skill goes to Hermes's archive, and `hermes curator restore <name>` brings it back.
@@ -271,6 +282,10 @@ For a regression test, run `talaria flight to-fixture --last --around-error --ou
 | talaria: the gateway never discovered a profile named <name> | The requested profile is not served. | Check its name and gateway configuration. |
 | `talaria: no earlier session found for this folder.` | Continue found no session for this folder. | Start a session or choose one with resume. |
 | `Talaria could not read ~/.talaria/config.toml (line <line>, column <column>): <message>. Using the default settings.` | The file has a syntax error; defaults are used. | Fix the line and restart. |
+| `<prompt> · waits for Hermes to come back` | Hermes is away. The prompt is sent once when its session is connected again. | [Wait, or press Esc to take it back.](#when-hermes-restarts) |
+| `<prompt> · waits for Hermes to confirm it` | The connection broke before Hermes confirmed the prompt. | Wait. Talaria asks Hermes about it. |
+| `Hermes did not come back within two minutes, so this prompt was not sent.` | The prompt is in the input box, or in the prompt history when something else is in the box. | Check Hermes, then send it again. |
+| `Hermes did not confirm this prompt, so it may have run: <prompt>` | Hermes stayed away after the prompt was sent. | Look at the conversation first. Up in the empty input box brings the prompt back. |
 | `Hermes does not know /<name>. Type / to see the commands you can use.` | The slash command is not available. | Type `/` to see the palette. |
 | FAIL  Profiles        the gateway never discovered a profile named <name> | The doctor found the gateway, but the profile is not served. | `Fix: Create the profile, or check the name with hermes profile list.` |
 
