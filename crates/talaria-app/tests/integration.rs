@@ -341,6 +341,9 @@ mod prompt_history;
 #[path = "integration/prompt_skills.rs"]
 mod prompt_skills;
 
+#[path = "integration/prompt_waits.rs"]
+mod prompt_waits;
+
 #[path = "integration/prompts_props.rs"]
 mod prompts_props;
 

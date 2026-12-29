@@ -2,6 +2,52 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A prompt that Hermes took right before a stop still runs
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a second client that sends one prompt, and a stop 0 to 110 ms later: with SIGTERM to a cold
+session, to a warm one and beside a running turn of another session, and with Hermes's own request for a restart. 49 prompts were
+answered with `queued`. In all 49 the model was asked exactly once. 29 of them had the status `started` in the first snapshot after the
+restart and ran then, without a new request. Of 92 prompts that came too late, 14 got `runtime_draining` and the others no answer. None of
+those was stored or run.
+
+**Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
+together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
+of it, and that can have another form.
+
+## 2026-12-29 — A wait that is cut to whole milliseconds does not sleep at its end
+
+**Evidence.** Talaria with an open session, nobody typing, a debug build, three times ten seconds of `/proc/<pid>/stat`: 330, 350
+and 350 milliseconds of processor time while the library waited itself, and 50, 50 and 60 since Talaria does. Both woke about 45 times a
+second.
+
+**Mechanism.** `crossterm` with `use-dev-tty` waits in a loop until its time is really over. `filedescriptor::poll` hands the rest of the
+time to the system in whole milliseconds, so a rest below one millisecond is a wait of zero, and the loop spins until it is over. The same
+number of wake-ups, the same screen, and no test of behaviour sees it.
+
+**Fix.** Talaria waits itself and gives the library 0.2 milliseconds when it has a reason to ask. `resize_reader` measures the processor
+time of a reader that nobody types for.
+
+**Generalizable rule.** After a change of what an idle program waits in, compare its processor time with the version before, not only
+its wake-ups and its frames.
+
+## 2026-12-29 — One wait can report two things, and the event library reads one
+
+**Evidence.** `resize_reader` in `crates/talaria-tui/tests/integration/` changes the size of a pseudo-terminal and types a key while the
+reader is paused, so that both are there at its next look. With the key first, the reader got the key and no size within 20 seconds.
+With the size first, it got the size and no key, until something else was typed.
+
+**Mechanism.** `crossterm` 0.29 asks one `poll` about the terminal and the pipe of the signal, and returns with the first event that it can
+make. Its usual reader is edge-triggered, so what it did not read is not reported again until something new arrives. The reader
+behind the feature `use-dev-tty` is level-triggered and reports it at the next look.
+
+**Fix.** That feature, and one look at the size each time the reader wakes. See
+[DECISIONS.md](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+**Generalizable rule.** When a library hides a wait on several sources, test the case in which two are ready at once, and read the state
+itself where a lost event would leave it wrong.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right

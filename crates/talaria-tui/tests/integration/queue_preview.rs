@@ -5,11 +5,16 @@
 
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
+use talaria_core::queue::waiting::{WaitingRow, WaitingView, WaitsFor};
 use talaria_core::queue::{
     AdmissionId, Controls, QueueView, QueuedRow, RowStatus, SubmissionId, WaitingAge,
 };
 use talaria_tui::history::sanitize;
-use talaria_tui::queue::{composer_title, render_indicator, render_preview};
+use talaria_tui::keys::KeyMap;
+use talaria_tui::queue::{
+    QueueKeyLabels, composer_title, render_indicator, render_preview, render_waiting,
+};
+use talaria_tui::theme::surfaces::ViewStyles;
 use vt100::Callbacks;
 
 struct TitleGrab(String);
@@ -41,6 +46,7 @@ fn row(id: &str, text: &str, seq: i64) -> QueuedRow {
 fn view(rows: Vec<QueuedRow>, selected: Option<usize>, paused: bool, running: bool) -> QueueView {
     QueueView {
         waiting_ages: Default::default(),
+        sent_by: Default::default(),
         rows,
         steering: Vec::new(),
         selected,
@@ -218,7 +224,7 @@ fn hint_line_shortens() {
 #[test]
 fn held_outside_selection_explains_release_with_the_active_keys() {
     use talaria_tui::keys::KeyMap;
-    use talaria_tui::queue::{QueueKeyLabels, render_preview_with_keys};
+    use talaria_tui::queue::render_preview_with_keys;
 
     let (rebound, warnings) = KeyMap::from_entries(&std::collections::BTreeMap::from([
         ("queue_select".into(), vec!["alt+u".into()]),
@@ -264,7 +270,7 @@ fn held_outside_selection_explains_release_with_the_active_keys() {
 
 #[test]
 fn held_preview_keeps_the_command_when_shortcuts_are_unbound() {
-    use talaria_tui::queue::{QueueKeyLabels, render_preview_with_keys};
+    use talaria_tui::queue::render_preview_with_keys;
 
     let keys = QueueKeyLabels {
         select: None,
@@ -455,4 +461,166 @@ fn waiting_age_wording_at_operator_screen_sizes() {
         assert_eq!(rows[..3], expected);
         assert!(rows[3..].iter().all(String::is_empty));
     }
+}
+
+/// The first line of a preview without its label, for a row that another program sent.
+fn sent_row(text: &str, sender: &str, minutes: Option<u64>, width: u16) -> String {
+    let mut shown = view(
+        vec![row("own", "mine", 1), row("theirs", text, 2)],
+        None,
+        false,
+        true,
+    );
+    shown
+        .sent_by
+        .insert(AdmissionId("theirs".into()), sender.to_owned());
+    if let Some(minutes) = minutes {
+        let minimum = false;
+        shown.waiting_ages.insert(
+            AdmissionId("theirs".into()),
+            WaitingAge { minutes, minimum },
+        );
+    }
+    let lines = render_preview(&shown, width, false);
+    assert!(!lines_text(&lines[..1]).contains("from"));
+    lines_text(&lines[1..2])
+}
+
+#[test]
+fn a_row_of_another_program_names_it() {
+    for width in [60, 120] {
+        assert_eq!(
+            sent_row("Check the nightly build", "build-bot", None, width),
+            "Check the nightly build · from build-bot"
+        );
+        assert_eq!(
+            sent_row("Check the nightly build", "talaria", Some(3), width),
+            "Check the nightly build · from talaria · waiting 3m"
+        );
+    }
+    assert_eq!(
+        sent_row("One\nTwo", "build-bot", None, 60),
+        "One (+1 lines) · from build-bot"
+    );
+}
+
+#[test]
+fn the_name_gives_way_before_the_age_and_both_before_the_prompt() {
+    let text = "Check the nightly build and say what broke";
+    let long = "a-program-with-a-long-name";
+    assert_eq!(
+        sent_row(text, long, Some(3), 120),
+        format!("{text} · from {long} · waiting 3m")
+    );
+    // 60 columns: the prompt and its age fit, the name does not.
+    assert_eq!(
+        sent_row(text, long, Some(3), 60),
+        format!("{text} · waiting 3m")
+    );
+    // Without an age the first letters of the name fit.
+    assert_eq!(
+        sent_row(text, long, None, 60),
+        format!("{text} · from a-program…")
+    );
+    // Very narrow: the prompt stays.
+    assert_eq!(
+        sent_row(text, long, Some(3), 24),
+        "Check the nightly build…"
+    );
+}
+
+#[test]
+fn the_name_of_a_program_is_shown_as_plain_text() {
+    let shown = sent_row("Hello", "evil\u{1b}[31m\nname", None, 120);
+    assert!(
+        !shown.contains('\u{1b}') && !shown.contains('\n'),
+        "{shown:?}"
+    );
+}
+
+fn waiting_rows(view: &WaitingView, width: u16) -> Vec<String> {
+    let keys = QueueKeyLabels::from_keymap(&KeyMap::defaults());
+    let lines = render_waiting(view, width, &keys, &ViewStyles::default());
+    for line in &lines {
+        assert!(line.width() <= usize::from(width), "{line:?}");
+    }
+    lines
+        .iter()
+        .map(|line| lines_text(std::slice::from_ref(line)))
+        .collect()
+}
+
+fn waits(text: &str, waits_for: WaitsFor) -> WaitingRow {
+    WaitingRow {
+        text: text.to_owned(),
+        waits_for,
+        can_go_back: waits_for == WaitsFor::Hermes,
+    }
+}
+
+#[test]
+fn prompts_that_wait_say_so_and_the_newest_names_the_key() {
+    let mut view = WaitingView {
+        rows: vec![
+            waits("look at the harbor", WaitsFor::Hermes),
+            waits("then at the lighthouse", WaitsFor::Hermes),
+        ],
+        elsewhere: 0,
+        turn_running: false,
+    };
+    for width in [100, 120] {
+        assert_eq!(
+            waiting_rows(&view, width),
+            [
+                "look at the harbor · waits for Hermes to come back",
+                "then at the lighthouse · waits for Hermes to come back · esc takes it back",
+            ]
+        );
+    }
+    // Esc ends the turn while one runs, so the row names the other key.
+    view.turn_running = true;
+    let rows = waiting_rows(&view, 120);
+    assert!(!rows[1].contains("esc"), "{rows:?}");
+    assert!(rows[1].ends_with("takes it back"), "{rows:?}");
+}
+
+#[test]
+fn narrow_rows_keep_the_prompt_and_what_it_waits_for() {
+    let view = WaitingView {
+        rows: vec![
+            waits(
+                "Check the nightly build and say what broke in it\nand why",
+                WaitsFor::Hermes,
+            ),
+            waits("And the one before", WaitsFor::Receipt),
+        ],
+        elsewhere: 2,
+        turn_running: false,
+    };
+    assert_eq!(
+        waiting_rows(&view, 60),
+        [
+            "Check the nightl… (+1 lines) · waits for Hermes to come back",
+            "And the one before · waits for Hermes to confirm it",
+            "2 prompts for other sessions wait for Hermes to come back",
+        ]
+    );
+    assert_eq!(
+        waiting_rows(&view, 40)[..2],
+        [
+            "Check the nightly bu… · waits for Hermes",
+            "And the one before · not confirmed",
+        ]
+    );
+}
+
+#[test]
+fn nothing_that_waits_takes_no_line_and_text_is_plain() {
+    assert!(waiting_rows(&WaitingView::default(), 80).is_empty());
+    let view = WaitingView {
+        rows: vec![waits("one\u{1b}[31mred", WaitsFor::Hermes)],
+        elsewhere: 0,
+        turn_running: false,
+    };
+    assert!(!waiting_rows(&view, 80)[0].contains('\u{1b}'));
 }

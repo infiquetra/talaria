@@ -33,7 +33,7 @@ the more used command first among those. That order holds for Talaria's commands
 Hermes's together, before and after Hermes answers. On a terminal at least 80 columns wide
 each match shows its source at the right edge; narrower terminals leave the source out.
 Page Up and Page Down move by the commands on screen, so no command falls between two
-pages.
+pages. What [this gateway does not run](#commands-that-this-gateway-does-not-run) comes last.
 
 `/help` opens the key sheet at Talaria's slash commands and sends nothing to Hermes.
 `/help hermes` shows Hermes's own command list, and `/help skills` or any other argument
@@ -100,6 +100,14 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `queue_select` or `composer_steer` under [`[keys]`](configuration.md), or use
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
+
+Another program, or another Talaria window, can put a prompt into the same queue. Its row says
+who sent it: `check the build · from build-bot`. Another window of Talaria shows as
+`from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
+the name is cut first and then the time it has waited. The name is what the program calls itself.
+
+While Hermes restarts, a prompt stands in the same place with the words `waits for Hermes to come back`. See
+[When Hermes restarts](guide.md#when-hermes-restarts).
 
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press
@@ -356,6 +364,13 @@ Four things to know:
 - A prompt that Hyper sends loads no other skill. Talaria says so when you send it.
 - A skill that has the name of a Hermes command, such as `review`, is not in the list.
   `/skill review` at the start of a message runs it.
+
+## Commands that this gateway does not run
+
+Hermes lists some commands that work only in its own terminal program, such as `/history` and `/save`.
+They stand after the others in their group, and after the other matches when you search. On a terminal at least 80 columns wide they
+have the mark `not available here`; on a narrower one they are only dimmed. You can still type one in full. Hermes
+then says what to use instead. `/new` starts a new session, as `/clear` does.
 
 ## Settings in the slash list
 

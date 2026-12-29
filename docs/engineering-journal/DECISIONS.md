@@ -4,6 +4,64 @@
 
 ## 2026-12-29
 
+### A prompt that waits for Hermes is sent at most once, and its id decides it
+
+A restart of Hermes takes 20 to 40 seconds. A prompt that was sent in that time came back as "Hermes refused the prompt
+(not_connected)", although nobody had refused anything.
+
+**Decision.** A prompt that Hermes can't take now waits, and is sent when its session is attached again.
+
+1. **The submission id decides, not the text and not the clock.** A prompt gets its id once and keeps it. Hermes stores one admission for
+   each id and answers a second request with the first one's receipt, so a prompt without a receipt is settled by sending the same request
+   again. That is safe whether Hermes has it, has run it, or has never seen it. A row of the queue with that id settles it too.
+2. **One rule for "never left" and "no receipt".** Both wait. The difference is only in what may come back: a text that may have run never
+   goes into the input box, where Enter would send it under a new id. It goes into the prompt history, with a line that says so.
+3. **It belongs to the session it was typed for.** The next one of a session leaves when Hermes has answered the one before, so the order
+   holds. If the session can't be opened any more, the text goes back to the person.
+4. **Two minutes for each prompt, then nothing is sent later.** A prompt that runs an hour later answers a question that nobody has any more.
+5. **One time for the next look, and none while nothing waits.** It is the earliest of the deadlines and, while the connection is up, of the
+   next try. `runtime_draining` with a connection that stays is tried every ten seconds.
+6. **Commands are not repeated.** `/undo` or `/goal` can mean something else after a restart. The line goes back into the empty box.
+   A command that Talaria runs itself and that needs Hermes does not even start while Hermes is away. So there is one place for all of
+   them, and none can run and be in the box too.
+7. **What comes back by itself stays together.** The next prompt goes below one that came back before it, while nobody has touched that.
+
+The rules are in [`waiting.rs`](../../crates/talaria-core/src/queue/waiting.rs) of the core, without a clock and without a connection. What
+the application does with them is in [its own `waiting.rs`](../../crates/talaria-app/src/app/waiting.rs).
+
+**Rejected.** Look for the text in the conversation that Hermes sends after the restart: two prompts can say the same, and Hermes joins
+prompts that waited together into one message. Keep the prompts over a restart of Talaria: what was typed for a conversation in front
+would then be sent into one that nobody looks at. Say that Hermes lost a prompt when its receipt says `completed` and no message has
+its text: the same is true of one that ran and was undone, so the sign is not certain.
+
+**Known limit.** A prompt for a session of another profile leaves when that profile is in front again, because each connection has one
+profile. If that takes more than two minutes, the text goes back to the person.
+
+**Revisit when.** Hermes stores prompts for a client that is away, or changes what it answers to an id that it has.
+
+### The reader of keys compares the size of the window itself
+
+`crossterm` waits for keys and for the signal of a new size at once. When both were there, its usual reader returned with the first and
+lost sight of the other: a new size stayed unseen, or a key waited for the next one.
+
+**Decision.** Three things together.
+
+1. The program is built with the library's other reader, the feature `use-dev-tty`. It asks again for what it has not read, so neither
+   waits. It reads the same terminal, and brings in one small crate that the tests had already.
+2. Each time the reader of keys wakes, it asks the system for the size, which is one call. If that is not the size it saw last, it sends the
+   change itself, and drops the report of the library that can follow, so a change is handled once. This is for a change that brings no
+   signal, such as one while a shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the
+   first look afterwards finds the new size. A size that can't be read changes nothing.
+3. The wait of 25 milliseconds is ours, on standard input. The library is asked only when something is there to read, for a few looks after
+   each of its events, because it can hold more of them, and four times a second for a signal without a new size, with which a terminal asks
+   to be drawn again. Left to wait itself, that reader goes round without sleeping for the last part of a millisecond of every wait,
+   [which cost six times the processor time](LEARNINGS.md#2026-12-29--a-wait-that-is-cut-to-whole-milliseconds-does-not-sleep-at-its-end).
+
+**Rejected.** A signal handler of our own: two in one program, and the key would still wait. The size at each frame: a change without a
+frame would stay unseen, and an idle screen draws none.
+
+**Revisit when.** The library's usual reader reads all that one wait reports. That is not so on its main branch today.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first

@@ -56,7 +56,8 @@ pub struct PaletteRow {
     pub description: String,
     /// Provenance. `None` for a header, hint, or status row.
     pub source: Option<CommandSource>,
-    /// The bare form was refused on this connection.
+    /// This gateway does not run it: Hermes says so, or the bare form was refused on this
+    /// connection.
     pub refused: bool,
     /// The command takes an argument.
     pub takes_argument: bool,
@@ -369,6 +370,12 @@ fn local_named<'a>(local: &'a LocalCommandTable, name: &str) -> Option<&'a Local
     })
 }
 
+/// The command of Talaria that answers to `name`: by its own name, or because it does here what
+/// this gateway refuses.
+fn named_here<'a>(ctx: &PaletteContext<'a>, name: &str) -> Option<&'a LocalCommand> {
+    local_named(ctx.local, name).or_else(|| local_named(ctx.local, ctx.catalog?.done_here(name)?))
+}
+
 fn hidden_when_browsing(entry: &CatalogEntry) -> bool {
     matches!(
         entry.source,
@@ -431,7 +438,7 @@ fn entry_row(entry: &CatalogEntry, ctx: &PaletteContext<'_>) -> PaletteRow {
         name: entry.name.clone(),
         description: entry.description.clone(),
         source: Some(entry.source.clone()),
-        refused: ctx.refused.contains(&bare(&entry.name).to_lowercase()),
+        refused: entry.refused_here || ctx.refused.contains(&bare(&entry.name).to_lowercase()),
         takes_argument: entry.takes_argument(),
         group: Some(group_of(entry).to_owned()),
     }
@@ -443,7 +450,7 @@ fn browse_total(ctx: &PaletteContext<'_>) -> usize {
         catalog
             .entries()
             .iter()
-            .filter(|entry| local_named(ctx.local, &entry.name).is_none())
+            .filter(|entry| named_here(ctx, &entry.name).is_none())
             .filter(|entry| !hidden_when_browsing(entry))
             .count()
     });
@@ -455,7 +462,7 @@ fn browse_total(ctx: &PaletteContext<'_>) -> usize {
 fn runs_by_row(usage: &CommandUsage, ctx: &PaletteContext<'_>) -> Runs {
     let mut runs = Runs::new();
     for (typed, count) in usage.iter() {
-        let row = match local_named(ctx.local, typed) {
+        let row = match named_here(ctx, typed) {
             Some(command) => format!("/{}", command.name),
             None => match ctx.catalog.and_then(|catalog| catalog.lookup(typed)) {
                 Some(entry) => entry.name.clone(),
@@ -476,7 +483,8 @@ fn runs_of(row: &PaletteRow, runs: &Runs) -> u32 {
 ///
 /// The Talaria group opens with the commands run most in this workspace, then keeps the order
 /// of [`LocalCommandTable::listed`]. A command that leaves, stops or takes work back stays at
-/// the end of the group however often it is run. Hermes's groups keep Hermes's order.
+/// the end of the group however often it is run. Hermes's groups keep Hermes's order, with
+/// what this gateway does not run at the end of each.
 fn browse_rows(ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
     let mut rows = vec![header(TALARIA_GROUP)];
     let mut local: Vec<(u32, PaletteRow)> = ctx
@@ -506,17 +514,25 @@ fn browse_rows(ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
         return rows;
     };
     let mut group: Option<&str> = None;
+    let mut refused: Vec<PaletteRow> = Vec::new();
     for entry in catalog.entries() {
-        if local_named(ctx.local, &entry.name).is_some() || hidden_when_browsing(entry) {
+        if named_here(ctx, &entry.name).is_some() || hidden_when_browsing(entry) {
             continue;
         }
         let name = group_of(entry);
         if group != Some(name) {
+            rows.append(&mut refused);
             rows.push(header(name));
             group = Some(name);
         }
-        rows.push(entry_row(entry, ctx));
+        let row = entry_row(entry, ctx);
+        if row.refused {
+            refused.push(row);
+        } else {
+            rows.push(row);
+        }
     }
+    rows.append(&mut refused);
     if let Some(error) = catalog.plugin_discovery_error() {
         rows.push(plain(
             RowKind::Status,
@@ -540,9 +556,11 @@ fn tier(name: &str, query: &str) -> Option<u8> {
     }
 }
 
-fn local_tier(command: &LocalCommand, query: &str) -> Option<u8> {
+fn local_tier(command: &LocalCommand, query: &str, ctx: &PaletteContext<'_>) -> Option<u8> {
+    let also = ctx.catalog.into_iter();
     std::iter::once(command.name)
         .chain(command.aliases.iter().copied())
+        .chain(also.flat_map(|catalog| catalog.also_called(command.name)))
         .filter_map(|name| tier(name, query))
         .min()
 }
@@ -550,7 +568,9 @@ fn local_tier(command: &LocalCommand, query: &str) -> Option<u8> {
 fn local_matches(query: &str, ctx: &PaletteContext<'_>) -> Vec<(u8, PaletteRow)> {
     ctx.local
         .iter()
-        .filter_map(|command| local_tier(command, query).map(|tier| (tier, local_row(command))))
+        .filter_map(|command| {
+            local_tier(command, query, ctx).map(|tier| (tier, local_row(command)))
+        })
         .collect()
 }
 
@@ -563,7 +583,7 @@ fn no_match_row(typed: &str) -> PaletteRow {
 
 /// The local filter for `/query`: exact names first, then prefixes, then substrings. Within a
 /// tier the commands run more often come first, then local commands before catalogue ones,
-/// then names in order.
+/// then names in order. What this gateway does not run stands after all of them.
 fn search_rows(typed: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
     let query = typed.to_lowercase();
     let mut ranked: Vec<(u8, bool, PaletteRow)> = local_matches(&query, ctx)
@@ -576,7 +596,7 @@ fn search_rows(typed: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<Palett
             .then(|| catalog.canonical(&query))
             .flatten();
         for entry in catalog.entries() {
-            if local_named(ctx.local, &entry.name).is_some() {
+            if named_here(ctx, &entry.name).is_some() {
                 continue;
             }
             let found = if alias == Some(entry.name.as_str()) {
@@ -595,8 +615,8 @@ fn search_rows(typed: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<Palett
         .map(|(tier, from_catalog, row)| (tier, Reverse(runs_of(&row, runs)), from_catalog, row))
         .collect();
     ranked.sort_by(|left, right| {
-        (left.0, left.1, left.2)
-            .cmp(&(right.0, right.1, right.2))
+        (left.3.refused, left.0, left.1, left.2)
+            .cmp(&(right.3.refused, right.0, right.1, right.2))
             .then_with(|| left.3.name.cmp(&right.3.name))
     });
     let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, _, row)| row).collect();
@@ -636,7 +656,7 @@ fn merged_rows(
     let canonical = ctx.catalog.and_then(|catalog| catalog.canonical(&query));
     for item in items {
         let name = item_name(item);
-        if local_named(ctx.local, &name).is_some() {
+        if named_here(ctx, &name).is_some() {
             continue;
         }
         let entry = ctx.catalog.and_then(|catalog| catalog.lookup(&name));
@@ -673,7 +693,7 @@ fn merged_rows(
     }
     // The sort is stable, so rows equal in tier and use stay as they were gathered: Talaria's
     // in table order, then the reply's in its own.
-    ranked.sort_by_key(|(tier, runs, _)| (*tier, *runs));
+    ranked.sort_by_key(|(tier, runs, row)| (row.refused, *tier, *runs));
     let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, row)| row).collect();
     if rows.is_empty() {
         rows.push(no_match_row(typed));
@@ -748,7 +768,7 @@ fn skill_rows(query: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<Palette
 
 /// The usage hint for `/name` in the argument stage, when there is one.
 fn hint_row(name: &str, ctx: &PaletteContext<'_>) -> Option<PaletteRow> {
-    let text = match local_named(ctx.local, name) {
+    let text = match named_here(ctx, name) {
         Some(command) if !command.args_hint.is_empty() => {
             format!("usage: /{} {}", command.name, command.args_hint)
         }
@@ -855,7 +875,22 @@ fn reselect(state: &mut PaletteState, keep: Option<&str>) {
             .iter()
             .position(|row| row.kind.selectable() && row.name == name)
     });
-    match kept {
+    // Enter sends a name typed in full, so the mark stands on it though it is not the first.
+    let typed = typed_name(&state.draft);
+    let named = || {
+        let is_named =
+            |row: &PaletteRow| row.refused && bare(&row.name).eq_ignore_ascii_case(typed);
+        let is_command = state.stage == PaletteStage::Command;
+        state
+            .rows
+            .iter()
+            .position(|row| is_command && is_named(row))
+    };
+    match kept
+        .filter(|_| state.explicit_selection)
+        .or_else(named)
+        .or(kept)
+    {
         Some(index) => state.selected = index,
         None => {
             state.selected = first_selectable(&state.rows);
@@ -885,7 +920,7 @@ fn close_quietly(state: &mut PaletteState) {
 /// A local command is never sent, so it is not completed either.
 fn wants_completion(state: &PaletteState, ctx: &PaletteContext<'_>) -> bool {
     let name = typed_name(&state.draft);
-    !name.is_empty() && local_named(ctx.local, name).is_none()
+    !name.is_empty() && named_here(ctx, name).is_none()
 }
 
 fn request(state: &mut PaletteState) -> PaletteEffect {
@@ -1259,7 +1294,7 @@ fn names_row(row: &PaletteRow, typed: &str, ctx: &PaletteContext<'_>) -> bool {
         return true;
     }
     if row.source == Some(CommandSource::Talaria) {
-        return local_named(ctx.local, typed)
+        return named_here(ctx, typed)
             .is_some_and(|command| command.name.eq_ignore_ascii_case(bare(&row.name)));
     }
     ctx.catalog

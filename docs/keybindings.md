@@ -286,6 +286,9 @@ The same keys work in the list of skills that opens for a name [inside a prompt]
 On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, type
 `/queue resume`, or send a new message (held prompts run first).
 
+While a prompt [waits for Hermes to come back](guide.md#when-hermes-restarts), Alt+Up and Esc take the newest one
+back into the empty composer.
+
 ## Session picker keys
 
 | Action | Default keys | What it does | Config name |

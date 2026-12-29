@@ -100,6 +100,15 @@ impl PromptHistory {
         )
     }
 
+    /// Whether the file keeps this text, so that the next run has it too.
+    #[must_use]
+    pub fn keeps(&self, text: &str) -> bool {
+        self.save
+            && worth_keeping(text)
+            && !text.starts_with(' ')
+            && text.chars().count() <= 100_000
+    }
+
     /// Record one submit, on disk and in memory.
     pub fn append(&mut self, text: &str) -> Option<String> {
         if !worth_keeping(text) {
@@ -120,7 +129,7 @@ impl PromptHistory {
             ts,
             this_folder: true,
         });
-        if !self.save || repeat || text.starts_with(' ') || text.chars().count() > 100_000 {
+        if repeat || !self.keeps(text) {
             return None;
         }
         let result = (|| -> std::io::Result<()> {

@@ -1,8 +1,10 @@
 //! Catalogue built from a `commands.catalog` result. Issue #223.
 //!
 //! The catalogue is Hermes's view only. Talaria's own commands come from the local table,
-//! which the palette lists first; this module never consults it.
+//! which the palette lists first. This module asks it only which names of Hermes stand for one
+//! of them.
 
+use super::local;
 use std::collections::{HashMap, HashSet};
 
 /// Where a skill was loaded from.
@@ -87,6 +89,8 @@ pub struct CatalogEntry {
     pub argument_mode: Option<ArgumentMode>,
     /// Skill usage. Zero for everything else.
     pub usage: u64,
+    /// Hermes says that this gateway refuses the command. False when it says nothing.
+    pub refused_here: bool,
 }
 
 impl CatalogEntry {
@@ -113,6 +117,8 @@ pub struct CommandCatalog {
     entries: Vec<CatalogEntry>,
     categories: Vec<String>,
     canon: HashMap<String, String>,
+    /// Aliases of commands that Talaria runs itself, and the name the command has there.
+    led_here: HashMap<String, &'static str>,
     warning: Option<String>,
     plugin_error: Option<String>,
     /// Lower-case name of each entry to its index.
@@ -120,6 +126,9 @@ pub struct CommandCatalog {
     /// Every name in `pairs`, `canon`, `commands` or `skills`, lower-case with a slash.
     known: HashSet<String>,
 }
+
+/// Commands of Hermes's own terminal, and the command of Talaria that does the same.
+const DONE_HERE: [(&str, &str); 2] = [("new", "clear"), ("reset", "clear")];
 
 /// `/x` for `x` or `/x`, lower-case.
 fn key(name: &str) -> String {
@@ -263,10 +272,12 @@ impl CommandCatalog {
                     .map_or(0, |skill| u64::try_from(skill.usage).unwrap_or(0)),
                 _ => 0,
             };
-            let argument_mode = result
-                .commands
-                .get(name)
-                .and_then(|meta| argument_mode(meta.argument_mode.as_ref()));
+            let meta = result.commands.get(name);
+            let argument_mode = meta.and_then(|meta| argument_mode(meta.argument_mode.as_ref()));
+            // The field speaks of Hermes's own commands. A command of a person or a plugin with
+            // the same name is another one.
+            let refused_here = matches!(source, CommandSource::Hermes { .. })
+                && meta.is_some_and(|meta| meta.slash_exec == Some(false));
             grouped.push((
                 home,
                 CatalogEntry {
@@ -275,6 +286,7 @@ impl CommandCatalog {
                     source,
                     argument_mode,
                     usage,
+                    refused_here,
                 },
             ));
         }
@@ -307,7 +319,7 @@ impl CommandCatalog {
         });
         entries.extend(skills.into_iter().cloned());
 
-        let index = entries
+        let index: HashMap<String, usize> = entries
             .iter()
             .enumerate()
             .map(|(position, entry)| (key(&entry.name), position))
@@ -330,6 +342,15 @@ impl CommandCatalog {
             .iter()
             .map(|(alias, target)| (key(alias), target.clone()))
             .collect();
+        // A command of a person or a skill that has the name of an alias is one of its own.
+        let led_here = result
+            .canon
+            .iter()
+            .filter(|(alias, _)| {
+                !index.contains_key(&key(alias)) && local::builtin(alias).is_none()
+            })
+            .filter_map(|(alias, target)| Some((key(alias), local::builtin(target)?.name)))
+            .collect();
         let mut dispatch_collisions: HashSet<String> = result
             .categories
             .iter()
@@ -350,6 +371,7 @@ impl CommandCatalog {
             entries,
             categories,
             canon,
+            led_here,
             warning: non_empty(&result.warning),
             plugin_error: non_empty(&result.plugin_discovery_error),
             index,
@@ -379,6 +401,31 @@ impl CommandCatalog {
         self.index
             .get(&key(target))
             .and_then(|position| self.entries.get(*position))
+    }
+
+    /// The command of Talaria, without its slash, that `name` of Hermes stands for: `name` is
+    /// another name for a command that Talaria runs itself, or Talaria has one that does what
+    /// `name` does in Hermes's own terminal. The second only when this gateway says that it does
+    /// not run `name`.
+    #[must_use]
+    pub fn done_here(&self, name: &str) -> Option<&'static str> {
+        let wanted = key(name);
+        if let Some((_, here)) = DONE_HERE.iter().find(|(name, _)| key(name) == wanted) {
+            return self.lookup(name)?.refused_here.then_some(*here);
+        }
+        self.led_here.get(&wanted).copied()
+    }
+
+    /// Hermes's names for the command `here` of Talaria, as far as [`Self::done_here`] knows
+    /// them.
+    pub(crate) fn also_called(&self, here: &str) -> impl Iterator<Item = &str> {
+        let own = DONE_HERE.iter().map(|(name, _)| *name);
+        own.filter(move |name| self.done_here(name) == Some(here))
+            .chain(
+                (self.led_here.iter())
+                    .filter(move |(_, command)| **command == here)
+                    .map(|(alias, _)| alias.trim_start_matches('/')),
+            )
     }
 
     /// The canonical name, when `name` is an alias or a known command.
