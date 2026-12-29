@@ -21,7 +21,6 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
 [the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null), for
-[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
 [what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none) and for
 [the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer).
 
