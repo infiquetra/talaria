@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A list that arrives after its filter was typed can mark one row and act on none
+
+**Evidence.** `/providers keys`, a filter and Enter right after a start did nothing in some starts. The keys had not arrived yet when
+the filter was typed. `enter_opens_the_marked_key_also_if_the_filter_was_typed_before_the_keys_came` in
+[`providers_keys.rs`](../../crates/talaria-core/tests/integration/providers_keys.rs) failed before the fix.
+
+**Mechanism.** The filter chose a row from an empty list, so the mark stayed on row 0. When the keys came, the filter hid row 0. The
+drawing then marked the first match by itself, while Enter looked at row 0 and returned without a word. The same mark serves all tabs, so
+the accounts could also move it in the keys.
+
+**Generalizable rule.** What is drawn as marked and what a key acts on must come from one place. When a list changes under a filter, choose
+the mark again.
+
 ## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
