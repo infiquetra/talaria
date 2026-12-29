@@ -866,6 +866,14 @@ pub fn forwarded_to_hermes(line: &str) -> Option<String> {
     })
 }
 
+/// Find any command of Talaria by name or alias, also those that [`lookup`] leaves to
+/// [`LocalCommandTable`]. The slash is optional.
+#[must_use]
+pub fn builtin(name: &str) -> Option<&'static LocalCommand> {
+    let key = name.strip_prefix('/').unwrap_or(name).to_lowercase();
+    builtin_commands().find(|command| command.answers_to(&key))
+}
+
 /// Find a local command by name or alias, without the leading slash.
 #[must_use]
 pub fn lookup(name: &str) -> Option<&'static LocalCommand> {

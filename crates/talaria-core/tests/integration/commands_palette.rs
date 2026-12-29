@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use talaria_core::commands::local::builtin;
 use talaria_core::commands::{
     CatalogResult, CatalogStatus, CommandCatalog, CommandSource, CompleteResult, LocalCommandTable,
     PaletteContext, PaletteEffect, PaletteInput, PaletteStage, PaletteState, RowKind,
@@ -1241,4 +1242,68 @@ fn a_new_session_is_offered_as_what_it_is_called_here() {
         "commands": {"/new": {}}
     }));
     assert_eq!(older.done_here("/new"), None);
+}
+
+/// Every alias of the recorded catalogue, with a gateway that says it runs none of the commands.
+/// When Talaria has the command of an alias, the alias is another name for it.
+#[test]
+fn an_alias_of_what_talaria_runs_itself_leads_to_talarias_command() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/frames/slash-palette.jsonl"
+    );
+    let text = std::fs::read_to_string(path).expect("the recorded frames");
+    let mut recorded = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|frame| catalogue_in(&frame))
+        .expect("a catalogue");
+    let canon: Vec<(String, String)> = serde_json::from_value::<
+        std::collections::BTreeMap<String, String>,
+    >(recorded["canon"].clone())
+    .expect("the aliases")
+    .into_iter()
+    .filter(|(alias, target)| alias != target)
+    .collect();
+    let names = canon.iter().flat_map(|(alias, target)| [alias, target]);
+    for name in names {
+        recorded["commands"][name.as_str()]["slash_exec"] = json!(false);
+    }
+    let world = World::ready(decode_catalog(recorded));
+    let catalog = world.catalog.as_ref().expect("a catalogue");
+    let mut led = Vec::new();
+    for (alias, target) in &canon {
+        let own = builtin(alias).or_else(|| builtin(target));
+        let mut state = PaletteState::closed();
+        let _ = world.apply(&mut state, draft(alias, alias.len()));
+        let rows = listed(&state);
+        let Some(own) = own else {
+            if catalog.done_here(alias).is_none() {
+                assert!(rows.contains(&(target.as_str(), true)), "{alias}: {rows:?}");
+            }
+            continue;
+        };
+        let wanted = format!("/{}", own.name);
+        assert_eq!(rows[0], (wanted.as_str(), false), "{alias}");
+        assert!(
+            !rows.contains(&(target.as_str(), true)),
+            "{alias}: {rows:?}"
+        );
+        if builtin(alias).is_none() {
+            assert_eq!(catalog.done_here(alias), Some(own.name), "{alias}");
+            led.push(alias.as_str());
+        }
+    }
+    assert!(led.contains(&"/fork"), "{led:?}");
+}
+
+fn catalogue_in(value: &Value) -> Option<Value> {
+    if value.get("canon").is_some() && value.get("commands").is_some() {
+        return Some(value.clone());
+    }
+    match value {
+        Value::Object(fields) => fields.values().find_map(catalogue_in),
+        Value::Array(items) => items.iter().find_map(catalogue_in),
+        _ => None,
+    }
 }
