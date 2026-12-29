@@ -305,6 +305,9 @@ struct ScreenLog {
     session: Option<String>,
     restored: bool,
     masked: Vec<talaria_app::prompts::LiveMaskedTarget>,
+    /// The prompts of the transcript view, and what it says about older history.
+    transcript: Vec<String>,
+    older: Option<talaria_core::session::OlderBanner>,
 }
 
 type Log = Arc<Mutex<ScreenLog>>;
@@ -358,6 +361,16 @@ impl Screen for Probe {
             .map(|state| state.queue.view(state.turn() == &TurnState::Running));
         log.generation = view.state.and_then(SessionState::execution_generation);
         log.masked = view.masked.iter().map(|info| info.target()).collect();
+        let own = view.state.map_or(&[][..], SessionState::cells);
+        let prompt = |cell: &Cell| match cell {
+            Cell::User(cell) => Some(cell.text.clone()),
+            _ => None,
+        };
+        log.older = view.older.and_then(|older| older.banner());
+        log.transcript = match view.older {
+            Some(older) => older.cells(own).iter().filter_map(prompt).collect(),
+            None => own.iter().filter_map(prompt).collect(),
+        };
     }
 
     fn commit_lines(&mut self, lines: Vec<String>) {
@@ -4615,4 +4628,131 @@ async fn refused_note_follow_up_offers_the_draft() {
             .expect("note not sent notice");
         assert!(note_pos > refusal_pos);
     }
+}
+
+/// The transcript view is open over a session of which Hermes left the first four turns out.
+fn older_rig(capabilities: &[&str]) -> Rig {
+    let rig = Rig::start();
+    let mut rows: Vec<Value> = older_rows(5..=8);
+    for row in &mut rows {
+        row.as_object_mut().expect("a row").remove("row_kind");
+    }
+    let mut snapshot = with_messages(resume_snapshot(&rig.folder.display().to_string()), rows);
+    snapshot["session_id"] = json!(STOP_SESSION);
+    snapshot["messages"][0]["archived_truncated"] = json!(true);
+    rig.gateway.set_resume_snapshot(snapshot);
+    rig.gateway.set_list_capabilities(capabilities);
+    rig
+}
+
+fn older_rows(turns: std::ops::RangeInclusive<i64>) -> Vec<Value> {
+    turns
+        .map(|n| {
+            json!({"row_kind": "message", "role": "user", "text": format!("prompt {n}"),
+                "timestamp": 1_792_700_000 + n})
+        })
+        .collect()
+}
+
+fn older_page(turns: std::ops::RangeInclusive<i64>, next: Option<&str>, reset: bool) -> Value {
+    json!({"session_id": STOP_SESSION, "rows": older_rows(turns), "next_cursor": next, "reset": reset})
+}
+
+fn control_o() -> UserAction {
+    UserAction::Input(talaria_app::app::InputKey {
+        code: talaria_app::app::InputCode::Char('o'),
+        ctrl: true,
+        alt: false,
+        shift: false,
+        super_key: false,
+        other: false,
+    })
+}
+
+#[tokio::test]
+async fn going_up_reads_page_after_page_until_the_first_prompt() {
+    use talaria_core::session::{OlderBanner, OlderFailure};
+    let rig = older_rig(&["session-transcript-v1"]);
+    let gateway = &rig.gateway;
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            let says = |banner: Option<OlderBanner>| {
+                let log = driver.log.clone();
+                async move {
+                    let what = format!("the line {banner:?}");
+                    eventually(&what, || locked(&log).older == banner).await;
+                }
+            };
+            driver.opened().await;
+            driver.send(UserAction::OlderHistory);
+            driver.send(control_o());
+            says(Some(OlderBanner::Offer)).await;
+            settle().await;
+            assert!(gateway.requests("session.transcript").is_empty());
+
+            // Hermes refuses once. The same step works again.
+            gateway.script_error("session.transcript", None, 5000, "busy");
+            driver.send(UserAction::OlderHistory);
+            says(Some(OlderBanner::Failed(OlderFailure::Refused))).await;
+            // The first page holds only what is shown, so the next one follows by itself.
+            gateway.push_method_result("session.transcript", older_page(5..=8, Some("5"), true));
+            gateway.push_method_result("session.transcript", older_page(3..=4, Some("3"), false));
+            driver.send(UserAction::OlderHistory);
+            says(Some(OlderBanner::Offer)).await;
+            assert_eq!(locked(&driver.log).transcript.len(), 6);
+            settle().await;
+            assert_eq!(gateway.requests("session.transcript").len(), 3);
+            gateway.push_method_result("session.transcript", older_page(1..=2, None, false));
+            driver.send(UserAction::OlderHistory);
+            says(None).await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    let asked = gateway.requests("session.transcript");
+    let cursors: Vec<_> = asked
+        .iter()
+        .map(|seen| seen.params["cursor"].as_str())
+        .collect();
+    assert_eq!(cursors, [None, None, Some("5"), Some("3")]);
+    let first = &asked[1].params;
+    assert_eq!(first["session_id"], json!(STOP_SESSION));
+    assert_eq!(
+        (&first["order"], &first["limit"]),
+        (&json!("latest"), &json!(500))
+    );
+    let log = locked(&log);
+    let all: Vec<String> = (1..=8).map(|n| format!("prompt {n}")).collect();
+    assert_eq!(log.transcript, all);
+    assert!(
+        !log.cells
+            .iter()
+            .any(|cell| cell.contains("prompt 1") || cell.contains("prompt 4")),
+        "nothing older goes into the scrollback: {:?}",
+        log.cells
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_without_the_transcript_read_is_not_asked_for_pages() {
+    let rig = older_rig(&[]);
+    let gateway = &rig.gateway;
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            let before = gateway.requests("runtime.describe").len();
+            driver.send(control_o());
+            eventually("the question for the read", || {
+                gateway.requests("runtime.describe").len() > before
+            })
+            .await;
+            settle().await;
+            driver.send(UserAction::OlderHistory);
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert!(gateway.requests("session.transcript").is_empty());
+    assert_eq!(locked(&log).older, None);
 }

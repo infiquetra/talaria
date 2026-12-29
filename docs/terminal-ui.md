@@ -521,6 +521,29 @@ times, and the scrollback of your terminal doesn't show them.
 Talaria uses the time zone of the computer that it runs on, or the variable `TZ` if you have set it. If it can't read the zone, it
 shows no times.
 
+## Older history of a long session
+
+When Hermes opens a long session, it leaves out the oldest messages. The transcript view (Ctrl+O) then says
+`Older history: press PageUp to load it` at the place where they are missing. Go up there with ↑, PageUp, Home or the wheel, and
+Talaria loads the next older part and puts it in. The lines that you are reading don't move. Go on like this up to the first prompt;
+the line is gone when nothing is missing.
+
+After a single compaction the first messages are still there and the missing ones are in the middle. The line stands there.
+
+What you load looks like the rest: prompts, replies and tool calls with their times. Where Hermes compacted the conversation, its
+summary stands. Search finds words in what is loaded, and says so when older history isn't.
+
+| The line says | What it means |
+| --- | --- |
+| `Older history: loading…` | A part is on its way. Leaving the view stops it. |
+| `Older history: the session changed. PageUp loads it anew` | Talaria could no longer tell for certain where the loaded part belongs, for example after a rewind, and dropped it. |
+| `Older history: no connection to Hermes. PageUp tries again` | The connection broke. What was loaded stays. The line also says when Hermes did not answer in time or gave nothing. |
+| `Older history: the rest isn't loaded, 20,000 rows are the limit` | Talaria holds at most 20,000 older rows or 32 MiB. |
+
+Talaria loads nothing before you go up, and forgets the older part when you open another session. It is only in this view:
+the scrollback of your terminal, `/copy`, `/export` and what the model sees stay as they were. `y` in this view copies an older reply
+like any other. A Hermes without this read (`session-transcript-v1`) shows only that something was left out.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as

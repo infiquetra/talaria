@@ -854,6 +854,13 @@ ARCHIVED_TRUNCATED_FIELD = (
     'skip_serializing_if = "::std::option::Option::is_none")]\n'
     "pub archived_truncated: ::std::option::Option<bool>,"
 )
+# Hermes gateway/session_local_recovery.py marks each row that a compaction took out of the model's
+# context with archived, but only in messages and not in the schema.
+ARCHIVED_FIELD = (
+    '#[serde(default, deserialize_with = "crate::overrides::deserialize_archived", '
+    'skip_serializing_if = "::std::option::Option::is_none")]\n'
+    "pub archived: ::std::option::Option<bool>,"
+)
 
 # Hermes tui_gateway/session_history.py:405-421 checks the time of a display row, but passes the stored
 # time of every other row on as it is. A time that is no number must not fail the whole session.
@@ -919,13 +926,14 @@ def postprocess_schemas_rs(schemas):
     declared = re.search(r"pub struct TranscriptMessage\s*\{[^}]*\}", schemas)
     if not declared:
         return schemas
-    if "archived_truncated" in declared.group(0):
-        raise ContractError("TranscriptMessage already declares archived_truncated; remove the override")
+    for field in ("archived_truncated", "archived"):
+        if "pub " + field + ":" in declared.group(0):
+            raise ContractError("TranscriptMessage already declares {}; remove the override".format(field))
     sites = list(re.finditer(ARCHIVED_TRUNCATED_SITE, schemas))
     if len(sites) != 1:
         raise ContractError("expected one TranscriptMessage site for archived_truncated, found {}".format(len(sites)))
     end = sites[0].end()
-    return schemas[:end] + "\n" + ARCHIVED_TRUNCATED_FIELD + schemas[end:]
+    return schemas[:end] + "\n" + ARCHIVED_FIELD + "\n" + ARCHIVED_TRUNCATED_FIELD + schemas[end:]
 
 
 def read_times_leniently(schemas):

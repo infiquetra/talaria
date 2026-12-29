@@ -70,7 +70,7 @@ use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
-    TurnState as SessionTurn, copy_below,
+    TurnState as SessionTurn,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
 use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle, SessionActivity};
@@ -202,6 +202,8 @@ pub enum ScreenInput {
     Resumed(suspend::SuspendResult),
     Continued,
     ComfortNotice(String),
+    /// The transcript view goes up where older history is missing.
+    OlderHistory,
 }
 
 /// The overlay the terminal shows, if any. The model picker and the session picker share
@@ -6397,7 +6399,9 @@ fn transcript_context<'a>(view: &'a View<'a>) -> PagerContext<'a> {
         connection,
         history_truncated,
         times: None,
+        older: None,
     }
+    .with_older(view.older)
 }
 
 /// When the messages were said. Without a zone the transcript shows no times.
@@ -6736,6 +6740,9 @@ impl<W: io::Write> TuiScreen<W> {
                 &mut transcript.index,
                 &renderer,
             );
+            if transcript.pager.take_older_wish() {
+                return vec![UserAction::OlderHistory];
+            }
             if let PagerOutcome::Copy { index } = outcome {
                 self.transcript_copy(view, index);
             }
@@ -6746,7 +6753,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// Copy the finished reply at or below cell `index` of the transcript, and say what
     /// happened in the transcript's footer and in scrollback. The transcript stays open.
     fn transcript_copy(&mut self, view: &View<'_>, index: usize) {
-        let found = copy_below(transcript_context(view).cells, index);
+        let found = transcript_context(view).all().copy_below(index);
         let sentence = found.sentence();
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.pager.show_notice(&sentence);
@@ -6842,6 +6849,10 @@ impl<W: io::Write> TuiScreen<W> {
                             &mut transcript.index,
                             &renderer,
                         );
+                        // The view only draws. The application asks Hermes.
+                        if transcript.pager.take_older_wish() {
+                            let _ = self.sender.send(ScreenInput::OlderHistory);
+                        }
                         if let PagerOutcome::Copy { index } = outcome {
                             self.transcript_copy(view, index);
                         }
@@ -7813,6 +7824,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 Vec::new()
             }
             ScreenInput::ComfortNotice(text) => vec![UserAction::Notice(text)],
+            ScreenInput::OlderHistory => vec![UserAction::OlderHistory],
         };
         if yield_scale {
             actions.insert(
@@ -10942,6 +10954,7 @@ mod tests {
         ThemeInputs,
     };
 
+    mod older;
     mod put_away;
 
     mod fleet_input {

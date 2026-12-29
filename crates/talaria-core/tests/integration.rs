@@ -279,6 +279,8 @@ mod model_roles_subagents;
 mod model_saved;
 #[path = "integration/mutation_fences.rs"]
 mod mutation_fences;
+#[path = "integration/older_history.rs"]
+mod older_history;
 #[path = "integration/pager_copy.rs"]
 mod pager_copy;
 #[path = "integration/permissions_command.rs"]

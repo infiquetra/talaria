@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use talaria_core::session::{Cell, CellId, PromptState, Round, Settlement};
+use talaria_core::session::{Cell, CellId, Cells, PromptState, Round, Settlement};
 
 use super::render::PagerTheme;
 use crate::history::{CellLines, sanitize};
@@ -310,6 +310,17 @@ pub struct Match {
 #[must_use]
 pub fn find_all(
     cells: &[Cell],
+    epoch: u64,
+    index: &mut SearchIndex,
+    query: &Query,
+    other: &dyn CellLines,
+) -> Vec<Match> {
+    find_in(Cells::from(cells), epoch, index, query, other)
+}
+
+/// The same in a session with its older part.
+pub(super) fn find_in(
+    cells: Cells<'_>,
     epoch: u64,
     index: &mut SearchIndex,
     query: &Query,

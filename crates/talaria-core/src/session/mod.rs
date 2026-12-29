@@ -14,6 +14,7 @@ pub mod health;
 pub mod ids;
 pub(crate) mod injected;
 pub mod notices;
+pub mod older;
 pub mod prompts;
 pub mod reducer;
 pub mod safety_log;
@@ -42,6 +43,7 @@ pub use failure_card::{ERROR_KINDS, ErrorKind, FailedTurn, FailureCard, FailureK
 pub use ids::{CellId, PromptKey, SessionId};
 pub use injected::{RESULTS_RETURNED, returned_delegation_id, returned_results_notice};
 pub use notices::{NoticeRow, NoticeStore};
+pub use older::{Cells, OlderBanner, OlderFailure, OlderHistory};
 pub use reducer::update;
 pub use safety_log::{
     ApprovalsOffSource, DISCLOSURE_HEADER, SafetyEvent, SafetyLog, confirmed_approvals_off,

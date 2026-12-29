@@ -2,6 +2,7 @@
 
 use hermes_contract::schemas::{
     CanonicalSnapshot, ConnectionOperationTarget, ConnectionRequestPayload, PlanGauge,
+    StoredTranscriptResult, StoredTranscriptRow,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -12,6 +13,7 @@ use super::{
 use crate::automation::HermesCommandCell;
 use crate::background::BackgroundWork;
 use crate::side::SideTasks;
+use crate::subagents::transcript::Transcript;
 
 /// An answer offered for a connection operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,6 +255,8 @@ pub struct SessionState {
     /// In a box, because a debug build has many copies of this state on one stack.
     pub(crate) side: Box<SideTasks>,
     pub(crate) history_truncated: bool,
+    /// The rows the session was opened with. In a box, like `side`.
+    pub(crate) stored_rows: Box<super::older::StoredRows>,
     /// Admissions this session is showing or waiting to draw.
     ///
     /// Issue 232. Queue and steer. Empty until a snapshot or fanout is applied.
@@ -398,6 +402,7 @@ impl SessionState {
             council: None,
             side: Box::default(),
             history_truncated: false,
+            stored_rows: Box::default(),
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
             safety_log: super::safety_log::SafetyLog::default(),
@@ -410,14 +415,45 @@ impl SessionState {
     /// Rows come from `display_messages` when that array is present, otherwise `messages`.
     /// Open prompts come from `prompts`. `pending` is not turned into cells.
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
+        Self::with_page(snapshot, Vec::new())
+    }
+
+    /// Build state from a `session.resume` answer without history. The messages come from the
+    /// newest page of the stored transcript, or `notice` says why there are none.
+    pub fn without_history(
+        snapshot: CanonicalSnapshot,
+        page: Result<StoredTranscriptResult, String>,
+    ) -> Self {
+        match page {
+            Ok(page) => {
+                let mut transcript = Transcript::of_session(&snapshot.session_id);
+                let _ = transcript.request(0);
+                let _ = transcript.accept(0, page);
+                Self::with_page(snapshot, transcript.take_rows())
+            }
+            Err(notice) => {
+                let mut state = Self::with_page(snapshot, Vec::new());
+                state.notice(NoticeKind::System, notice, None);
+                state
+            }
+        }
+    }
+
+    fn with_page(snapshot: CanonicalSnapshot, page: Vec<StoredTranscriptRow>) -> Self {
         let held = snapshot.queue_held.unwrap_or(false);
         let startup_health = super::health::SessionHealth::from_info(&snapshot.info);
         let source = snapshot.info.source.clone();
-        let mut state = super::snapshot::from_snapshot(snapshot);
+        let mut state = super::snapshot::with_page(snapshot, page);
         state.startup_health = startup_health;
         state.source = source;
         state.queue.set_held(held);
         state
+    }
+
+    /// The session, as this connection names it.
+    #[must_use]
+    pub fn session_id(&self) -> &SessionId {
+        &self.session_id
     }
 
     /// Every cell, oldest first.
