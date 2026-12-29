@@ -45,7 +45,8 @@ Right to unfold it (the run header never folds); the key-hint row names
 steer, `x` to stop an agent, `r` to request restart on the next resume, `p` to
 pause or resume, `shift+x` to stop the run, and `f` to cycle filters. Restart
 and stop-run require a second matching key or `y` within three seconds. The
-`workflow_*` entries in `[keys]` remap these defaults.
+`workflow_*` entries in `[keys]` remap these defaults. The hints at the bottom and the questions name the
+keys that you bound, and leave out an action that has no key.
 
 Agent controls use Hermes's canonical session calls. Run controls publish
 create-new request files under `control/`; a request is not proof that a

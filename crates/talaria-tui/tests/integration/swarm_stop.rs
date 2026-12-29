@@ -74,7 +74,7 @@ fn the_question_comes_before_the_stop() {
             seat.focus("log");
             assert_eq!(asks(&mut seat), asked, "{tab:?}");
             assert!(seat.press(Esc).is_empty());
-            assert!(seat.state.confirmation_text().is_none());
+            assert!(seat.state.asks().is_none());
             asks(&mut seat);
             for yes in ['x', 'y'] {
                 let effects = seat.press(Char(yes));
@@ -112,7 +112,7 @@ fn whoever_comes_too_late_is_told_why() {
     asks(&mut seat);
     // It ends while the person thinks about it. What the run then says is shown.
     let effects = seat.press(TAB);
-    assert!(effects.is_empty() && seat.state.confirmation_text().is_none());
+    assert!(effects.is_empty() && seat.state.asks().is_none());
     asks(&mut seat);
     let [ProgressEffect::WriteControl(id, _)] = seat.press(Char('y'))[..] else {
         panic!("it is written");

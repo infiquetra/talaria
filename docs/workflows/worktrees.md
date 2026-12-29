@@ -529,7 +529,8 @@ manifest are deleted with it.
 `--json` adds `ignored_unverified` and an `ignored_details` list whose entries carry a
 `path`, a `kind` (`build_output`, `unverified_build_output` or `other`) and, for an
 unverified entry, the `reason`. Every worktree
-with uncommitted changes or unmerged commits is kept and listed with the reason.
+with uncommitted changes or unmerged commits is kept and listed with the reason, except when
+[its files have landed](#uncommitted-files-that-have-landed).
 
 `git status` does not show everything that a removal deletes. Without `--force`, a worktree is also
 kept, with the reason, when it holds work of this kind that nothing could bring back:
@@ -544,6 +545,41 @@ kept, with the reason, when it holds work of this kind that nothing could bring 
 - a ref that only this folder has, under `refs/worktree/`, `refs/bisect/` or `refs/rewritten/`;
 - anything Git cannot tell. A warning of `git status` counts, such as the one about a folder that it
   may not open.
+
+### Uncommitted files that have landed
+
+A worker of a [swarm](swarms.md#when-a-swarm-changes-files) often commits nothing, and its work is joined all
+the same. Once your project's `HEAD` has the joined commit, for example after you merged the branch of the swarm, `prune`
+and `remove` take such a folder without `--force`. The preview says so:
+
+```text
+would remove …/worktrees/6f0e…-0 (agent writer) and branch talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/6f0e…-0
+  branch talaria/wf/01JB2X9Q4M8Z7K3T5V6W8Y0A1C/6f0e…-0-saved kept: it has the same files, and saved work is only deleted by a person
+  would discard: 3 uncommitted changed files, because they have landed as they are, as commit 3108930c08ba…
+```
+
+The folder stays, with the reason, when anything in it is only there:
+
+- a file that is new or was changed after its work was joined, or whose bytes are not those that a checkout of the
+  commit gives, for example because of other line endings. Git can take such a file for unchanged;
+- a version of a file that is staged and is neither in the commit nor in the folder;
+- a commit of its own, a merge that is not finished, an ignored file, or anything else that keeps a clean folder;
+- [saved work](#saving-work-an-agent-left-uncommitted) that is not exactly what has landed.
+
+It also stays as long as only the branch of the swarm has the commit, and when you took the work over with a rebase, a
+squash or a cherry-pick, because `HEAD` then has other commits.
+
+To remove it, Talaria moves the folder aside, looks at every file again, puts its branch on the commit that has all of
+them, and lets Git remove it without `--force`. So Git looks once more, too. If something has changed by then, the
+branch and the index go back to what they were, and the folder to its place.
+
+When the last folder of a run goes, the branches with the joined work of its swarms go too, and what Talaria had
+[held for them](swarms.md#when-a-swarm-changes-files). A branch stays, and the output says why, if `HEAD` does not
+contain it, a folder has it checked out, or somebody has moved it. That is so with `--force` as well. Joined work that no
+branch has, because somebody deleted it, stays held without `--force`. With it, the output names the commit and the
+command that brings it back. A branch that stayed is yours: Talaria does not delete it later, also when you have merged it.
+
+### Commits and branches
 
 A commit that the agent took back, for example with `git reset` or `git commit --amend`, does not keep
 the worktree, because the agent decided against it. Only the folder's own log still names such a
@@ -615,15 +651,17 @@ A worktree is removed only when all of this holds:
   `run_finished` line and `outcome.json`. The later of their two times counts. A missing or
   unreadable record, a time of zero, or a time in the future keeps the run.
 - The folder passes the same checks as `remove` without `--force`: no changed or untracked
-  file, no ignored entry other than verified build output, no commit the source checkout's `HEAD`
+  file unless [it has landed](#uncommitted-files-that-have-landed), no ignored entry other than
+  verified build output, no commit the source checkout's `HEAD`
   lacks, and none of the work listed above that `git status` does not show. Verified build output
   and commits on no branch go with the folder and are named in the output. A folder that is gone
   keeps its worktree when only Git's data for it still names a commit or a staged file.
 - The folder still has the branch the run made for it checked out. A folder an agent switched
-  to another branch, or to no branch, is kept, so the only branch prune ever deletes is the
-  worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>`, with `git branch -d`.
-- No saved branch exists for it (`…-saved`, `…-saved-2` and so on). Saved branches are never
-  deleted or moved.
+  to another branch, or to no branch, is kept, so the only branches prune ever deletes are the
+  worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>` and, with the last folder of a run, those with the
+  joined work of its swarms, which `HEAD` then has.
+- No saved branch exists for it (`…-saved`, `…-saved-2` and so on), except one with exactly the files that have
+  landed. Saved branches are never deleted or moved. The output names the ones that stay.
 
 Each worktree is examined again immediately before its own removal. Before that, the run's
 journal and `outcome.json` are read again in full and must still say what they said when the
@@ -634,10 +672,12 @@ prune keeps every worktree.
 Git's own `worktree remove` refuses a folder with changed or untracked files and deletes
 ignored ones without looking. So prune does not remove a folder where it stands. It moves the
 folder to `.<name>.removing` beside it, which takes it away from anything that saves to its
-path, examines it once more there, and removes it only if it is still clean. A folder that
+path, examines it once more there, and removes it only if it is still clean, or still as it has
+landed. A folder that
 gained a file in the meantime is moved back and kept, with the reason. One gap is left: a
 program that already has the folder open, for instance as its working directory, can still
-create a file in it between that last look and the removal.
+create a file that Git ignores in it between that last look and the removal, or any file while
+Git deletes.
 
 `--json` prints `apply`, `older_than_seconds`, `complete`, `warnings` and `entries`; an entry
 is a `remove` entry (`action`, `reasons`, `discarded`, `deleted_branches`) with the run's
@@ -671,9 +711,10 @@ a changed or a new file, or a commit. A tracked file that is missing was deleted
 agent, and is still on the branch. `--force` leaves such a folder alone too. Look into it, copy what you
 need, and delete the folder yourself. The next removal then takes the branch and the record.
 
-`remove` does not set a folder aside. If its Git is killed, or the power fails, the folder can stay in
-its place with files missing. `git restore .` in it brings them back, as long as its `.git` file is
-there.
+`remove` sets a folder aside only when it has [uncommitted files that have
+landed](#uncommitted-files-that-have-landed). If its Git is killed at another folder, or the power fails, that
+folder can stay in its place with files missing. `git restore .` in it brings them back, as long as its `.git` file
+is there.
 
 ## Offline demonstration
 

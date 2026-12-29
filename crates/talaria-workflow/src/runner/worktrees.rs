@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     journal::{JournalReader, Record, start_lock_held},
-    worktree::{CleanupAction, CleanupEntry, GitWorktrees, SAVED_SUFFIX, WorktreeReport},
+    worktree::{CleanupAction, CleanupEntry, GitWorktrees, WorktreeReport},
 };
 
 /// Why a cleanup did not start.
@@ -129,9 +129,9 @@ pub struct PruneReport {
 }
 
 /// Across every run in `runs_dir`, remove the worktrees of runs that completed at least
-/// `older_than` ago, where the folder is clean and its work is already in the source
-/// checkout's HEAD. Everything else is kept, each entry with its reason. Unless `apply` is
-/// set nothing is changed and the entries say what would be removed.
+/// `older_than` ago, where all that is in the folder is already in the source checkout's HEAD,
+/// also what its agent did not commit. Everything else is kept, each entry with its reason.
+/// Unless `apply` is set nothing is changed and the entries say what would be removed.
 pub fn prune(runs_dir: &Path, older_than: Duration, apply: bool, now_ms: i64) -> PruneReport {
     prune_observed(runs_dir, older_than, apply, now_ms, &mut |_| {})
 }
@@ -411,39 +411,6 @@ impl Candidate {
     }
 }
 
-/// The snapshot branches that hold work saved from the worktree whose own branch is `branch`.
-fn saved_branches(repo: &Path, run_id: &str, branch: &str) -> Result<Vec<String>, String> {
-    let under = format!("refs/heads/talaria/wf/{run_id}");
-    let output = crate::worktree::safe_git_command(
-        repo,
-        &[
-            "for-each-ref".as_ref(),
-            "--format=%(refname)".as_ref(),
-            under.as_ref(),
-        ],
-    )?
-    .output()
-    .map_err(|e| format!("cannot run git: {e}"))?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .next()
-            .unwrap_or("git for-each-ref failed")
-            .trim()
-            .to_string());
-    }
-    let saved = format!("{branch}{SAVED_SUFFIX}");
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| line.strip_prefix("refs/heads/"))
-        .filter(|name| {
-            name.strip_prefix(saved.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-        })
-        .map(str::to_owned)
-        .collect())
-}
-
 fn prune_run(
     dir: &Path,
     id: &str,
@@ -472,18 +439,9 @@ fn prune_run(
         }
         Ok(candidate) => {
             let entries = provider(dir).and_then(|worktrees| {
-                worktrees.prune(!apply, &mut |repo, branch| {
+                worktrees.prune(!apply, &mut |_, branch| {
                     observe(branch);
-                    let mut reasons = candidate.changes(dir);
-                    match saved_branches(repo, id, branch) {
-                        Ok(saved) => reasons.extend(saved.into_iter().map(|name| {
-                            format!("saved branch {name} holds work an agent left uncommitted")
-                        })),
-                        Err(e) => reasons.push(format!(
-                            "cannot list the run's branches ({e}), so Talaria cannot tell that none holds saved work"
-                        )),
-                    }
-                    reasons
+                    candidate.changes(dir)
                 })
             });
             let _ = File::unlock(&candidate.lock);
@@ -1588,7 +1546,11 @@ mod prune_tests {
         let run = y.completed(30);
         let tree = y.tree(&run, 'a');
         fs::write(tree.join("notes.txt"), "x").unwrap();
-        let name = format!("{}{SAVED_SUFFIX}", Yard::branch(&run, 'a'));
+        let name = format!(
+            "{}{}",
+            Yard::branch(&run, 'a'),
+            crate::worktree::SAVED_SUFFIX
+        );
         crate::worktree::save_agent_worktree(&run.dir, &tree, &name, "saved").unwrap();
         let tip = y.tip(&name);
         let row = list(&run.dir).unwrap().remove(0);

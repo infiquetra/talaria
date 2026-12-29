@@ -300,6 +300,7 @@ fn goes_on(folder: &Path, outcome: &Value) -> String {
             .map(str::to_owned),
         branch: String::new(),
         find_failing: true,
+        merges: selection.merges.clone(),
     };
     let slot = slot(folder, &request).unwrap();
     assert_eq!(slot.progress, Progress::CheckFailed, "{command}");

@@ -6500,9 +6500,7 @@ impl<W: io::Write> TuiScreen<W> {
         if self.overlay == Overlay::WorkflowProgress {
             let progress = view.workflow_progress;
             if progress.is_some_and(|state| {
-                state.confirmation_text().is_some()
-                    || state.steer_input.is_some()
-                    || state.error.is_some()
+                state.asks().is_some() || state.steer_input.is_some() || state.error.is_some()
             }) {
                 return Vec::new();
             }
@@ -6511,9 +6509,10 @@ impl<W: io::Write> TuiScreen<W> {
                 MouseEventKind::ScrollDown => Some(ProgressKey::Down),
                 MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                     progress.and_then(|state| {
-                        talaria_tui::workflow_view::WorkflowView::click(
+                        talaria_tui::workflow_view::WorkflowView::click_bound(
                             state,
                             self.terminal.screen_area(),
+                            &self.keymap,
                             mouse.column,
                             mouse.row,
                         )

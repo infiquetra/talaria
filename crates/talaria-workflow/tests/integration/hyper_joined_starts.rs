@@ -245,6 +245,48 @@ fn work_that_others_stand_on_is_joined_with_theirs_before_the_rest() {
     assert_eq!(why, "conflicts in tracked (also changed by Title a)");
 }
 
+/// Two change one file and Talaria merges them, a third stands on both, and a fourth is in their
+/// way. The third is named only when it changed the file itself.
+#[test]
+fn a_conflict_names_who_changed_the_file_and_not_who_stands_on_them() {
+    let long = |a: &str, b: &str, c: &str| format!("{a}\n2\n3\n4\n{c}\n6\n7\n8\n{b}\n");
+    for (writes, named) in [
+        (false, "Title a, Title b"),
+        (true, "Title a, Title b, Title c"),
+    ] {
+        let hyper = Hyper::new();
+        commit(&hyper.repo, "long", &long("1", "9", "5"));
+        for (id, text) in [
+            ("a", long("a", "9", "5")),
+            ("b", long("1", "b", "5")),
+            ("d", long("d", "9", "5")),
+        ] {
+            hyper.writes(id, "long", &text);
+        }
+        let both = long("a", "b", "5");
+        let its_own = long("a", "b", "c");
+        hyper.works("c", move |dir| {
+            assert_eq!(fs::read_to_string(dir.join("long")).unwrap(), both);
+            commit(dir, "c.txt", "from c");
+            if writes {
+                commit(dir, "long", &its_own);
+            }
+        });
+        let (code, _, outcome) = hyper.run(None, &["a", "b", "c<a,b", "d"]);
+        assert_eq!(code, 5, "{outcome}");
+        let work = &outcome["joined_work"];
+        assert_eq!(list(&work["set_aside"]).len(), 1, "{outcome}");
+        assert_eq!(work["set_aside"][0]["assignment"], "Title d");
+        let why = text(&work["set_aside"][0]["why"]);
+        // In which order depends on who was done first.
+        let names = why.strip_prefix("conflicts in long (also changed by ");
+        let names = names.and_then(|names| names.strip_suffix(")"));
+        let mut names: Vec<&str> = names.expect(why).split(", ").collect();
+        names.sort_unstable();
+        assert_eq!(names.join(", "), named);
+    }
+}
+
 #[test]
 fn what_a_prerequisite_did_not_finish_or_commit_stays_out_and_is_named() {
     let hyper = Hyper::new();

@@ -40,6 +40,8 @@ pub struct Selection<'p> {
     /// that was only saved comes behind the work of all agents that completed, so that it cannot
     /// get in their way.
     pub pieces: Vec<Piece>,
+    /// For [`JoinRequest::merges`](super::JoinRequest::merges).
+    pub merges: Vec<String>,
     /// Every source of the plan with the place of its agent there.
     ways: Vec<(usize, &'p Source, Way)>,
 }
@@ -196,6 +198,7 @@ impl<'p> Selection<'p> {
         });
         Ok(Self {
             start,
+            merges: merges(plan).into_iter().map(str::to_owned).collect(),
             ways: ways.collect(),
             pieces,
         })

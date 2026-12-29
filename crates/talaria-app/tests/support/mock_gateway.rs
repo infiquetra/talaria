@@ -1608,6 +1608,52 @@ impl MockGateway {
 // The socket task
 // ---------------------------------------------------------------------------------------------
 
+/// Write what the gateway was told to write. A killed connection is over: the socket is to be
+/// dropped before the answer to that.
+async fn carry_out(
+    command: Cmd,
+    socket: &mut WebSocketStream<TcpStream>,
+    shared: &Weak<Shared>,
+    connection: u64,
+) -> std::ops::ControlFlow<oneshot::Sender<()>> {
+    match command {
+        Cmd::Send { text, meta, done } => {
+            if let Some(shared) = shared.upgrade() {
+                let at = Instant::now();
+                lock(&shared).written.push(Written {
+                    kind: meta.kind,
+                    id: meta.id,
+                    method: meta.method,
+                    event_type: meta.event_type,
+                    at,
+                    connection,
+                });
+            }
+            let _ = socket.send(Message::text(text)).await;
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
+        }
+        Cmd::Close { code, done } => {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::from(code),
+                    reason: "".into(),
+                })))
+                .await;
+            let _ = done.send(());
+        }
+        Cmd::Kill(done) => {
+            // End the stream before dropping the socket. macOS has discarded a socket dropped
+            // with unread requests in it without telling the client, which then learns of the
+            // loss only from its heartbeat.
+            let _ = socket.get_mut().shutdown().await;
+            return std::ops::ControlFlow::Break(done);
+        }
+    }
+    std::ops::ControlFlow::Continue(())
+}
+
 async fn run_socket(
     mut socket: WebSocketStream<TcpStream>,
     mut commands: mpsc::UnboundedReceiver<Cmd>,
@@ -1616,66 +1662,50 @@ async fn run_socket(
     connection: u64,
 ) {
     let mut reading = true;
-    loop {
+    let killed = 'socket: loop {
         tokio::select! {
             biased;
             command = commands.recv() => {
-                let Some(command) = command else { break };
-                match command {
-                    Cmd::Send { text, meta, done } => {
-                        if let Some(shared) = shared.upgrade() {
-                            let at = Instant::now();
-                            lock(&shared).written.push(Written {
-                                kind: meta.kind,
-                                id: meta.id,
-                                method: meta.method,
-                                event_type: meta.event_type,
-                                at,
-                                connection,
-                            });
-                        }
-                        let _ = socket.send(Message::text(text)).await;
-                        if let Some(done) = done {
-                            let _ = done.send(());
-                        }
-                    }
-                    Cmd::Close { code, done } => {
-                        let _ = socket
-                            .send(Message::Close(Some(CloseFrame {
-                                code: CloseCode::from(code),
-                                reason: "".into(),
-                            })))
-                            .await;
-                        let _ = done.send(());
-                    }
-                    Cmd::Kill(done) => {
-                        // End the stream before dropping the socket. macOS has discarded a
-                        // socket dropped with unread requests in it without telling the
-                        // client, which then learns of the loss only from its heartbeat.
-                        let _ = socket.get_mut().shutdown().await;
-                        drop(socket);
-                        let _ = done.send(());
-                        break;
-                    }
+                let Some(command) = command else { break None };
+                let written = carry_out(command, &mut socket, &shared, connection).await;
+                if let std::ops::ControlFlow::Break(done) = written {
+                    break Some(done);
                 }
             }
             incoming = socket.next(), if reading => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let at = Instant::now();
-                        let Some(shared) = shared.upgrade() else { break };
-                        handle_frame(&shared, &own, connection, &text, at).await;
+                        let Some(state) = shared.upgrade() else { break None };
+                        // A held request keeps the next ones waiting, but not the events, which
+                        // Hermes sends whatever it still has to answer.
+                        let handling = handle_frame(&state, &own, connection, &text, at);
+                        tokio::pin!(handling);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = &mut handling => break,
+                                command = commands.recv() => {
+                                    let Some(command) = command else { break 'socket None };
+                                    let written =
+                                        carry_out(command, &mut socket, &shared, connection).await;
+                                    if let std::ops::ControlFlow::Break(done) = written {
+                                        break 'socket Some(done);
+                                    }
+                                }
+                            }
+                        }
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         let at = Instant::now();
-                        let Some(shared) = shared.upgrade() else { break };
+                        let Some(shared) = shared.upgrade() else { break None };
                         if let Ok(text) = std::str::from_utf8(&bytes) {
                             handle_frame(&shared, &own, connection, text, at).await;
                         }
                     }
                     // Issue #246: the client ended the socket cleanly.
                     Some(Ok(Message::Close(_))) => {
-                        let Some(shared) = shared.upgrade() else { break };
+                        let Some(shared) = shared.upgrade() else { break None };
                         lock(&shared).client_closed.insert(connection);
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -1692,6 +1722,10 @@ async fn run_socket(
                 }
             }
         }
+    };
+    drop(socket);
+    if let Some(done) = killed {
+        let _ = done.send(());
     }
 }
 

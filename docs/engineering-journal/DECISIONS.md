@@ -2,6 +2,42 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-29
+
+### A folder goes without `--force` when all its files have landed
+
+**Decision.** `worktrees prune`, and `worktrees remove` without `--force`, take a folder with uncommitted files when each of them is
+byte for byte what a checkout of its landed commit gives, and the project's `HEAD` has that commit
+([`landed.rs`](../../crates/talaria-workflow/src/worktree/git/landed.rs)). The preview names the commit. A worker of a swarm rarely
+commits, so before this nearly every folder of a swarm needed `--force`, and people who type that every time lose something one day.
+
+**The last look is Git's.** `git worktree remove --force` deletes what came a moment before; that was measured. So the folder is set
+aside, looked at again, and its branch and index are put on the commit that has all its files. Then it is clean, and Git removes it
+without `--force`, which looks once more. The index from before is kept beside it under a name with both commits. If anything has
+changed, or after a kill, the next step puts the branch, the index and the folder back.
+
+**Bytes, not `git status`.** With `text` attributes Git calls a file with other line endings unchanged. The bytes are compared
+with what a checkout would write.
+
+**A saved branch no longer keeps the folder by itself.** It does when it has anything that has not landed. One with exactly the
+landed files says nothing new. The branch stays either way, and the output names it: saved work is only deleted by a person.
+
+**Rejected.** A rule for work that a person took over with a rebase, a squash or a cherry-pick. `HEAD` then has other commits, and
+"the same content somewhere in the history" is a guess about files that are gone afterwards.
+
+**Revisit when.** People report folders that stay although everything in them has landed.
+
+### A ref holds the newest joined commit of a swarm
+
+**Decision.** The branch of a swarm belongs to the person, who may delete it while the swarm works. The newest joined commit now also
+has a ref under `refs/talaria/swarm/<run>/`, like the commits of a failed check. A resume sets it for a run that an older version began.
+So `git gc --prune=now` takes nothing that the next piece needs.
+
+**What is left afterwards.** With the last folder of a run, these refs go, and so do the branches of its joined work if `HEAD` has
+them, no folder has them checked out and nobody has moved them. In every other case they stay, with `--force` too, and the output
+says why. Joined work that no branch has keeps its ref. Only `--force` lets go of it, and names the commit. So only `…-saved` branches
+are left of a run whose work was merged.
+
 ## 2026-12-28
 
 ### An event about the approval mode is a reason to read it, and no answer

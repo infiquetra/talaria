@@ -33,11 +33,11 @@ pub enum WorktreesCommand {
     /// commits the source checkout's HEAD does not contain.
     List(ListArgs),
     /// Remove a run's agent worktrees and their branches. Without --force, keeps any worktree
-    /// that has uncommitted changes or commits the source checkout's HEAD lacks.
+    /// with changes or commits that the source checkout's HEAD lacks.
     Remove(RemoveArgs),
     /// Across every run, remove the worktrees of runs that completed long enough ago, where the
-    /// folder is clean and its work is already in the source checkout's HEAD. Shows what it
-    /// would do and changes nothing unless --apply is given.
+    /// source checkout's HEAD already has all that is in the folder. Shows what it would do and
+    /// changes nothing unless --apply is given.
     Prune(PruneArgs),
 }
 #[derive(Clone, Debug, Args)]
@@ -191,7 +191,7 @@ fn prune_text(report: &PruneReport, apply: bool, older_than: Duration) -> String
             )
         };
         text.push_str(&format!(
-            "{} {}, {} kept, {} failed. Only clean worktrees of {which} are pruned, and only when the source checkout's HEAD contains their work.\n",
+            "{} {}, {} kept, {} failed. Only worktrees of {which} are pruned, and only when the source checkout's HEAD contains all the work in them.\n",
             if apply { "Removed" } else { "Would remove" },
             count(CleanupAction::Removed) + count(CleanupAction::WouldRemove),
             count(CleanupAction::Kept),
@@ -593,6 +593,13 @@ mod tests {
         assert!(status.success());
     }
 
+    fn git_text(repo: &std::path::Path, args: &[&str]) -> String {
+        let told = Command::new("git").arg("-C").arg(repo).args(args).output();
+        let told = told.unwrap();
+        assert!(told.status.success(), "{told:?}");
+        String::from_utf8(told.stdout).unwrap().trim().into()
+    }
+
     const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 
     /// A runs directory holding one run with two worktrees: one clean, one dirty. The run
@@ -833,7 +840,7 @@ mod tests {
                 "Preview: nothing is changed. Run it again with --apply to remove what is listed as would remove.\n\
                  would remove {} (agent unknown) and branch {clean_branch}\n\
                  kept {} (agent unknown): 1 uncommitted changed file in the folder\n\
-                 Would remove 1, 1 kept, 0 failed. Only clean worktrees of runs that completed at least 7 days ago are pruned, and only when the source checkout's HEAD contains their work.\n",
+                 Would remove 1, 1 kept, 0 failed. Only worktrees of runs that completed at least 7 days ago are pruned, and only when the source checkout's HEAD contains all the work in them.\n",
                 clean.display(),
                 dirty.display()
             )
@@ -853,7 +860,7 @@ mod tests {
                 "removed {} (agent unknown) and branch {clean_branch}\n\
                  \x20 discarded: 1 verified build output folder deleted with the folder\n\
                  failed {} (agent unknown): cannot remove the folder: busy\n\
-                 Removed 1, 0 kept, 1 failed. Only clean worktrees of runs that completed at least 1 day 12 hours ago are pruned, and only when the source checkout's HEAD contains their work.\n\
+                 Removed 1, 0 kept, 1 failed. Only worktrees of runs that completed at least 1 day 12 hours ago are pruned, and only when the source checkout's HEAD contains all the work in them.\n\
                  warning: run OTHER: cannot read launch.json: gone?[2J\n",
                 clean.display(),
                 dirty.display()
@@ -897,11 +904,70 @@ mod tests {
         // With no age asked for, the closing line does not name one.
         let text = prune_text(&report, false, Duration::ZERO);
         assert!(
-            text.contains(
-                "0 failed. Only clean worktrees of completed runs are pruned, and only when"
-            ),
+            text.contains("0 failed. Only worktrees of completed runs are pruned, and only when"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn the_texts_say_that_uncommitted_files_go_because_they_have_landed() {
+        let (temp, runs, clean, dirty) = runs_fixture();
+        completed_long_ago(&runs);
+        let (repo, run) = (temp.path().join("repo"), runs.join(RUN));
+        // What a swarm notes when the work of this folder has landed, with the same commit in HEAD.
+        let digest = "b".repeat(64);
+        let branch = format!("talaria/wf/{RUN}/{digest}-0");
+        let saved = format!("{branch}-saved");
+        talaria_workflow::worktree::save_uncommitted(&dirty, &saved, "Save").unwrap();
+        let all = git_text(&repo, &["rev-parse", &saved]);
+        fs::write(repo.join("note.txt"), "x").unwrap();
+        git(&repo, &["add", "note.txt"]);
+        git(&repo, &["commit", "-m", "Write a note"]);
+        let commit = git_text(&repo, &["rev-parse", "HEAD"]);
+        let journal = run.join("journal.jsonl");
+        let ended = fs::read_to_string(&journal).unwrap();
+        let piece = serde_json::json!({
+            "piece":"p","folder":digest,"all":all,"end":"landed","commit":commit
+        });
+        let landed = serde_json::json!({"v":1,"seq":2,"at_ms":1,"t":"engine","event":{
+            "event":"swarm_landed","swarm":1,"nth":1,"tip":commit,"pieces":[piece]
+        }});
+        let ended = ended.replace("\"seq\":2", "\"seq\":3");
+        let (first, last) = ended.split_once('\n').unwrap();
+        fs::write(&journal, format!("{first}\n{landed}\n{last}")).unwrap();
+        fs::write(run.join("board.jsonl"), "").unwrap();
+        let text = |apply: bool| {
+            let report = runner::worktrees::prune(&runs, Duration::ZERO, apply, now_ms());
+            prune_text(&report, apply, Duration::ZERO)
+        };
+        let clean_branch = format!("talaria/wf/{RUN}/{}-0", "a".repeat(64));
+        let (clean, dirty) = (clean.display(), dirty.display());
+        let expected = |removed: &str, lost: &str| {
+            format!(
+                "{removed} {clean} (agent unknown) and branch {clean_branch}\n\
+                 {removed} {dirty} (agent unknown) and branch {branch}\n\
+                 \x20 branch {saved} kept: it has the same files, and saved work is only deleted by a person\n\
+                 \x20 {lost}: 1 uncommitted changed file, because it has landed as it is, as commit {commit}\n"
+            )
+        };
+        let preview = text(false);
+        let told = expected("would remove", "would discard");
+        assert!(preview.contains(&told), "{preview}");
+        let note = std::path::Path::new(&dirty.to_string()).join("note.txt");
+        fs::write(&note, "later").unwrap();
+        let kept = text(false);
+        assert!(
+            kept.contains("1 uncommitted changed file in the folder"),
+            "{kept}"
+        );
+        assert!(kept.contains("Would remove 1, 1 kept, 0 failed."), "{kept}");
+        fs::write(&note, "x").unwrap();
+        let applied = text(true);
+        assert!(
+            applied.contains(&expected("removed", "discarded")),
+            "{applied}"
+        );
+        assert!(branch_exists(&repo, &saved) && !branch_exists(&repo, &branch));
     }
 
     #[test]

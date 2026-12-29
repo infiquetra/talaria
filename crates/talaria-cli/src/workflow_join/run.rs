@@ -157,6 +157,7 @@ fn ready<'p>(args: &JoinArgs, dir: &Path, plan: &'p JoinPlan) -> Result<Ready<'p
         check: args.check.clone(),
         branch: String::new(),
         find_failing: args.find_failing,
+        merges: selection.merges.clone(),
     };
     Ok(Ready {
         slot: slot(dir, &request).map_err(not_joined)?,
