@@ -5,6 +5,7 @@
 //! depends on a terminal library. Every gateway call runs in a spawned task and comes back as an
 //! [`AppMessage`]; the loop itself never waits on the network.
 
+mod approval_news;
 pub mod choice;
 mod old_conversation;
 mod prompt_skills;
@@ -8417,6 +8418,10 @@ fn configure_input(
         return Vec::new();
     };
     let now = Instant::now();
+    let is_step_done = matches!(
+        input,
+        talaria_core::configure::ConfigureInput::StepDone { .. }
+    );
     let produced = configure.update(input, now);
     let phase = configure.view(now).phase;
     state.configure_tick_at =
@@ -8435,8 +8440,14 @@ fn configure_input(
             ConfigureEffect::Open(action) => {
                 effects.extend(local_effect(state, action, String::new(), String::new()))
             }
-            effect => network.push(effect),
+            effect => {
+                approval_news::asks_with_step(state, &effect);
+                network.push(effect);
+            }
         }
+    }
+    if is_step_done {
+        effects.extend(approval_news::is_answered(state));
     }
     if !network.is_empty() {
         effects.push(AppEffect::Configure {
@@ -8515,6 +8526,9 @@ fn settings_input(
         return Vec::new();
     }
     let mut result = Vec::new();
+    if matches!(input, talaria_core::settings::SettingsInput::Written(_)) {
+        result.extend(approval_news::is_answered(state));
+    }
     for effect in state.settings.update(input) {
         match effect {
             SettingsEffect::Notice(text) => result.push(notice_lines(&text)),
@@ -8552,6 +8566,10 @@ fn settings_input(
                 if matches!(effect, SettingsEffect::Load { .. }) {
                     state.settings_generation = state.settings_generation.wrapping_add(1);
                     state.settings_service = None;
+                }
+                if let SettingsEffect::Write { patch } = &effect {
+                    let mode = patch.pointer("/approvals/mode").and_then(Value::as_str);
+                    approval_news::asks(state, mode);
                 }
                 result.push(AppEffect::Settings {
                     generation: state.settings_generation,
@@ -10227,9 +10245,13 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
     if let Some(perms) = state.permissions.as_ref() {
         let (profile_reading, session_reading) = perms.provenance_readings();
         let perms_session = perms.session_id();
+        let is_elsewhere = perms.is_changed_elsewhere();
         if let Some(opened) = state.opened.as_mut()
             && state.opened_profile.as_deref().unwrap_or(&state.profile) == state.profile
         {
+            if is_elsewhere {
+                opened.state.note_mode_elsewhere(profile_reading);
+            }
             if perms_session == Some(opened.session_id.as_str()) {
                 opened
                     .state
@@ -10240,6 +10262,9 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
         }
         for (key, retained) in &mut state.retained_sessions {
             if key.profile == state.profile {
+                if is_elsewhere {
+                    retained.state.note_mode_elsewhere(profile_reading);
+                }
                 retained.state.set_profile_approval_mode(profile_reading);
             }
         }
@@ -11924,14 +11949,16 @@ fn hivecode_save(state: &mut AppState) -> Option<AppEffect> {
 /// A presented command's reply becomes a cell instead of a notice, and the standing state
 /// hears that the command finished.
 fn command_done(state: &mut AppState, typed: &str, outcome: CommandOutcome) -> Vec<AppEffect> {
-    // Hermes's own `/yolo` and `/approvals` push no event, so both settings are read again (#237).
+    // No event says when the bypass changed, and an older Hermes says nothing about the mode
+    // either, so both settings are read again after `/yolo` and `/approvals` (#237).
     let name = parse_slash_line(typed)
         .map(|line| line.name)
         .unwrap_or_default();
     let reread = state
         .opened
         .as_ref()
-        .and_then(|opened| hermes_command_finished(&opened.session_id, &name, &outcome));
+        .and_then(|opened| hermes_command_finished(&opened.session_id, &name, &outcome))
+        .or_else(|| (name == "approvals").then_some(PermissionsInput::ModeAnswered));
     let mut effects = Vec::new();
     let catalog = state.commands.catalog.clone();
     let presented = automation_actions(typed, &outcome, catalog.as_ref());
@@ -12099,10 +12126,9 @@ fn run_command(state: &mut AppState, typed: String) -> Vec<AppEffect> {
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(&name))];
     };
-    vec![AppEffect::RunCommand {
-        session_id: opened.session_id.clone(),
-        typed,
-    }]
+    let session_id = opened.session_id.clone();
+    approval_news::asks_with_command(state, &typed);
+    vec![AppEffect::RunCommand { session_id, typed }]
 }
 
 /// The model picker's own commands, which the local table names and the loop turns into
@@ -12767,6 +12793,8 @@ fn host_switch_finished(state: &mut AppState, result: Result<(), String>) -> Vec
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
     forget_profile_views(state);
+    // Another machine's profile of the same name has an approval mode of its own.
+    replace_permissions_for_profile(state, state.profile.clone());
     bind_rewind_session(state, None);
     if let Some(old) = state.opened.take() {
         state
@@ -16303,6 +16331,15 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
 }
 
 fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec<AppEffect> {
+    let news = approval_news::announced(state, &event);
+    let mut effects = route_link_event(state, event, arrived_ms);
+    if let Some(news) = news {
+        effects.extend(approval_news::hear(state, &news));
+    }
+    effects
+}
+
+fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
     if matches!(
         &event,
@@ -16884,8 +16921,8 @@ fn link_event_at(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> Vec
                     },
                 ));
                 if completed {
-                    // Hermes pushes no event when an approval setting changes, so a finished
-                    // turn reads both again (#237).
+                    // No event says when the bypass changed, and an older Hermes says nothing
+                    // about the mode either, so a finished turn reads both again (#237).
                     effects.extend(permissions(
                         state,
                         PermissionsInput::TurnCompleted { session_id },

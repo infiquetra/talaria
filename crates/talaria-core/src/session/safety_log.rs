@@ -90,6 +90,8 @@ pub enum SafetyEvent {
         profile: Reading<ApprovalMode>,
         session_off: Reading<bool>,
     },
+    /// The profile's approval mode changed, and not through this window.
+    ModeChangedElsewhere { profile: ApprovalMode },
 }
 
 /// Bounded in-memory, per-session audit log backing `/permissions log`.
@@ -125,13 +127,7 @@ impl SafetyLog {
         profile: Reading<ApprovalMode>,
         session_off: Reading<bool>,
     ) {
-        let profile_changed = match profile {
-            Reading::Known(mode) if self.last_confirmed_profile != Some(mode) => {
-                self.last_confirmed_profile = Some(mode);
-                true
-            }
-            _ => false,
-        };
+        let profile_changed = self.is_new_mode(profile);
         let session_changed = match session_off {
             Reading::Known(off) if self.last_confirmed_session_off != Some(off) => {
                 self.last_confirmed_session_off = Some(off);
@@ -160,13 +156,7 @@ impl SafetyLog {
     /// Update only the shared profile approval reading (leaving this session's own bypass
     /// reading untouched), recording a confirmed mode transition when changed to a known value.
     pub fn set_profile_approval_mode(&mut self, profile: Reading<ApprovalMode>) {
-        let profile_changed = match profile {
-            Reading::Known(mode) if self.last_confirmed_profile != Some(mode) => {
-                self.last_confirmed_profile = Some(mode);
-                true
-            }
-            _ => false,
-        };
+        let profile_changed = self.is_new_mode(profile);
         self.profile = profile;
         if profile_changed {
             self.push(SafetyEvent::ModeConfirmed {
@@ -174,6 +164,26 @@ impl SafetyLog {
                 session_off: Reading::NotRead,
             });
         }
+    }
+
+    /// The profile's mode was changed without this window. It is recorded as such when it differs
+    /// from the mode this log knew; the first mode of a log is no change.
+    pub fn note_mode_elsewhere(&mut self, profile: Reading<ApprovalMode>) {
+        let knew_one = self.last_confirmed_profile.is_some();
+        if let Reading::Known(mode) = profile
+            && knew_one
+            && self.is_new_mode(profile)
+        {
+            self.profile = profile;
+            self.push(SafetyEvent::ModeChangedElsewhere { profile: mode });
+        }
+    }
+
+    fn is_new_mode(&mut self, profile: Reading<ApprovalMode>) -> bool {
+        let Reading::Known(mode) = profile else {
+            return false;
+        };
+        self.last_confirmed_profile.replace(mode) != Some(mode)
     }
 
     /// Update only this session's bypass reading (leaving the shared profile reading
@@ -340,6 +350,10 @@ fn format_entry(entry: &SafetyEvent) -> String {
             }
             format!("Mode confirmed: {}", parts.join(", "))
         }
+        SafetyEvent::ModeChangedElsewhere { profile } => format!(
+            "Mode changed outside this window: profile approvals {}",
+            profile.as_wire()
+        ),
     }
 }
 

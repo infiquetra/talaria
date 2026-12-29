@@ -31,6 +31,8 @@ mod alert_gate;
 mod appearance;
 #[path = "integration/approval_mode.rs"]
 mod approval_mode;
+#[path = "integration/approval_news.rs"]
+mod approval_news;
 #[path = "integration/approval_segment.rs"]
 mod approval_segment;
 #[path = "integration/attention.rs"]

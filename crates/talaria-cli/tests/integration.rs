@@ -10,6 +10,8 @@ mod swarm_story;
 
 #[path = "integration/acp_cmd.rs"]
 mod acp_cmd;
+#[path = "integration/approval_truth.rs"]
+mod approval_truth;
 #[path = "integration/attach_cli.rs"]
 mod attach_cli;
 #[path = "integration/bench_replay.rs"]

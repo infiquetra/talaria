@@ -8,6 +8,8 @@
 
 use std::time::{Duration, Instant};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::commands::CommandOutcome;
 use crate::session::NoticeKind;
 
@@ -22,6 +24,12 @@ const OFF_CONFIRM_WINDOW: Duration = Duration::from_secs(30);
 
 /// The longest unrecognised refusal reason shown to the developer.
 const MAX_REASON_CHARS: usize = 80;
+
+/// The longest reason of an administrator that is shown, in letters: three lines of 100 columns.
+const MAX_DETAIL_LETTERS: usize = 300;
+
+/// The key of the profile's approval mode, as Hermes names it in a refusal.
+const MODE_KEY: &str = "approvals.mode";
 
 /// The profile's approval mode as Hermes reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,12 +140,27 @@ pub enum CallFailure {
         /// The JSON-RPC error message.
         message: String,
     },
+    /// Hermes refused the call and said why in its own words, each cleaned to one line.
+    RefusedBecause {
+        /// The setting the refusal names.
+        field: Option<String>,
+        /// What it says about the setting, for example `managed by your administrator`.
+        detail: String,
+    },
     /// Hermes never answered, or the connection dropped first.
     Unknown,
     /// Hermes answered something Talaria could not read.
     Unreadable,
     /// The call was never sent.
     NotSent,
+}
+
+impl CallFailure {
+    /// Whether the refusal is about the profile's approval mode. An administrator can pin it
+    /// while Hermes runs, and Hermes sends no event then: the mode known so far is in doubt.
+    fn names_the_mode(&self) -> bool {
+        matches!(self, CallFailure::RefusedBecause { field, .. } if field.as_deref() == Some(MODE_KEY))
+    }
 }
 
 /// How a Hermes-side slash command finished.
@@ -221,6 +244,20 @@ pub enum PermissionsInput {
         /// How the command finished.
         result: HermesCommandResult,
     },
+    /// An event of this profile names the approval mode. It is not believed: another mode than
+    /// the one known so far is only the reason to read it.
+    ModeAnnounced {
+        /// The mode the event names.
+        mode: ApprovalMode,
+    },
+    /// This window asks Hermes for a mode in another way than with `/permissions`: with
+    /// `/approvals` or by saving a setting.
+    ModeAsked {
+        /// The mode asked for.
+        mode: ApprovalMode,
+    },
+    /// Hermes answered the oldest request of [`PermissionsInput::ModeAsked`], whatever it said.
+    ModeAnswered,
     /// The approvals toggle key was pressed.
     ToggleKey,
     /// A parsed `/permissions` command line.
@@ -334,8 +371,12 @@ pub struct PermissionsState {
     session_set: Option<(u64, bool)>,
     /// The latest intended bypass while a write is in flight.
     wanted: Option<bool>,
-    /// The generation of the profile write in flight.
-    profile_set: Option<u64>,
+    /// The profile write in flight: its generation and the mode it carries.
+    profile_set: Option<(u64, ApprovalMode)>,
+    /// A profile write went out while a read was in flight, whose answer no longer counts.
+    profile_read_lost: bool,
+    /// What events say about the profile's mode, and who changed it.
+    news: ModeNews,
     off_confirm_until: Option<Instant>,
     /// The failed-read notice of each kind has already been shown.
     profile_failure_noticed: bool,
@@ -344,6 +385,44 @@ pub struct PermissionsState {
     /// cleared only by the next successful read of that kind.
     profile_unknown: bool,
     session_unknown: bool,
+}
+
+/// What events say about the profile's mode, and whether this window changed it.
+///
+/// Hermes repeats the mode in many events, so only a mode that differs from the last one known
+/// is news. An event is older or newer than a request on its way, and nothing tells which: the
+/// answer to a request sent before the news does not count.
+#[derive(Default)]
+struct ModeNews {
+    /// The mode of the last news, until an answer counts.
+    announced: Option<ApprovalMode>,
+    /// The mode the last event named since the latest profile request went out.
+    heard: Option<ApprovalMode>,
+    /// News came while a read was in flight.
+    outdated: bool,
+    /// This gateway names the mode in its events; an older one never does.
+    sends_mode: bool,
+    /// The last mode that counted. It survives a reconnect.
+    confirmed: Option<ApprovalMode>,
+    /// This window brought about the last change of `confirmed`.
+    is_own: bool,
+    /// Approvals went off elsewhere, and no event has said so yet.
+    off_untold: bool,
+    /// Modes this window asked for in another way than with a write of its own, each with the
+    /// generation from which a read answers after Hermes settled it.
+    asked: Vec<(ApprovalMode, Option<u64>)>,
+}
+
+impl ModeNews {
+    /// The oldest request still open is settled: a read from `generation` on shows its result.
+    fn settle(&mut self, generation: u64) -> bool {
+        let open = self.asked.iter_mut().find(|(_, from)| from.is_none());
+        open.map(|(_, from)| *from = Some(generation)).is_some()
+    }
+
+    fn settle_all(&mut self, generation: u64) {
+        while self.settle(generation) {}
+    }
 }
 
 impl PermissionsState {
@@ -371,6 +450,8 @@ impl PermissionsState {
             session_set: None,
             wanted: None,
             profile_set: None,
+            profile_read_lost: false,
+            news: ModeNews::default(),
             off_confirm_until: None,
             profile_failure_noticed: false,
             session_failure_noticed: false,
@@ -443,6 +524,12 @@ impl PermissionsState {
         &self.session_off
     }
 
+    /// Whether the confirmed profile mode came about without this window.
+    #[must_use]
+    pub fn is_changed_elsewhere(&self) -> bool {
+        !self.news.is_own
+    }
+
     /// The foreground session id currently tracked, if any.
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
@@ -504,7 +591,15 @@ impl PermissionsState {
         self.reread_profile = false;
         self.reread_session = false;
         self.session_set = None;
-        self.profile_set = None;
+        // What became of a write or a command on its way shows in the first read of the new connection.
+        if let Some((_, mode)) = self.profile_set.take() {
+            self.news.asked.push((mode, None));
+        }
+        self.news.settle_all(self.next_generation);
+        self.news.announced = None;
+        self.news.heard = None;
+        self.news.outdated = false;
+        self.profile_read_lost = false;
         self.wanted = None;
         if self.profile != Reading::NotRead {
             self.profile = Reading::Pending;
@@ -548,7 +643,17 @@ impl PermissionsState {
                 result,
             } => {
                 if self.is_current(&session_id) && (name == "yolo" || name == "approvals") {
+                    if name == "approvals" {
+                        self.news.settle(self.next_generation);
+                    }
                     self.hermes_command_finished(result, effects);
+                }
+            }
+            PermissionsInput::ModeAnnounced { mode } => self.mode_announced(mode, effects),
+            PermissionsInput::ModeAsked { mode } => self.news.asked.push((mode, None)),
+            PermissionsInput::ModeAnswered => {
+                if self.news.settle(self.next_generation) {
+                    self.request_profile_read(effects);
                 }
             }
             PermissionsInput::ToggleKey => self.toggle(effects),
@@ -604,6 +709,7 @@ impl PermissionsState {
         self.session_read = None;
         self.reread_profile = false;
         self.reread_session = false;
+        self.news.outdated = false;
         let call = call.filter(|call| {
             (self.connection_floor..self.next_generation).contains(&call.generation)
         });
@@ -621,6 +727,7 @@ impl PermissionsState {
 
     fn close_session(&mut self) {
         self.session_id = None;
+        self.news.settle_all(self.next_generation);
         self.session_off = Reading::NotRead;
         self.session_set = None;
         self.session_read = None;
@@ -654,20 +761,96 @@ impl PermissionsState {
         }
     }
 
-    /// Asks for the profile mode. A read already in flight turns the request
-    /// into a single re-read after its reply; a write in flight makes it
-    /// unnecessary, because the write's reply is newer.
+    /// Asks for the profile mode. A read or a write already in flight turns the
+    /// request into a single re-read after its reply.
     fn request_profile_read(&mut self, effects: &mut Vec<PermissionsEffect>) {
-        if self.profile_read.is_some() {
+        if self.profile_read.is_some() || self.profile_set.is_some() {
             self.reread_profile = true;
-            return;
-        }
-        if self.profile_set.is_some() {
             return;
         }
         let generation = self.take_generation();
         self.profile_read = Some(generation);
+        self.reread_profile = false;
+        self.news.heard = None;
         effects.push(PermissionsEffect::ReadProfileMode { generation });
+    }
+
+    /// An event names the profile's mode. The one known so far may be the word of an event too,
+    /// while the read that it caused is on its way. Only another mode is news: it takes away
+    /// what was confirmed and is read. Without a known mode the read on its way decides.
+    fn mode_announced(&mut self, mode: ApprovalMode, effects: &mut Vec<PermissionsEffect>) {
+        self.news.sends_mode = true;
+        self.news.heard = Some(mode);
+        let known = self.news.announced.or(match self.profile {
+            Reading::Known(mode) => Some(mode),
+            _ => None,
+        });
+        if known == Some(mode) {
+            if self.profile == Reading::Known(ApprovalMode::Off) && self.news.off_untold {
+                self.tell_off_elsewhere(effects);
+            }
+            return;
+        }
+        let has_request = self.profile_read.is_some() || self.profile_set.is_some();
+        if known.is_none() && (has_request || self.profile != Reading::Failed) {
+            return;
+        }
+        self.news.announced = Some(mode);
+        if matches!(self.profile, Reading::Known(_)) {
+            self.profile = Reading::Pending;
+        }
+        // The answer to a write on its way says itself whether another read is needed.
+        if self.profile_read.is_some() {
+            self.news.outdated = true;
+        } else if self.profile_set.is_none() {
+            self.request_profile_read(effects);
+        }
+    }
+
+    /// Hermes confirmed the mode. A change to `off` from elsewhere is said once. A read can find
+    /// it before the event comes, and then it waits for the event only while no event of this
+    /// gateway ever named a mode: an older gateway names none, and there the line stays away.
+    fn confirm_profile(
+        &mut self,
+        mode: ApprovalMode,
+        is_own: bool,
+        effects: &mut Vec<PermissionsEffect>,
+    ) {
+        self.profile = Reading::Known(mode);
+        self.profile_unknown = false;
+        self.profile_failure_noticed = false;
+        self.news.announced = None;
+        let before = self.news.confirmed.replace(mode);
+        if before == Some(mode) {
+            return;
+        }
+        self.news.is_own = is_own;
+        self.news.off_untold = mode == ApprovalMode::Off && before.is_some() && !is_own;
+        if self.news.off_untold && self.news.sends_mode {
+            self.tell_off_elsewhere(effects);
+        }
+    }
+
+    fn tell_off_elsewhere(&mut self, effects: &mut Vec<PermissionsEffect>) {
+        if self.session_id.is_none() {
+            return;
+        }
+        self.news.off_untold = false;
+        let text = format!(
+            "Approvals were turned off for profile {} outside this window.",
+            self.profile_name
+        );
+        notice(effects, NoticeKind::Warning, text);
+    }
+
+    /// What was confirmed is in doubt: it is not shown until a new read confirms it.
+    fn doubt_profile(&mut self, effects: &mut Vec<PermissionsEffect>) {
+        self.profile = Reading::Pending;
+        if self.profile_read.is_some() {
+            self.news.outdated = true;
+        } else {
+            self.request_profile_read(effects);
+        }
     }
 
     /// Asks for the session bypass, with the same rules as the profile read.
@@ -675,11 +858,8 @@ impl PermissionsState {
         let Some(session_id) = self.session_id.clone() else {
             return;
         };
-        if self.session_read.is_some() {
+        if self.session_read.is_some() || self.session_set.is_some() {
             self.reread_session = true;
-            return;
-        }
-        if self.session_set.is_some() {
             return;
         }
         let generation = self.take_generation();
@@ -714,11 +894,19 @@ impl PermissionsState {
             return;
         }
         self.profile_read = None;
+        let is_outdated = std::mem::take(&mut self.news.outdated);
         match result {
+            _ if is_outdated => self.request_profile_read(effects),
+            Ok(mode) if self.news.heard.is_some_and(|heard| heard != mode) => {
+                self.doubt_profile(effects);
+            }
             Ok(mode) => {
-                self.profile = Reading::Known(mode);
-                self.profile_unknown = false;
-                self.profile_failure_noticed = false;
+                let is_own = self.news.asked.iter().any(|(asked, _)| *asked == mode);
+                // One that is fulfilled is over, even when its own answer never comes.
+                self.news.asked.retain(|(asked, from)| {
+                    *asked != mode && from.is_none_or(|from| from > generation)
+                });
+                self.confirm_profile(mode, is_own, effects);
             }
             Err(failure) => {
                 self.profile = Reading::Failed;
@@ -782,10 +970,12 @@ impl PermissionsState {
     /// Sends a profile write. Any read in flight is now older than the write.
     fn send_profile_write(&mut self, mode: ApprovalMode, effects: &mut Vec<PermissionsEffect>) {
         let generation = self.take_generation();
-        self.profile_set = Some(generation);
+        self.profile_set = Some((generation, mode));
         self.profile_floor = generation;
-        self.profile_read = None;
+        self.profile_read_lost = self.profile_read.take().is_some();
         self.reread_profile = false;
+        self.news.heard = None;
+        self.news.outdated = false;
         effects.push(PermissionsEffect::SetProfileMode { generation, mode });
     }
 
@@ -931,8 +1121,12 @@ impl PermissionsState {
                 if self.session_off == Reading::Pending {
                     self.request_session_read(effects);
                 }
+                if failure.names_the_mode() {
+                    self.doubt_profile(effects);
+                }
             }
         }
+        self.run_rereads(effects);
     }
 
     fn profile_set_reply(
@@ -942,31 +1136,38 @@ impl PermissionsState {
         key: Option<&str>,
         effects: &mut Vec<PermissionsEffect>,
     ) {
-        if self.profile_set != Some(generation) {
+        let Some((_, sent)) = self.profile_set.filter(|(sent, _)| *sent == generation) else {
             return;
-        }
+        };
         self.profile_set = None;
+        let is_read_lost = std::mem::take(&mut self.profile_read_lost);
         match result {
             Ok(mode) => {
-                self.profile = Reading::Known(mode);
-                self.profile_unknown = false;
-                self.profile_failure_noticed = false;
+                self.confirm_profile(mode, true, effects);
                 let text = self.profile_changed_text(mode, key);
                 notice(effects, NoticeKind::System, text);
+                // The last event named another mode: somebody else changed it around the same time.
+                if self.news.heard.is_some_and(|heard| heard != mode) {
+                    self.doubt_profile(effects);
+                }
             }
             Err(CallFailure::Unknown | CallFailure::Unreadable) => {
                 self.profile = Reading::Pending;
                 self.profile_unknown = true;
+                self.news.asked.push((sent, Some(self.next_generation)));
                 notice(effects, NoticeKind::Warning, unconfirmed_text());
                 self.request_profile_read(effects);
             }
             Err(failure) => {
                 write_failed_notice(&failure, effects);
-                if self.profile == Reading::Pending {
+                if failure.names_the_mode() {
+                    self.doubt_profile(effects);
+                } else if self.profile == Reading::Pending || is_read_lost {
                     self.request_profile_read(effects);
                 }
             }
         }
+        self.run_rereads(effects);
     }
 
     /// The notice for a confirmed bypass write, worded by what the profile does.
@@ -1165,6 +1366,10 @@ fn failure_words(failure: &CallFailure, method: &str, write: bool) -> String {
         CallFailure::Unknown => "Hermes did not answer".to_owned(),
         CallFailure::Unreadable => "Hermes gave an answer Talaria could not read".to_owned(),
         CallFailure::NotSent => "Talaria is not connected to Hermes".to_owned(),
+        CallFailure::RefusedBecause { field, detail } => {
+            let field = field.as_deref().unwrap_or("this setting");
+            shortened(&format!("{field} is {detail}"), MAX_DETAIL_LETTERS)
+        }
         CallFailure::Refused {
             reason,
             rpc_code,
@@ -1189,5 +1394,16 @@ fn failure_words(failure: &CallFailure, method: &str, write: bool) -> String {
                 .collect(),
             other => other.chars().take(MAX_REASON_CHARS).collect(),
         },
+    }
+}
+
+/// The text up to `limit` letters, a longer one with an ellipsis at its end.
+fn shortened(text: &str, limit: usize) -> String {
+    match text.grapheme_indices(true).nth(limit) {
+        None => text.to_owned(),
+        Some(_) => {
+            let kept: String = text.graphemes(true).take(limit - 1).collect();
+            format!("{}\u{2026}", kept.trim_end())
+        }
     }
 }
