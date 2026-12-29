@@ -87,6 +87,8 @@ pub struct CatalogEntry {
     pub argument_mode: Option<ArgumentMode>,
     /// Skill usage. Zero for everything else.
     pub usage: u64,
+    /// Hermes says that this gateway refuses the command. False when it says nothing.
+    pub refused_here: bool,
 }
 
 impl CatalogEntry {
@@ -120,6 +122,9 @@ pub struct CommandCatalog {
     /// Every name in `pairs`, `canon`, `commands` or `skills`, lower-case with a slash.
     known: HashSet<String>,
 }
+
+/// Commands of Hermes's own terminal, and the command of Talaria that does the same.
+const DONE_HERE: [(&str, &str); 2] = [("new", "clear"), ("reset", "clear")];
 
 /// `/x` for `x` or `/x`, lower-case.
 fn key(name: &str) -> String {
@@ -263,10 +268,12 @@ impl CommandCatalog {
                     .map_or(0, |skill| u64::try_from(skill.usage).unwrap_or(0)),
                 _ => 0,
             };
-            let argument_mode = result
-                .commands
-                .get(name)
-                .and_then(|meta| argument_mode(meta.argument_mode.as_ref()));
+            let meta = result.commands.get(name);
+            let argument_mode = meta.and_then(|meta| argument_mode(meta.argument_mode.as_ref()));
+            // The field speaks of Hermes's own commands. A command of a person or a plugin with
+            // the same name is another one.
+            let refused_here = matches!(source, CommandSource::Hermes { .. })
+                && meta.is_some_and(|meta| meta.slash_exec == Some(false));
             grouped.push((
                 home,
                 CatalogEntry {
@@ -275,6 +282,7 @@ impl CommandCatalog {
                     source,
                     argument_mode,
                     usage,
+                    refused_here,
                 },
             ));
         }
@@ -379,6 +387,24 @@ impl CommandCatalog {
         self.index
             .get(&key(target))
             .and_then(|position| self.entries.get(*position))
+    }
+
+    /// The command of Talaria, without its slash, that does what `name` does in Hermes's own
+    /// terminal. `None` while this gateway runs `name` itself or says nothing about it.
+    #[must_use]
+    pub fn done_here(&self, name: &str) -> Option<&'static str> {
+        let wanted = key(name);
+        let (_, here) = DONE_HERE.iter().find(|(name, _)| key(name) == wanted)?;
+        self.lookup(name)?.refused_here.then_some(*here)
+    }
+
+    /// Hermes's names for what the command `here` of Talaria does, as far as
+    /// [`Self::done_here`] knows them.
+    pub(crate) fn also_called(&self, here: &str) -> impl Iterator<Item = &'static str> {
+        DONE_HERE
+            .iter()
+            .filter(move |(name, command)| *command == here && self.done_here(name).is_some())
+            .map(|(name, _)| *name)
     }
 
     /// The canonical name, when `name` is an alias or a known command.

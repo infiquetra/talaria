@@ -14477,6 +14477,13 @@ fn session_model(state: &AppState) -> Option<(String, String)> {
         .zip(state.opened.as_ref().and_then(|o| o.info.provider.clone()))
 }
 
+/// The line that does the same in Talaria, for a command that this gateway refuses.
+fn done_here(state: &AppState, text: &str) -> Option<String> {
+    let line = parse_slash_line(text)?;
+    let here = state.commands.catalog.as_ref()?.done_here(&line.name)?;
+    Some(format!("/{here} {}", line.arg).trim_end().to_owned())
+}
+
 fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if text.trim().is_empty() {
         if let Some(session) = state
@@ -14493,6 +14500,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(refusal) = session_yes::hidden(&text) {
         return refusal;
     }
+    let text = done_here(state, &text).unwrap_or(text);
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
     }

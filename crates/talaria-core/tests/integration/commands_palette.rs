@@ -1126,3 +1126,119 @@ fn recalled_draft_keeps_the_palette_closed_until_edited() {
     assert!(!state.open, "recalling over an open list closes it");
     assert_eq!(state.draft, "/version");
 }
+
+/// Some commands as Hermes v1.1.1 lists them: `slash_exec` says whether its gateway runs one.
+/// `/older` stands for a gateway that says nothing about it.
+fn gateway_catalog() -> CommandCatalog {
+    decode_catalog(json!({
+        "pairs": [],
+        "canon": {"/new": "/new", "/reset": "/new", "/sb": "/statusbar"},
+        "categories": [
+            {"name": "Session", "pairs": [
+                ["/new", "Start a new session (fresh session ID + history) (usage: /new [name])"],
+                ["/history", "Show conversation history"],
+                ["/save", "Export the current conversation (bare /save shows usage)"],
+                ["/undo", "Back up N user turns and re-prompt (default 1) (usage: /undo [N])"],
+                ["/title", "Set a title for the current session (usage: /title [name])"]
+            ]},
+            {"name": "Configuration", "pairs": [
+                ["/statusbar", "Toggle the context/model status bar (alias: /sb)"],
+                ["/older", "Without a word from Hermes"],
+                ["/personality", "Set a predefined personality"]
+            ]},
+            {"name": "Tools & Skills", "pairs": [
+                ["/pet", "Toggle or adopt a petdex mascot"],
+                ["/toolsets", "List available toolsets"],
+                ["/tools", "Manage tools"]
+            ]}
+        ],
+        "commands": {
+            "/new": {"slash_exec": false}, "/reset": {"slash_exec": false},
+            "/history": {"slash_exec": false}, "/save": {"slash_exec": false},
+            "/undo": {"slash_exec": false}, "/title": {"slash_exec": true},
+            "/statusbar": {"slash_exec": false}, "/sb": {"slash_exec": false},
+            "/older": {"slash_exec": null}, "/personality": {"slash_exec": true},
+            "/pet": {"slash_exec": false}, "/toolsets": {"slash_exec": true},
+            "/tools": {"slash_exec": false}
+        },
+        "skills": {"/pet-names": {"usage": 1, "origin": "local"}}
+    }))
+}
+
+fn listed(state: &PaletteState) -> Vec<(&str, bool)> {
+    let commands = state.rows.iter().filter(|row| row.kind == RowKind::Command);
+    commands
+        .map(|row| (row.name.as_str(), row.refused))
+        .collect()
+}
+
+#[test]
+fn what_the_gateway_does_not_run_stands_last_in_its_group_from_the_start() {
+    let world = World::ready(gateway_catalog());
+    let mut state = PaletteState::closed();
+    let _ = world.apply(&mut state, draft("/", 1));
+    let rows = listed(&state);
+    let from = rows
+        .iter()
+        .position(|(name, _)| *name == "/title")
+        .expect("Hermes's first command");
+    assert_eq!(
+        rows[from..],
+        [
+            ("/title", false),
+            ("/history", true),
+            ("/save", true),
+            ("/older", false),
+            ("/personality", false),
+            ("/statusbar", true),
+            ("/toolsets", false),
+            ("/pet", true),
+            ("/pet-names", false),
+        ]
+    );
+    // What Talaria runs itself is Talaria's, whatever Hermes says of the name.
+    assert!(rows[..from].iter().all(|(_, refused)| !refused));
+    assert!(rows[..from].contains(&("/undo", false)));
+    assert!(rows[..from].contains(&("/clear", false)));
+    assert!(!rows.iter().any(|(name, _)| *name == "/new"));
+}
+
+#[test]
+fn what_the_gateway_does_not_run_stands_last_in_the_results_too() {
+    let world = World::ready(gateway_catalog());
+    let mut state = PaletteState::closed();
+    let _ = world.apply(&mut state, draft("/pet", 4));
+    let wanted = [("/pet-names", false), ("/pet", true)];
+    assert_eq!(listed(&state), wanted);
+    // Enter sends the name as typed, and the mark says so.
+    assert_eq!(state.selected_row().expect("a row").name, "/pet");
+    answer(&world, &mut state, &["pet", "pet-names"]);
+    assert_eq!(listed(&state), wanted);
+    let effects = world.apply(&mut state, PaletteInput::Enter);
+    assert_eq!(run_line(&effects), Some("/pet"));
+
+    // An alias is like its command.
+    let mut state = PaletteState::closed();
+    let _ = world.apply(&mut state, draft("/sb", 3));
+    assert_eq!(listed(&state), [("/statusbar", true)]);
+}
+
+#[test]
+fn a_new_session_is_offered_as_what_it_is_called_here() {
+    let world = World::ready(gateway_catalog());
+    for typed in ["/new", "/reset"] {
+        let mut state = PaletteState::closed();
+        let _ = world.apply(&mut state, draft(typed, typed.len()));
+        assert_eq!(listed(&state)[0], ("/clear", false), "{typed}");
+        let effects = world.apply(&mut state, PaletteInput::Enter);
+        assert_eq!(run_line(&effects), Some(typed));
+        assert_eq!(gateway_catalog().done_here(typed), Some("clear"));
+    }
+    assert_eq!(gateway_catalog().done_here("/history"), None);
+    // A gateway that runs `/new`, or says nothing, keeps it.
+    let older = decode_catalog(json!({
+        "pairs": [["/new", "Start a new session"]],
+        "commands": {"/new": {}}
+    }));
+    assert_eq!(older.done_here("/new"), None);
+}
