@@ -6,8 +6,15 @@
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-131. Find a session by words in its messages
+
+The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
+stand below the titles, each with the line that it was found in. The other parts of I-131 stay in
+[QUEUED.md](QUEUED.md#i-131-time-of-each-message-one-line-for-repeated-tool-calls-task-lists-in-the-background).
 
 ### I-149. A prompt typed while Hermes restarts
 

@@ -9,6 +9,8 @@ use talaria_core::directory::rows::DirectoryRow;
 use talaria_core::put_away::Numbers;
 use talaria_core::text::sanitize;
 
+use crate::app::AppState;
+use crate::connection::HostTarget;
 use crate::local_hermes::LocalHermes;
 
 /// The most that are read. A person looks for one by its title.
@@ -23,6 +25,20 @@ pub(crate) enum Source {
     },
     /// The remote gateway that the person chose has no sign-in yet.
     Unbound,
+}
+
+impl Source {
+    /// The gateway of this program.
+    pub(crate) fn of(state: &AppState) -> Self {
+        match &state.host_target {
+            HostTarget::Local => Self::Local(state.local_hermes()),
+            HostTarget::Remote { config, store } => Self::Remote {
+                config: config.clone(),
+                store: store.as_ref().clone(),
+            },
+            HostTarget::UnboundRemote => Self::Unbound,
+        }
+    }
 }
 
 #[derive(Debug, Default)]

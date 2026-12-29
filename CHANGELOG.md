@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Find a conversation by what was said in it](docs/terminal-ui.md#find-a-conversation-by-what-was-said-in-it). Press `/` in `/resume` and type words that you remember: below the titles come the conversations that have them in a message, archived ones too, each with the line they were found in. The titles are as quick as before. A line that does not have all your words says so, and what looks like a credential is hidden.
 - [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
 - The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
 - A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.

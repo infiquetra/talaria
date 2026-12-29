@@ -125,14 +125,7 @@ pub(super) fn spawn_list(
     generation: u64,
     profiles: Vec<String>,
 ) {
-    let source = match &state.host_target {
-        HostTarget::Local => Source::Local(state.local_hermes()),
-        HostTarget::Remote { config, store } => Source::Remote {
-            config: config.clone(),
-            store: store.as_ref().clone(),
-        },
-        HostTarget::UnboundRemote => Source::Unbound,
-    };
+    let source = Source::of(state);
     let sender = executor.sender.clone();
     executor.spawn(async move {
         for profile in profiles {

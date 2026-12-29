@@ -2,6 +2,7 @@
 
 pub mod draw;
 mod foreign;
+mod found;
 mod window;
 
 use ratatui::layout::Rect;
