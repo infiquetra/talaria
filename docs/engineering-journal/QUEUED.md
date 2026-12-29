@@ -41,13 +41,6 @@ Tab completes a folder. S to M.
 
 Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
 
-#### I-150. Close a session, and archive a conversation with undo
-
-From the session picker and the fleet view, through `session.mutate` with the operation `archive`. M. Rulings D-2 and D-8 of #215 ask
-for closing a session too, and an archived conversation also leaves `/resume`. Hermes 1.1 ends a session five minutes after the
-connection of its last viewer has closed; a session that Talaria only left by a switch stays live. So offer both: close, which ends the
-work and keeps the conversation in the list, and archive.
-
 #### I-149. Send a prompt again when Hermes was restarting
 
 When Hermes refuses a prompt because it restarts (`runtime_draining`), keep it and send it once when Hermes is back. Such a prompt

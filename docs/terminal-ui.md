@@ -1239,6 +1239,48 @@ The dry-run command presents the same review without making changes. Selecting a
 opens `/memory-settings` so its owner can validate and activate it. `/configure` works with the Hermes
 on this computer only, and stays closed on a [remote gateway](remote-gateways.md#which-pages-work-remotely).
 
+## End or archive a session
+
+A session stays open in Hermes when you leave it, so that it can go on working. Two things take it
+out of the way, in `/resume` and in `/fleet`. Neither deletes anything, and no key does.
+
+| | Shift+X: end | Shift+A: archive |
+| --- | --- | --- |
+| What it is for | You are done with it for now | You don't want to see it in the lists any more |
+| A turn that runs | Is stopped | Is a reason to refuse |
+| `/fleet` | The session leaves it | The session leaves it |
+| `/resume` | Stays, and opens again with everything in it | Is among the archived conversations |
+| Undo | Open it again | `u`, or Shift+A among the archived ones |
+
+Talaria first looks at how the session stands and then asks one question with its title. The question
+says what would be lost: a turn that is stopped, a question of Hermes that is dropped, queued
+prompts that never run. Y or Enter is yes, N or Esc is no. For the first quarter of a second no key
+counts, and in a window that is too small for the whole question only a no does. The question before
+a stop with `x` in `/fleet` waits the same quarter of a second.
+
+**An end.** Talaria removes the queued prompts that the question counted, stops the turn, ends the
+session and then looks whether the list of Hermes still has it. It says "Ended" only when the list
+does not. If a stop is refused, if a new prompt came in between, or if Hermes does not answer, it
+says so and sends nothing more. Hermes keeps a session that another client has open, and says
+nothing about it; Talaria then tells you that it is still open. The session that you are in can't be
+ended from its own window: open another one or type `/new` first.
+
+**An archive.** A session that works, waits for an answer or has queued prompts is not archived.
+Hermes would hide it and let it go on working and spending. Let it finish, or end it first. After an
+archive the notice names the key that takes it back, `u`. It works until your next action in that
+view; moving the cursor is none.
+
+**The archived conversations.** Press `a` in `/resume` to see those of the profiles that the list
+covers, also the ones that you archived another day or in another client. Shift+A takes the selected
+one back, Enter opens it, `/` searches the titles, and `a` goes back to the sessions. A conversation
+that you open there stays archived, and Talaria says so when it opens. The list holds the newest
+1,000 of each profile.
+
+A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from here, because Hermes
+does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
+`x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
+does not know these calls gets one sentence that says so.
+
 ## Workflows in the fleet
 
 With a local gateway, Alt+L lists active workflow runs below the sessions. Each

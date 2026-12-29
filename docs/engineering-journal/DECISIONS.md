@@ -2,6 +2,43 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-29
+
+### An end is said when the list says it, and an archive sends two numbers
+
+**Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first
+(`session.resume` without messages, on the side connection) and then ask one question that names what is lost. The rules are in
+[`put_away.rs`](../../crates/talaria-core/src/put_away.rs) of the core, the calls in
+[`put_away.rs`](../../crates/talaria-app/src/put_away.rs) of the application. The two views share them.
+
+**An end** has a fixed order: remove the queued prompts that the question counted, look again, stop the turn with its generation, wait
+until it rests, send `session.detach` with `end_reason: "user_exit"`, and read `session.list` and `session.active_list`. Each step
+can end it with a sentence, and nothing is sent after that.
+
+- Hermes answers `detached: true` to every end, also when it keeps the session. Only the lists know.
+- A stop starts the next queued prompt, which costs tokens. With `hold_queue` the session never ends. So the prompts go first, and only
+  those that the person was asked about.
+- An end without a stop leaves an open question open for up to 90 seconds. Then the model is asked again.
+- Hermes does not say why it keeps a session. Another client is the usual reason and not the only one, so the sentence says "may".
+
+**An archive** sends `expected_revision` and `expected_generation`. A turn that begins changes only the second. With the first
+alone, Hermes archives a session that works, and it goes on out of sight. After a conflict Talaria looks again. A session
+that works or waits now is refused; any other gets one more try with the numbers that the conflict named. An answer that was
+lost is never followed by a second request: `info.archived` says what happened.
+
+**The archived conversations** come from `GET /api/sessions?archived=only`, because no form of `session.list` has a closed one. The
+rows have the two numbers, so taking one back needs no look.
+
+**Keys.** Shift+X and Shift+A, because the fleet has `x` for a stop and `a` for an answer, and a capital letter is not hit by accident.
+In the search of `/resume` they are letters. The question takes a yes a quarter of a second after all of it is on the screen. The
+question before a stop had no such pause, so two `x` in one go stopped a turn; it has the same one now.
+
+**Rejected.** *Delete*: it can't be undone. *Asking without the look*: the question could not say what is lost. *The way of `rename`*,
+which sends revision 0 and corrects itself with its one retry: a real conflict would have none left. *Showing "ended" for a session
+that a person ended here*: they know it.
+
+**Revisit when** Hermes says in its answer whether the session ended, or lists archived conversations over its socket.
+
 ## 2026-12-28
 
 ### The cost of a turn is a difference that the token counts prove, or null
