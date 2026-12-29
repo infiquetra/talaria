@@ -932,7 +932,13 @@ fn joined_work_outlives_its_branch_and_the_run_leaves_nothing_behind() {
         };
         let clean_up = || {
             git(&repo, &["branch", "-q", "-D", branch]);
-            git(&repo, &["gc", "-q", "--prune=now"]);
+            // While Git makes a folder for the next agent, that folder has no commit yet, and "gc"
+            // refuses to run.
+            wait_for(|| {
+                let mut gc = std::process::Command::new("git");
+                gc.arg("-C").arg(&repo).args(["gc", "-q", "--prune=now"]);
+                gc.output().unwrap().status.success()
+            });
         };
         if then == Then::IsOlder {
             git(&repo, &["update-ref", "-d", held().trim()]);
