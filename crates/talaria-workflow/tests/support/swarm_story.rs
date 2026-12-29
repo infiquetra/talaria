@@ -1186,12 +1186,21 @@ pub fn few_turns(turns: u32) -> Teller {
 
 /// The workers have one model, and `p` and `q` are at work with it.
 pub fn one_model() -> Teller {
-    let route = |model: &str, provider: &str| json!([[{"model": model, "provider": provider, "effort": "medium"}]]);
+    workers_with(&[("minimax-m3.1-flash", "ollama-cloud")])
+}
+
+/// The same with these models, best first.
+pub fn workers_with(models: &[(&str, &str)]) -> Teller {
+    let route = |model: &str, provider: &str| json!({"model": model, "provider": provider, "effort": "medium"});
+    let models = models
+        .iter()
+        .map(|(model, provider)| route(model, provider));
+    let models: Vec<_> = models.collect();
     let charter = Charter::parse(&json!({
         "charter": {"goal": "Name the cause.", "criteria": ["It is named."]},
         "roles": {
-            "coordinator": {"tools": ["file"], "ladder": route("gpt-6-sol", "openai-codex")},
-            "worker": {"tools": ["file", "terminal"], "ladder": route("minimax-m3.1-flash", "ollama-cloud")},
+            "coordinator": {"tools": ["file"], "ladder": [[route("gpt-6-sol", "openai-codex")]]},
+            "worker": {"tools": ["file", "terminal"], "ladder": [models]},
         },
         "budget": {"at_once": 3},
     }))

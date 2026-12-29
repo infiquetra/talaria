@@ -146,7 +146,7 @@ fn council_turn_counts_shows_and_leaves_one_receipt() {
             ],
         );
         send(&gateway, &aggregating());
-        let screen = wait(&terminal, "custom:refuse  failed: Error code: 400");
+        let screen = wait(&terminal, "custom:refuse  failed: refuse says no");
         assert!(screen.contains("What the advisors said"), "{screen}");
         assert!(
             screen.contains("custom:alpha  Put a queue between"),
@@ -162,7 +162,8 @@ fn council_turn_counts_shows_and_leaves_one_receipt() {
 
         // The transcript view already has the whole texts while the answer is written.
         terminal.type_keys("\x0f");
-        let screen = wait(&terminal, "Test it first.");
+        let screen = wait(&terminal, "custom:refuse failed");
+        assert!(screen.contains("Test it first."), "{screen}");
         assert!(screen.contains("council: 2 of 3 answered"), "{screen}");
         assert!(
             !screen.contains("written by"),

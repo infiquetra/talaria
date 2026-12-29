@@ -366,6 +366,12 @@ fn pane_type(ctx: &mut Ctx, rest: &[String], input: Input) -> Result<String, Sto
     }
     ctx.machine.typed(pane, input, text);
     ctx.event(json!(["typed", pane, input.name(), text]));
+    if input == Input::Run {
+        readiness::notify("line-typed").expect("notify that a line was typed");
+        if text.contains("--worktree") {
+            readiness::notify("worktree-launched").expect("notify that the worktree was made");
+        }
+    }
     if input == Input::Run
         && text == "/export"
         && ctx
@@ -418,6 +424,7 @@ fn pane_read(ctx: &mut Ctx, rest: &[String]) -> Result<String, Stop> {
     ctx.call("pane read", Some(pane))?;
     ctx.machine.tick_read(pane);
     ctx.event(json!(["read", pane]));
+    readiness::notify("screen-read").expect("notify that the screen was read");
     Ok(if source == "visible" {
         ctx.machine.visible(pane, lines)
     } else {

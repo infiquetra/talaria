@@ -818,13 +818,8 @@ impl Page {
         if self.base.same(sent) {
             self.changes.clear();
             changed(state);
-            let tools = self.tools(state);
-            state.notice = Some(format!(
-                "Saved: {} of {} on. A new session can have the old tools for 30 s{}.",
-                tools.iter().filter(|t| self.base.allows(&t.name)).count(),
-                count(tools.len(), "tool", "tools"),
-                keys::with(&state.keys.apply, "; ", " applies the new ones now")
-            ));
+            // The line about saved changes says it, and the header has the new count.
+            state.notice = None;
         } else if answered {
             self.changes.clear();
             state.notice = Some("Hermes saved it, but uses another filter, probably one set by an administrator. The marks show what is in force.".into());

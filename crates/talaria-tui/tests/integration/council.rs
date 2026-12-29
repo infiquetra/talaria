@@ -138,7 +138,7 @@ fn council_live_block_shows_the_first_lines_of_each_text() {
             "  custom:alpha  Put a queue between the two parts, so that neither waits for",
             "  the other. \u{2026}",
             "  custom:slow  Do not add a queue.",
-            "  custom:refuse  failed: Error code: 400 - {'error': {'message': 'refuse says \u{2026}",
+            "  custom:refuse  failed: refuse says no",
         ]
     );
     let narrow = block(&state, 60, 24);
@@ -186,7 +186,7 @@ fn council_live_block_stays_small_at_every_size() {
             // The layout may give it fewer rows than it asked for.
             for given in 0..=u16::try_from(rows.len()).unwrap() {
                 let section = CouncilSection::new(round, None, &style, terminal_rows);
-                let mut buf = Buffer::empty(Rect::new(0, 0, width, given.max(1)));
+                let mut buf = Buffer::empty(Rect::new(0, 0, width, given));
                 section.render(Rect::new(0, 0, width, given), &mut buf);
                 assert!(section.lines(width, given).len() <= usize::from(given));
             }
@@ -199,6 +199,126 @@ fn council_live_block_stays_small_at_every_size() {
     let rows = block(&state, 80, 18);
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[5], "  +3 more");
+}
+
+/// What the block draws into a room of `given` rows.
+fn drawn(section: &CouncilSection<'_>, width: u16, given: u16) -> Vec<String> {
+    let mut buf = Buffer::empty(Rect::new(0, 0, width, given));
+    section.render(Rect::new(0, 0, width, given), &mut buf);
+    (0..given)
+        .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
+}
+
+/// The height is counted in one call and drawn in another one. Both have to share out the rows the
+/// same way, or a text is cut while blank rows stand below the block.
+#[test]
+fn council_live_block_fills_every_row_that_it_asks_for() {
+    let long = "Put a queue between the two parts. ".repeat(8);
+    let kinds: [(&str, bool); 6] = [
+        ("Do not add it.", false),
+        (&long, true),
+        (REFUSED, false),
+        ("[failed: timed out]", false),
+        ("[skipped: interrupted]", false),
+        ("(empty response)", false),
+    ];
+    let mut mixes: Vec<Vec<usize>> = vec![vec![]];
+    let mut start = 0;
+    for _ in 0..3 {
+        let end = mixes.len();
+        for at in start..end {
+            for kind in 0..kinds.len() {
+                let mut mix = mixes[at].clone();
+                mix.push(kind);
+                mixes.push(mix);
+            }
+        }
+        start = end;
+    }
+    // Rounds that do not fit whole on a small terminal.
+    mixes.extend([vec![1; 7], vec![1, 0, 1, 2, 1, 3, 1, 5], vec![0; 12]]);
+    let style = SubagentStyle::plain();
+    for mix in mixes.iter().filter(|mix| !mix.is_empty()) {
+        let texts: Vec<_> = mix
+            .iter()
+            .map(|kind| ("model:one", kinds[*kind].0))
+            .collect();
+        let state = asked(&texts);
+        let round = state.council().and_then(|council| council.current());
+        let round = round.expect("texts");
+        let wanted = 1 + mix
+            .iter()
+            .map(|kind| if kinds[*kind].1 { 2 } else { 1 })
+            .sum::<usize>();
+        for width in [40, 60, 84] {
+            for terminal_rows in [6, 12, 18, 24, 30, 80] {
+                let section = CouncilSection::new(round, Some("Ctrl+O"), &style, terminal_rows);
+                let most = usize::from((terminal_rows / 3).max(1));
+                let height = section.height(width);
+                let case = format!("{mix:?} at {width}x{terminal_rows}");
+                assert_eq!(usize::from(height), wanted.min(most), "{case}");
+                // The layout may give it fewer rows than it asked for.
+                for given in 1..height {
+                    let lines = section.lines(width, given);
+                    assert_eq!(lines.len(), usize::from(given), "{case}");
+                    assert!(lines.iter().all(|line| line.width() > 2), "{case}");
+                }
+                let rows = drawn(&section, width, height);
+                assert!(
+                    rows.iter().all(|row| !row.trim().is_empty()),
+                    "{case}: {rows:#?}"
+                );
+                assert!(rows[0].starts_with("What the advisors said"), "{case}");
+                let starts = |row: &String| row.starts_with("  model:one  ");
+                if wanted <= most {
+                    // Everything fits: a long text has its two rows, and no other text has more
+                    // than it needs.
+                    let mut at = 1;
+                    for kind in mix {
+                        assert!(starts(&rows[at]), "{case}: {rows:#?}");
+                        at += 1;
+                        if kinds[*kind].1 {
+                            assert!(!starts(&rows[at]), "{case}: {rows:#?}");
+                            at += 1;
+                        }
+                    }
+                } else if mix.len() < most {
+                    // Every advisor is there, and the rows left over go to long texts.
+                    assert_eq!(rows.iter().filter(|row| starts(row)).count(), mix.len());
+                    assert!(!rows.iter().any(|row| row.contains(" more")), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn council_live_row_says_what_the_provider_said() {
+    const LIMIT: &str = "The free model is at its limit";
+    let row = |reason: &str, width: u16| {
+        let text = format!("[failed: {reason}]");
+        block(&asked(&[("custom:free", &text)]), width, 24)[1..].join("\n")
+    };
+    for reason in [
+        "Error code: 400 - {'error': {'message': 'The free model is at its limit', 'code': 400}}",
+        "Error code: 429 - {'code': 429, 'message': 'The free model is at its limit'}",
+        r#"HTTP 400: {"error": {"type": "limit", "message": "The free model is at its limit"}}"#,
+    ] {
+        assert_eq!(row(reason, 80), format!("  custom:free  failed: {LIMIT}"));
+        let short = row(reason, 60);
+        assert_eq!(short, format!("  custom:free  failed: {LIMIT}"));
+    }
+    // Another shape is shown as it came.
+    for reason in [
+        "timed out after 60 s",
+        "Connection error.",
+        "Error code: 502 - {'error': 'bad gateway'}",
+        "Error code: 400 - {'error': {'message': ''}}",
+        "Error code: 400 - {'message': None}",
+    ] {
+        assert_eq!(row(reason, 80), format!("  custom:free  failed: {reason}"));
+    }
 }
 
 #[test]
@@ -410,7 +530,7 @@ fn council_texts_are_whole_in_the_transcript_view() {
             "Put a queue between the two parts",
             "Write the failing test first",
             "custom:refuse failed",
-            "Error code: 400 - {'error': {'message':",
+            "Error code: 400 - {'error': {'message': 'refuse says",
             "Point 1 of a long answer.",
             "Point 100 of a long answer.",
             "custom:empty sent an empty answer",

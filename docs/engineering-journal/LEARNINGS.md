@@ -15,6 +15,34 @@ message, so to the test a pause of the machine in there looks like a finished pa
 **Generalizable rule.** When a test says that something happens, wait for that thing with a long limit. Use a silence only for what must
 not happen, and hold the answer back to see that the test is right.
 
+## 2026-12-28 — A test that signals a run with a manual clock has to hold the run first
+
+**Evidence.** `tab_closed_after_sigint` in [`cleanup.rs`](../../tools/smoke/tests/integration/cleanup.rs) failed once on a busy machine:
+the report named the startup limit and not the interruption. With a wait of ten seconds before the signal, six tests in five files failed,
+each because the run was over. With the same wait and the barrier they all pass.
+
+**Mechanism.** The sleeps of the run take no real time there, so the polls of a step with a limit of six seconds are over in about 0.2 s.
+The test watched the log of the fake for the launch line and sent the signal after it had seen it, which is a race with these polls. Now the fake
+holds its answer until the test has sent the signal (`Readiness` in `tools/smoke/tests/support/readiness.rs`).
+
+**Generalizable rule.** A limit in simulated time gives no real time to a test. What has to come in the middle of a step is sent while the
+other side is held, not after a line in a log.
+
+## 2026-12-28 — A height that shares out rows once and a drawing that does it again disagree
+
+**Evidence.** The live block with what the advisor models said, three advisors of which one had failed, at 84x30. The two long texts were
+cut to one row each and blank rows stood below the block. `council_live_block_fills_every_row_that_it_asks_for` in
+[`council.rs`](../../crates/talaria-tui/tests/integration/council.rs) draws more than 250 mixes of texts at several sizes, and fails without
+the fix at the first mix of a short and a long text.
+
+**Mechanism.** The height was counted with up to two rows for each advisor: the heading, two texts with two rows and the failed one
+with one, six in all. The drawing got these six rows and divided the five below the heading by three advisors, which left one row
+for each. The rule was the same, but it was used on its own result. Now a text takes a second row while there are rows left, so the
+height and the drawing give the same lines.
+
+**Generalizable rule.** What a block draws into its own height has to be the whole block. Test that for many contents: draw into exactly
+the height that it asked for, and look for blank rows.
+
 ## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another
