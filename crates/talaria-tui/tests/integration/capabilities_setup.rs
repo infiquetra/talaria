@@ -126,6 +126,35 @@ fn a_long_name_does_not_hide_that_it_is_in_use() {
 }
 
 #[test]
+fn a_wide_window_shows_a_long_name_whole() {
+    let name = "OpenAI Native Web Search (Codex Responses)";
+    let setup = json!({"name":"web","has_category":true,"active_provider":name,"providers":[
+        {"name":name,"status":"needs_auth","badge":"paid","is_active":true,"web_backend":"long",
+         "capabilities":["search"]},
+        {"name":"Short","status":"needs_setup","badge":"free","capabilities":["search","extract"]}],
+        "active_search_backend":"long"});
+    let mut state = state();
+    state.update(
+        CapInput::SetupLoaded {
+            generation: 1,
+            result: Ok(ToolsetSetup::from_json(&setup).unwrap()),
+        },
+        0,
+    );
+    let rows = screen(&state, "", 120, 24);
+    let row = |start: &str| rows.iter().find(|row| row.starts_with(start)).unwrap();
+    for part in [name, "sign-in missing", "search", "in use", "paid"] {
+        assert!(row(" > ").contains(part), "{part}: {}", row(" > "));
+    }
+    // The columns stand below each other.
+    let column = |row: &str, word: &str| row[..row.find(word).unwrap()].chars().count();
+    assert_eq!(
+        column(row(" > "), "sign-in missing"),
+        column(row("   Short"), "needs an install")
+    );
+}
+
+#[test]
 fn costs_stand_above_the_choice_also_in_a_small_window() {
     for (width, height) in [(60, 18), (120, 30)] {
         let mut state = state();
