@@ -32,10 +32,6 @@ stored its prompt, `session.resume` has the prompt only as a row of `pending` wi
 the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
 when no message has its `input_id`. S.
 
-#### I-029. Stage or discard one hunk in `/changes`
-
-Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
-
 #### I-036. Mark what finished while Talaria was closed
 
 Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.

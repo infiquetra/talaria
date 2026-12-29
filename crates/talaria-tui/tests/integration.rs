@@ -254,6 +254,8 @@ mod reply_commit;
 mod resize_anchor;
 #[path = "integration/resize_reader.rs"]
 mod resize_reader;
+#[path = "integration/review_hunks_render.rs"]
+mod review_hunks_render;
 #[path = "integration/review_render.rs"]
 mod review_render;
 #[path = "integration/rewind_render.rs"]

@@ -27596,6 +27596,16 @@ const FLEET_NO_FOLDER: &str = "Talaria cannot find this session's folder.";
 const CHANGES_NO_FOLDER: &str = "Hermes did not report a folder for this session.";
 const CHANGES_NO_SESSION: &str = "No session in the foreground, so there is no folder to review.";
 
+/// What `/changes` says of a folder that it does not open.
+fn changes_outside_text(cwd: &str) -> String {
+    let shown = talaria_core::text::sanitize(cwd);
+    if Path::new(cwd).is_dir() {
+        format!("This session works in {shown}, which is outside the folders Talaria may review.")
+    } else {
+        format!("This session works in {shown}, which is not a folder on this computer.")
+    }
+}
+
 /// The pull-request status service, made on first use.
 fn review_pr(state: &mut AppState) -> Option<Arc<crate::review::PrStatusService>> {
     if state.review_pr.is_none() {
@@ -27968,10 +27978,11 @@ struct ReviewLocateJob {
 }
 
 fn review_locate_job(state: &AppState, row: RowKey, origin: ReviewOrigin) -> ReviewLocateJob {
-    let foreground_cwd = state
-        .opened
-        .as_ref()
-        .and_then(|opened| opened.info.cwd.clone());
+    // The folder follows `/cd`; the snapshot has the one from when the session was opened.
+    let foreground_cwd = state.folder.cwd.clone().or_else(|| {
+        let opened = state.opened.as_ref()?;
+        opened.info.cwd.clone()
+    });
     // Roots come from folders the operator already holds. The gateway cwd is a
     // candidate to check against those roots, never a root of its own.
     let folders = vec![state.launch_folder.clone()];
@@ -28004,6 +28015,7 @@ impl ReviewLocateJob {
         use crate::review::{LinkInfoSource, LocateContext, Located, SessionInfoSource};
         let git = crate::worktree::GitRunner::from_env();
         let known = review_roots(&self.roots, &self.folders);
+        let known = crate::review::locate::with_their_repositories(&git, &known).await;
         let source = LinkInfoSource::new(self.home, self.profile);
         let ctx = LocateContext {
             git: &git,
@@ -28018,7 +28030,10 @@ impl ReviewLocateJob {
         if self.origin == ReviewOrigin::Changes
             && matches!(&located, Located::NotFound(text) if text == FLEET_NO_FOLDER)
         {
-            located = Located::NotFound(CHANGES_NO_FOLDER.to_owned());
+            located = Located::NotFound(match self.foreground {
+                Some((_, Some(cwd))) if !cwd.is_empty() => changes_outside_text(&cwd),
+                _ => CHANGES_NO_FOLDER.to_owned(),
+            });
         }
         let info = match &located {
             Located::Found(target) => match &target.session {
@@ -28039,6 +28054,9 @@ impl ReviewLocateJob {
 }
 
 #[cfg(test)]
+mod review_folder_tests;
+
+#[cfg(test)]
 mod review_cwd_trust_tests {
     use super::*;
 
@@ -28049,7 +28067,12 @@ mod review_cwd_trust_tests {
         state
             .review_repos
             .push(PathBuf::from("/operator/known-root"));
-        state.opened = Some(OpenedSession {
+        state.opened = Some(opened_session(cwd));
+        state
+    }
+
+    pub(super) fn opened_session(cwd: &str) -> OpenedSession {
+        OpenedSession {
             state: SessionState::empty(SessionId::new("session")),
             session_id: "session".into(),
             stored_session_id: "session".into(),
@@ -28069,8 +28092,7 @@ mod review_cwd_trust_tests {
                 replay_epoch: "epoch".into(),
                 last_sequence: 0,
             },
-        });
-        state
+        }
     }
 
     #[test]

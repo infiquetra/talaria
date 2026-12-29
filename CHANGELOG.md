@@ -12,6 +12,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Discard a single hunk in `/changes`](docs/terminal-ui.md#discard-a-single-hunk) with X, after a question that names the file and the lines. Every other byte of the file stays. When Talaria can't promise that, for example because an agent wrote the file meanwhile, it discards nothing and says why. A key that is held down no longer answers the question, also for whole files.
+- [Stage a single hunk in `/changes`](docs/terminal-ui.md#stage-a-single-hunk): press Enter on a file, choose a hunk with the arrows and press Space. Each hunk says whether it is staged, a file that is staged in part has its own mark in the list, and Space there stages the rest. If the file changed since you read the diff, nothing is staged and you see the new diff.
+
 - [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
 - The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
 - A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.
@@ -75,6 +78,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Switch single tools of a tool server](docs/terminal-ui.md#switch-single-tools-of-a-server) on and off in `/mcp`. Enter opens a server with all its tools, also those that are off. Space switches one, Ctrl+A all of them, and Ctrl+S saves; before that nothing is sent. Patterns in the filter stay as they are, and when somebody else changed it meanwhile, you see how before anything is saved. A server that a plugin brought can be switched too, and so can its tools.
 
 ### Fixed
+
+- `/changes` opens the worktree that the session works in: after `talaria -w`, where it said that Hermes had not reported a folder, and after a `/cd` into a worktree, where it showed the main checkout. When it may not open the folder, it now names it and says why.
 
 - A change of the window's size that came together with a key press could stay unseen until the next key. The screen now always takes the new size.
 - A prompt sent while the connection to Hermes was gone no longer says that Hermes refused it. A slash command that did not run for that reason is back in the empty input box.

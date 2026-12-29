@@ -405,19 +405,19 @@ still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Review up | Up, K | Move the selection up. | `review_up` |
-| Review down | Down, J | Move the selection down. | `review_down` |
+| Review up | Up, K | Move the selection up; in the diff, to the previous hunk. | `review_up` |
+| Review down | Down, J | Move the selection down; in the diff, to the next hunk. | `review_down` |
 | Review top | Home, G | Go to the first item. | `review_top` |
 | Review bottom | End, Shift+G | Go to the last item. | `review_bottom` |
-| Review show diff | Enter | Show the selected file's diff in place of the list. | `review_show_diff` |
+| Review show diff | Enter | Show the selected file's diff, where a single hunk can be chosen. | `review_show_diff` |
 | Review open file | E | Open the selected changed file in the editor at the next changed line and return to review. | `review_open_file` |
 | Review diff page up | PageUp | Scroll the diff up one page. | `review_diff_page_up` |
 | Review diff page down | PageDown | Scroll the diff down one page. | `review_diff_page_down` |
 | Review scope | Tab | Switch between the Uncommitted and Branch scopes. | `review_scope` |
-| Review stage | Space | Stage or unstage the selected file. | `review_stage` |
+| Review stage | Space | Stage or unstage the selected file, or the chosen hunk in the diff. | `review_stage` |
 | Review stage all | A | Stage every file. | `review_stage_all` |
 | Review unstage all | Shift+A | Unstage every file. | `review_unstage_all` |
-| Review discard | Shift+X | Discard the selected file's changes, after a second press. | `review_discard` |
+| Review discard | Shift+X | Discard the selected file's changes or the chosen hunk, after a second press. | `review_discard` |
 | Review commit | C | Open the commit message editor. | `review_commit` |
 | Review push | P | Push the branch. | `review_push` |
 | Review pull request | Shift+P | Open a draft pull request. | `review_pull_request` |

@@ -790,8 +790,9 @@ them are shared; uncommitted changes in the main checkout are not carried into t
 another branch or a pull request, use [`--base`](guide.md#start-from-another-branch-or-a-pull-request) in a shell.
 `fleet_review` (`v`) on a fleet row, or `/changes` for the foreground session, opens a review of
 the session's folder: `review_scope` switches between uncommitted changes and the branch's
-commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage,
-`review_discard` discards one file on a second press, `review_commit` opens a message editor
+commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage
+([one hunk at a time](terminal-ui.md#stage-a-single-hunk) in the diff),
+`review_discard` discards one file, or one hunk, on a second press, `review_commit` opens a message editor
 (`commit_submit` commits, `commit_draft` asks the session's own model for a message),
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and
 `review_pull_request` opens a draft pull request with `gh`; `review_open_pr` opens it in the

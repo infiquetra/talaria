@@ -4,6 +4,63 @@
 
 ## 2026-12-29
 
+### A hunk is discarded only when every other byte of the file stays
+
+**Decision.** A discard of a hunk writes into the file itself, from the first byte that differs, after the file was compared with what the
+person saw. It is refused, with the reason, when
+
+- the file or the index differs from what was read, also when that happened while the question was open;
+- the bytes in the folder are not the bytes in Git: a filter, an encoding or `autocrlf` stands between them;
+- the file has a second name, is a link, or is reached through one.
+
+`git checkout -p` does all of these, and writes the whole file anew. There it takes other line ends, another mode and a broken hard
+link along. A discard cannot be taken back, so a doubt means: do nothing.
+
+**What is left.** Between the last comparison and the first byte written nothing else runs, but a program that writes the file in that
+moment is not seen. So the bytes from before are kept in the folder of Git while the file is written, and their place is named when
+the file is not what it should be afterwards.
+
+**The question takes no key in its first quarter of a second,** and a second X counts only when some time has passed since the key
+before it. A terminal sends a held key as many presses, so without this a held X asked and answered. This holds for whole files too.
+
+**Revisit when.** Talaria gets an undo for a discard.
+
+### A hunk is one of two diffs, and it is told apart by everything that was read
+
+**Decision.** The diff of a file with uncommitted changes is read as two: `HEAD` to index, and index to file
+([`hunks.rs`](../../crates/talaria-app/src/review/hunks.rs)). A key acts on "hunk number n of this side" together with both diffs as the
+person saw them. Before anything changes, both are read again, and any difference means: do nothing, say so, show the new diff. The
+names of the contents are in the diffs (`--full-index`), so equal diffs mean equal contents.
+
+**The new content is made in memory.** Nothing goes through `git apply`. All hunks of a side have to give exactly the bytes that Git has;
+otherwise no hunk is offered, and the whole file can still be staged. The bytes of the diff are never turned into text and back. The
+new index entry is written into Git's own `index.lock`, which Talaria holds from before the comparison, and takes effect by a rename.
+
+**Only a plain change of one regular file has hunks.** New, deleted, renamed, conflicted, binary and very long files, changed modes, links
+and submodules have the actions of the whole file, with one sentence why.
+
+**The list.** Space on a file that is staged in part stages the rest. It unstaged the file before, which threw the choice of hunks away
+without a word. An action on all files says how many such choices it ended.
+
+**Rejected.** One diff against `HEAD`: its hunks do not fit the index, and it cannot show both sides of one line. `git apply --cached`:
+it looks for a hunk that has moved, and the person's configuration changes what it does.
+
+**Revisit when.** Somebody wants to split a hunk or to choose single lines.
+
+### `/changes` follows the folder that the session works in, inside the repositories of the launch folder
+
+**Decision.** `/changes` opens the folder of the last `/cd`, and else the one that the session was opened with. A record of a worktree
+counts only while the session works in that worktree. The repositories that may be reviewed are those of the launch folder: its checkout
+and, when it is a linked worktree, the main checkout ([`locate.rs`](../../crates/talaria-app/src/review/locate.rs)).
+
+**Why the main checkout as well.** `talaria -w` starts in a worktree, so the launch folder and its checkout were not in the list of
+repositories, and nothing opened. Git has to name the two as each other's, so a `.git` file that points into a strange repository opens
+nothing. A folder that Hermes reports and that is in none of them stays closed, and `/changes` says which folder that is.
+
+**Rejected.** Trusting the folder that Hermes reports; it can be any folder, and Git runs what a repository's configuration names.
+
+**Revisit when.** A session can work in several repositories at once.
+
 ### An instruction file opens without a question only when three sides agree
 
 **Decision.** `/instructions` opens a file at once only if Hermes named it for this session, its own name is one that Hermes gives to
@@ -4556,7 +4613,7 @@ Soul writes require a fresh comparison; conflicting edits remain in memory for e
 
 ### The review is local git and gh, behind fixed names and guards
 
-**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
+**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file, and since 2026-12-29 on [one hunk](#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays), after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
 
 **Rationale.** Hermes has no git method and its Desktop does this work in the client. Draft-only, never-forced pushes and per-file discard keep every action recoverable or confirmed. Disabling filters would break Git LFS, and hooks and signing are the operator's own commit; a session's agent can write the repository's config, so that is recorded as an accepted risk, and the commit editor shows how many hooks are active.
 

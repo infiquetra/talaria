@@ -12,6 +12,13 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
+### I-029. Stage or discard one hunk in `/changes`
+
+A person [stages](../terminal-ui.md#stage-a-single-hunk) and [discards](../terminal-ui.md#discard-a-single-hunk) single hunks.
+DECISIONS.md has [how a hunk is told apart](DECISIONS.md#a-hunk-is-one-of-two-diffs-and-it-is-told-apart-by-everything-that-was-read)
+and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays). `/changes` also opens
+[the folder that the session works in](DECISIONS.md#changes-follows-the-folder-that-the-session-works-in-inside-the-repositories-of-the-launch-folder).
+
 ### I-149. A prompt typed while Hermes restarts
 
 It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the
