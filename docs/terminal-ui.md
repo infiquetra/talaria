@@ -1233,6 +1233,67 @@ the run opens:
 
 `talaria -p --resume <id>` has nobody to ask, so it sends what you give it.
 
+## Shell hooks
+
+A shell hook is a command that Hermes runs by itself at an event, for example each time a tool has run. `/hooks` lists the
+ones of the connected profile, each with its event, the tools it is for, its command, its time limit and its state:
+
+- **runs**: it is allowed, and Hermes runs it without asking.
+- **not allowed yet**: Hermes keeps it and doesn't run it.
+- **no executable file found**: Hermes finds none for it. That can be true together with one of the others. A command like
+  `touch FILE` can run all the same.
+- **allowed by the settings**: `hooks_auto_accept` is on in the configuration, so Hermes allows every hook. The page
+  says so at the top. You change that in Hermes's configuration.
+
+Enter shows one hook in full. The list hides a command that looks as if it had a key in it; the details show it exactly.
+
+The page doesn't show the hooks of plugins, and not `hooks.outbound` in the configuration. It also can't see whether
+Hermes was started with `--accept-hooks` or `HERMES_ACCEPT_HOOKS`: then it runs hooks that the page calls "not allowed yet".
+
+### Add a hook
+
+Ctrl+N asks for three or four things:
+
+1. **The event.** Type a part of its name. Three events are not offered, because Hermes takes a shell hook for them and never
+   runs it: `transform_api_error_classification`, `llm_http_response` and `pre_background_review`.
+2. **The command.** Hermes starts it without a shell. For a pipe, `>` or `$NAME`, write `sh -c '…'`. A name in the form
+   `${NAME}` is refused, because Hermes puts the value of a setting there and then runs another command than the one that
+   you allowed. Put such a command into a script.
+3. **The tools**, only at `pre_tool_call`, `on_tool_start` and `post_tool_call`: a name, or a pattern such as `terminal|process`.
+   Leave it empty for every tool.
+4. **The time limit**, from 1 to 300 seconds. Without a change it is 60.
+
+Then a question shows the whole command. A character that doesn't show by itself, such as a line break or one that turns
+the direction of the text, stands there as a sign or a code, and a line below says so. An allowed hook runs from then on
+with your own rights and without asking again, so "Cancel" is chosen first. "Add without allowing" only saves the hook.
+It runs all the same if Hermes still has an earlier permission for this command at this event, for example because the hook was
+deleted by hand in `config.yaml`. The list can't show that before. After the answer the page says it.
+Enter counts after everything has been on the screen, and only a moment after any other key.
+
+Hermes allows a command at an event, not for single tools. If the same command is there already, the question says
+so, and what that means.
+
+### Remove a hook
+
+Ctrl+D shows everything that goes: each hook with this command at this event, whatever tools it is for, and the
+permission of the command at all other events. The hooks there stay in the list as "not allowed yet".
+
+Hermes takes the permission back even when it finds no hook to remove. That happens when the text in `config.yaml` differs a
+little from the one it shows, for example with a line break at the end. The page then says that the hook is
+still there and no longer allowed, and that you have to remove it in `config.yaml`.
+
+### When a change counts
+
+Within about half a minute, or at once when a session is opened. A hook that you removed can still run for that
+long. One entry under `hooks:` in `config.yaml` that Hermes can't read stops this: hooks that you removed then go on
+running until you repair the entry, and only Hermes's log says so.
+
+After each answer Talaria reads the list again and says what is there now. If the connection is lost during a change, it
+says that it is not known whether Hermes did it. What you typed stays until Hermes has the hook: Ctrl+N shows it again.
+If the list changed while you were reading the question, nothing is sent, and you get a new question.
+
+The [keys](keybindings.md#shell-hooks) can be changed. The page works with the Hermes on this computer only.
+
 ## MCP servers
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to

@@ -66,6 +66,20 @@ static CRON_BINDINGS: [(CronAction, &str, &str); 10] = [
     (CronAction::MarkUnread, "cron_mark_unread", "ctrl+u"),
 ];
 
+/// What the page of the shell hooks can do besides moving and typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HooksAction {
+    Add,
+    Remove,
+    Reload,
+}
+
+static HOOKS_BINDINGS: [(HooksAction, &str, &str); 3] = [
+    (HooksAction::Add, "hooks_add", "ctrl+n"),
+    (HooksAction::Remove, "hooks_remove", "ctrl+d"),
+    (HooksAction::Reload, "hooks_reload", "ctrl+r"),
+];
+
 use crate::connectors::ConnectorsKey;
 
 static CONNECTORS_BINDINGS: &[(ConnectorsKey, &str, &[&str])] = &[
@@ -335,6 +349,9 @@ fn screen_description(name: &str) -> &'static str {
         "cron_save" => "Save the scheduled job form.",
         "cron_open_run" => "Open the selected finished run's session from run history.",
         "cron_mark_unread" => "Mark the selected run in the Inbox as unread.",
+        "hooks_add" => "Add a shell hook, after asking.",
+        "hooks_remove" => "Remove the selected shell hook, after asking.",
+        "hooks_reload" => "Read the list of shell hooks again.",
         "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
         "connectors_up" => "Move the selection up in the list, card or tools view.",
@@ -521,6 +538,8 @@ pub enum KeyContext {
     Connectors,
     /// The configuration assistant overlay.
     Configure,
+    /// The page of the shell hooks.
+    Hooks,
 }
 
 /// Translate a doctor binding into the domain action.
@@ -699,6 +718,7 @@ enum Binding {
     Cron(usize),
     Connectors(usize),
     Configure(usize),
+    Hooks(usize),
 }
 
 impl Binding {
@@ -715,6 +735,7 @@ impl Binding {
             .chain((0..CRON_BINDINGS.len()).map(Self::Cron))
             .chain((0..CONNECTORS_BINDINGS.len()).map(Self::Connectors))
             .chain((0..CONFIGURE_BINDINGS.len()).map(Self::Configure))
+            .chain((0..HOOKS_BINDINGS.len()).map(Self::Hooks))
     }
     fn index(self) -> usize {
         match self {
@@ -781,6 +802,19 @@ impl Binding {
                     + CONNECTORS_BINDINGS.len()
                     + index
             }
+            Self::Hooks(index) => {
+                Action::ALL.len()
+                    + ModelAction::ALL.len()
+                    + SETTINGS_BINDINGS.len()
+                    + MODEL_ROLES_BINDINGS.len()
+                    + ROUTE_PICKER_BINDINGS.len()
+                    + CAP_BINDINGS.len()
+                    + MEMORY_BINDINGS.len()
+                    + CRON_BINDINGS.len()
+                    + CONNECTORS_BINDINGS.len()
+                    + CONFIGURE_BINDINGS.len()
+                    + index
+            }
         }
     }
     fn context(self) -> KeyContext {
@@ -795,6 +829,7 @@ impl Binding {
             Self::Cron(_) => KeyContext::Cron,
             Self::Connectors(_) => KeyContext::Connectors,
             Self::Configure(_) => KeyContext::Configure,
+            Self::Hooks(_) => KeyContext::Hooks,
         }
     }
     fn config_name(self) -> &'static str {
@@ -809,6 +844,7 @@ impl Binding {
             Self::Cron(index) => CRON_BINDINGS[index].1,
             Self::Connectors(index) => CONNECTORS_BINDINGS[index].1,
             Self::Configure(index) => CONFIGURE_BINDINGS[index].1,
+            Self::Hooks(index) => HOOKS_BINDINGS[index].1,
         }
     }
     fn from_config_name(name: &str) -> Option<Self> {
@@ -863,6 +899,12 @@ impl Binding {
                     .position(|(_, held, _)| *held == name)
                     .map(Self::Configure)
             })
+            .or_else(|| {
+                HOOKS_BINDINGS
+                    .iter()
+                    .position(|(_, held, _)| *held == name)
+                    .map(Self::Hooks)
+            })
     }
     fn action(self) -> Option<Action> {
         match self {
@@ -889,6 +931,7 @@ impl Binding {
             Self::Cron(index) => std::slice::from_ref(&CRON_BINDINGS[index].2),
             Self::Connectors(index) => CONNECTORS_BINDINGS[index].2,
             Self::Configure(index) => CONFIGURE_BINDINGS[index].2,
+            Self::Hooks(index) => std::slice::from_ref(&HOOKS_BINDINGS[index].2),
         }
     }
 }
@@ -2957,7 +3000,7 @@ impl KeyChord {
             *slot = true;
         }
         chord.code = parse_key(key, &mut chord.shift)?;
-        if context == KeyContext::Cron
+        if matches!(context, KeyContext::Cron | KeyContext::Hooks)
             && (matches!(
                 chord.code,
                 KeyCode::Esc
@@ -2975,7 +3018,10 @@ impl KeyChord {
                     | KeyCode::PageDown
             ) || (chord.ctrl && matches!(chord.code, KeyCode::Char('c' | 'z'))))
         {
-            return Err("reserved in scheduled jobs".to_string());
+            return Err(match context {
+                KeyContext::Hooks => "reserved on the page of shell hooks".to_string(),
+                _ => "reserved in scheduled jobs".to_string(),
+            });
         }
         if context == KeyContext::Pager && Self::is_pager_reserved(&chord) {
             return Err("reserved in the transcript pager".to_string());
@@ -3282,6 +3328,24 @@ impl KeyMap {
             .position(|(held, _, _)| *held == action)
             .map_or_else(String::new, |index| self.labels_of(Binding::Cron(index)))
     }
+    /// The action of a key on the page of the shell hooks.
+    #[must_use]
+    pub fn resolve_hooks(&self, key: &Key) -> Option<HooksAction> {
+        let index = (0..HOOKS_BINDINGS.len()).find(|index| {
+            let chords = &self.chords[Binding::Hooks(*index).index()];
+            chords.iter().any(|chord| chord.matches(key))
+        })?;
+        Some(HOOKS_BINDINGS[index].0)
+    }
+
+    /// The chords of an action on the page of the shell hooks. Empty when it has none.
+    #[must_use]
+    pub fn hooks_labels(&self, action: HooksAction) -> String {
+        HOOKS_BINDINGS
+            .iter()
+            .position(|(held, _, _)| *held == action)
+            .map_or_else(String::new, |index| self.labels_of(Binding::Hooks(index)))
+    }
     /// Browse actions with the labels of the configured bindings, including unbound actions.
     #[must_use]
     pub fn settings_help(&self) -> Vec<(String, String)> {
@@ -3536,7 +3600,8 @@ impl KeyMap {
                 + MEMORY_BINDINGS.len()
                 + CRON_BINDINGS.len()
                 + CONNECTORS_BINDINGS.len()
-                + CONFIGURE_BINDINGS.len()];
+                + CONFIGURE_BINDINGS.len()
+                + HOOKS_BINDINGS.len()];
         let mut notices = Vec::new();
 
         for (name, texts) in entries {
@@ -3876,8 +3941,8 @@ mod tests {
 
     use super::{
         Action, Binding, CAP_BINDINGS, CONFIGURE_BINDINGS, CONNECTORS_BINDINGS, CRON_BINDINGS,
-        CompletionAction, Key, KeyChord, KeyContext, KeyMap, MEMORY_BINDINGS, MODEL_ROLES_BINDINGS,
-        ModelAction, ROUTE_PICKER_BINDINGS, SETTINGS_BINDINGS,
+        CompletionAction, HOOKS_BINDINGS, Key, KeyChord, KeyContext, KeyMap, MEMORY_BINDINGS,
+        MODEL_ROLES_BINDINGS, ModelAction, ROUTE_PICKER_BINDINGS, SETTINGS_BINDINGS,
     };
 
     fn parse(text: &str) -> Result<KeyChord, String> {
@@ -4728,7 +4793,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (410, 410));
+        assert_eq!((listed.len(), distinct.len()), (413, 413));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4744,6 +4809,7 @@ mod tests {
             CRON_BINDINGS[0].1,
             CONNECTORS_BINDINGS[0].1,
             CONFIGURE_BINDINGS[0].1,
+            HOOKS_BINDINGS[0].1,
         ] {
             assert!(distinct.contains(name), "{name}");
         }

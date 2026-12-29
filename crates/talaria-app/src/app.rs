@@ -12,6 +12,7 @@ mod fleet_costs;
 pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
 mod folders;
+mod hooks;
 mod instructions;
 mod message_times;
 pub(crate) use message_times::latest_stored_ms;
@@ -313,6 +314,8 @@ pub enum UserAction {
     PermissionRules(RulesKey),
     /// A key of the instruction files page, or an answer for it.
     Instructions(talaria_core::instructions::InstructionsInput),
+    /// A key of the shell hooks page, or an answer for it.
+    Hooks(Box<talaria_core::hooks::HooksInput>),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -572,6 +575,7 @@ pub struct View<'a> {
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
+    pub hooks: Option<&'a talaria_core::hooks::HooksState>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -1559,6 +1563,8 @@ pub struct AppState {
     permission_rules: RulesState,
     /// The page of the instruction files.
     instructions: Box<instructions::Page>,
+    /// The page of the shell hooks. A draft in it outlives the page.
+    hooks: Box<talaria_core::hooks::HooksState>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1979,6 +1985,7 @@ impl AppState {
             permissions: None,
             permission_rules: RulesState::default(),
             instructions: Box::default(),
+            hooks: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2131,6 +2138,7 @@ impl AppState {
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
             instructions: self.instructions.view(),
+            hooks: hooks::view(self),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -3666,6 +3674,8 @@ pub enum AppEffect {
     },
     /// A request of the instruction files page.
     Instructions(talaria_core::instructions::InstructionsEffect),
+    /// A request of the shell hooks page.
+    Hooks(Box<talaria_core::hooks::HooksEffect>),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -5421,7 +5431,8 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    for text in closed.into_iter().chain(instructions::close_stale(state)) {
+    let closed = closed.into_iter().chain(instructions::close_stale(state));
+    for text in closed.chain(hooks::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -9633,6 +9644,9 @@ fn local_effect(
     if action == LocalAction::Instructions {
         return instructions::open(state);
     }
+    if action == LocalAction::Hooks {
+        return hooks::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -10801,6 +10815,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
+        UserAction::Hooks(input) => hooks::input(state, *input),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -16810,6 +16825,14 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             if state.mcp.is_open() && state.mcp_service.is_none() && !state.mcp_preparing {
                 effects.push(AppEffect::PrepareMcp);
             }
+            let again = talaria_core::hooks::HooksInput::Reconnected;
+            effects.extend(
+                hooks::view(state)
+                    .is_some()
+                    .then(|| hooks::input(state, again))
+                    .into_iter()
+                    .flatten(),
+            );
             effects
         }
         LinkEvent::State(LinkState::Reconnecting { .. }) => {
@@ -24033,6 +24056,7 @@ fn apply<S: Screen>(
             AppEffect::Instructions(effect) => {
                 instructions::run(effect, state, executor, screen);
             }
+            AppEffect::Hooks(effect) => hooks::run(*effect, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),

@@ -18,7 +18,7 @@ use crate::theme::surfaces::{ViewStyles, tokens};
 
 /// The contexts in the order `docs/keybindings.md` lists them: its tables first, then the
 /// screens its last section names.
-pub const CONTEXT_ORDER: [KeyContext; 27] = [
+pub const CONTEXT_ORDER: [KeyContext; 28] = [
     KeyContext::WorkflowProgress,
     KeyContext::AgentSession,
     KeyContext::Doctor,
@@ -39,6 +39,7 @@ pub const CONTEXT_ORDER: [KeyContext; 27] = [
     KeyContext::Mcp,
     KeyContext::Capabilities,
     KeyContext::Cron,
+    KeyContext::Hooks,
     KeyContext::Connectors,
     KeyContext::Settings,
     KeyContext::ModelRoles,
@@ -108,6 +109,7 @@ pub const fn context_title(context: KeyContext) -> &'static str {
         KeyContext::Capabilities => "Capabilities",
         KeyContext::Memory => "Memory",
         KeyContext::Cron => "Scheduled jobs",
+        KeyContext::Hooks => "Shell hooks",
         KeyContext::Connectors => "Connectors",
         KeyContext::Configure => "Configure",
     }

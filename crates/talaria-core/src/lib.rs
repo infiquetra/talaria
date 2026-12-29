@@ -22,6 +22,7 @@ pub mod fleet;
 pub mod fleet_attention;
 pub mod fleet_view;
 pub mod handoff;
+pub mod hooks;
 pub mod hosts;
 pub mod instructions;
 pub mod kanban;

@@ -695,6 +695,9 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
             &["1", "2", "3", "4", "5", "6", "7", "8", "9"][..],
         ),
         ("configure_close", &["esc"][..]),
+        ("hooks_add", &["ctrl+n"][..]),
+        ("hooks_remove", &["ctrl+d"][..]),
+        ("hooks_reload", &["ctrl+r"][..]),
     ];
     rows.into_iter()
         .map(|(name, chords)| {

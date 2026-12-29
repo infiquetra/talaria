@@ -538,6 +538,8 @@ mod workflow_results;
 #[path = "integration/workspace_service.rs"]
 mod workspace_service;
 
+#[path = "integration/hooks_service.rs"]
+mod hooks_service;
 #[path = "integration/instructions.rs"]
 mod instructions;
 #[path = "integration/worktree_base.rs"]

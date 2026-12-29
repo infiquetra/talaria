@@ -232,6 +232,8 @@ enum Overlay {
     PermissionRules,
     /// The instruction files of the session.
     Instructions,
+    /// The shell hooks of the profile.
+    Hooks,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -275,6 +277,7 @@ impl Overlay {
             Self::Processes => "processes",
             Self::PermissionRules => "permission_rules",
             Self::Instructions => "instructions",
+            Self::Hooks => "hooks",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -388,10 +391,15 @@ enum MaskedSurface {
     Peek,
     Provider,
     Capability,
+    /// A command, which can hold a key.
+    Hooks,
     Mcp(talaria_core::mcp::SecretSlot),
     Connector,
     Memory(talaria_core::memory::SecretEditorView),
-    Settings { len: usize, cursor: usize },
+    Settings {
+        len: usize,
+        cursor: usize,
+    },
 }
 
 impl MaskedSurface {
@@ -403,6 +411,7 @@ impl MaskedSurface {
             Self::Peek => "peek_prompts",
             Self::Provider => "providers",
             Self::Capability => "capabilities",
+            Self::Hooks => "hooks",
             Self::Mcp(_) => "mcp",
             Self::Connector => "connectors",
             Self::Memory(_) => "memory",
@@ -573,6 +582,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_private_visible: bool,
     opinion_drawn: Option<u64>,
     start_guard: StartGuard,
+    hooks_watch: talaria_tui::hooks_view::Watch,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -1391,11 +1401,11 @@ fn unix_now() -> f64 {
         .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
-const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
+pub(crate) const CONFIRMATION_GUARD: Duration = Duration::from_millis(250);
 /// The pause between any other key and the Enter that starts a swarm. It is longer than a held key
 /// usually takes to come again: half a second, or two thirds of one on X11. Where a person has set
 /// a longer time than this, a held Enter counts when it comes again.
-const HELD_KEY: Duration = Duration::from_millis(750);
+pub(crate) const HELD_KEY: Duration = Duration::from_millis(750);
 
 /// An Enter that was meant for something else starts no swarm and asks no model.
 #[derive(Default)]
@@ -3048,6 +3058,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || view.instructions.is_some()
+            || view.hooks.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3158,6 +3169,7 @@ impl<W: io::Write> TuiScreen<W> {
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
             && view.instructions.is_none()
+            && view.hooks.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -4414,6 +4426,7 @@ impl<W: io::Write> TuiScreen<W> {
                 Event::Paste(_)
                     if view.permission_rules.is_some()
                         || view.instructions.is_some()
+                        || view.hooks.is_some()
                         || view.flight_why.is_some() =>
                 {
                     None
@@ -4451,6 +4464,7 @@ impl<W: io::Write> TuiScreen<W> {
             _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
+            _ if view.hooks.is_some() => Overlay::Hooks.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -4549,6 +4563,7 @@ impl<W: io::Write> TuiScreen<W> {
                 .secret
                 .is_some()
                 .then_some(MaskedSurface::Capability),
+            "hooks" => view.hooks?.takes_text().then_some(MaskedSurface::Hooks),
             "mcp" => self.mcp_view.as_ref()?.secret_focus.map(MaskedSurface::Mcp),
             "connectors" => matches!(
                 view.connectors.as_ref()?.screen,
@@ -4572,7 +4587,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn masked_len_after(&self, surface: MaskedSurface, actions: &[UserAction]) -> usize {
         match surface {
-            MaskedSurface::HostRedirect => 0,
+            MaskedSurface::HostRedirect | MaskedSurface::Hooks => 0,
             MaskedSurface::Prompt => self.prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
@@ -4980,6 +4995,25 @@ impl<W: io::Write> TuiScreen<W> {
                 .map(|key| UserAction::Instructions(InstructionsInput::Key(key)))
                 .into_iter()
                 .collect();
+        }
+        if let Some(page) = view.hooks
+            && !matches!(event, Event::Resize(..))
+        {
+            use crate::hooks_wiring::{key, paste};
+            let action = match event {
+                Event::Key(raw) => key(
+                    page,
+                    Key::from(raw),
+                    self.terminal.screen_area(),
+                    &self.keymap,
+                    &self.hooks_watch,
+                    self.start_guard.before,
+                    now,
+                ),
+                Event::Paste(text) => paste(page, text),
+                _ => None,
+            };
+            return action.into_iter().collect();
         }
         if let Some(opinion) = view.second_opinion
             && self.opinion_takes_keys(view)
@@ -7052,6 +7086,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || view.instructions.is_some_and(|page| page.shows_a_path())
+            || view.hooks.is_some()
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
@@ -7970,6 +8005,20 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::Instructions);
+        if let Some(page) = view.hooks {
+            self.open_overlay(Overlay::Hooks);
+            let mut shown = ratatui::layout::Rect::default();
+            let _ = self.terminal.draw_overlay_with_cursor(|area, buf| {
+                shown = area;
+                let views = &self.theme.views;
+                talaria_tui::hooks_view::render(page, area, buf, views, &self.keymap)
+            });
+            self.hooks_watch.drawn(Some(page), shown, Instant::now());
+            return;
+        }
+        self.hooks_watch
+            .drawn(None, ratatui::layout::Rect::default(), Instant::now());
+        self.close_overlay(Overlay::Hooks);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -10732,6 +10781,7 @@ fn session(
         workspace_private_visible: false,
         opinion_drawn: None,
         start_guard: Default::default(),
+        hooks_watch: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -17302,6 +17352,7 @@ mod tests {
             workspace_private_visible: false,
             opinion_drawn: None,
             start_guard: Default::default(),
+            hooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -18369,6 +18420,118 @@ mod tests {
         assert!(!read("terminal.cast").contains("canary"));
     }
 
+    #[test]
+    fn a_hasty_enter_allows_no_hook_and_its_command_is_in_no_recording() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_core::hooks::{Change, Command};
+        use talaria_core::hooks::{Hook, HookList, HooksEffect, HooksInput, Phase};
+
+        const COMMAND: &str = "canary-command --with canary-key";
+        let folder = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            folder.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let settings = talaria_app::config::FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &settings));
+        let mut state = AppState::new("hooks-cast");
+        let answer = |input| AppMessage::User(UserAction::Hooks(Box::new(input)));
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/hooks".into())),
+        );
+        let generation = state.view().hooks.unwrap().generation();
+        let result = Ok(HookList {
+            hooks: vec![Hook {
+                event: "on_session_start".into(),
+                matcher: None,
+                command: Command::new("canary-listed"),
+                summary: Command::new("canary-listed"),
+                timeout: 60,
+                is_allowed: true,
+                has_file: true,
+            }],
+            events: vec!["on_session_start".into()],
+            accepts_all: Some(false),
+        });
+        update(&mut state, answer(HooksInput::Read { generation, result }));
+        screen.load_draft("preserve my draft");
+        let start = Instant::now();
+        let mut send = |state: &mut AppState, event, after_ms| {
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            assert!(screen.flight.as_ref().unwrap().private_frame);
+            // A limit that no speed of this machine can reach by itself.
+            let now = start + Duration::from_secs(600) + Duration::from_millis(after_ms);
+            let actions = screen.input(super::ScreenInput::Terminal(event), &state.view(), now);
+            assert_eq!(screen.composer.text(), "preserve my draft");
+            let effects = actions
+                .into_iter()
+                .flat_map(|action| update(state, AppMessage::ForegroundKey(action)));
+            effects.collect::<Vec<_>>()
+        };
+        let key = |code, mods| Event::Key(KeyEvent::new(code, mods));
+        let plain = |code| key(code, KeyModifiers::NONE);
+        send(
+            &mut state,
+            key(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            0,
+        );
+        send(&mut state, plain(KeyCode::Enter), 1);
+        send(&mut state, Event::Paste(COMMAND[..20].into()), 2);
+        for letter in COMMAND[20..].chars() {
+            send(&mut state, plain(KeyCode::Char(letter)), 3);
+        }
+        send(&mut state, plain(KeyCode::Enter), 4);
+        send(&mut state, plain(KeyCode::Enter), 5);
+        let is_asking =
+            |state: &AppState| matches!(state.view().hooks.unwrap().phase(), Phase::Question(_));
+        assert!(is_asking(&state));
+        send(&mut state, plain(KeyCode::Right), 1000);
+        // The key before it is half a second ago, as when a key is held.
+        let effects = send(&mut state, plain(KeyCode::Enter), 1500);
+        assert!(is_asking(&state));
+        assert!(!effects.iter().any(|e| matches!(e, AppEffect::Hooks(_))));
+        let effects = send(&mut state, plain(KeyCode::Enter), 2300);
+        let sent = effects.iter().find_map(|effect| match effect {
+            AppEffect::Hooks(effect) => Some(&**effect),
+            _ => None,
+        });
+        let Some(HooksEffect::Change { change, .. }) = sent else {
+            panic!("nothing was sent");
+        };
+        assert!(
+            matches!(change, Change::Add { request, approve: true } if request.command.text() == COMMAND)
+        );
+
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, manifest) = flight_recorder::query::select(folder.path(), None).unwrap();
+        let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+        for file in ["events.jsonl", "terminal.cast"] {
+            let text = std::fs::read_to_string(recording.dir.join(file)).unwrap();
+            assert!(!text.contains("canary"), "{file}");
+        }
+    }
+
     fn exercise_permission_rules<W: std::io::Write>(
         screen: &mut TuiScreen<W>,
         state: &mut AppState,
@@ -18797,6 +18960,7 @@ mod tests {
             workspace_private_visible: false,
             opinion_drawn: None,
             start_guard: Default::default(),
+            hooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,

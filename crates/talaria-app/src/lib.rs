@@ -31,6 +31,7 @@ mod foreign_sessions;
 pub mod handoff;
 pub mod headless;
 pub mod herdr;
+pub mod hooks;
 pub mod hosts;
 pub mod instructions;
 pub mod kanban;

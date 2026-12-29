@@ -54,6 +54,8 @@ pub enum LocalAction {
     Context,
     /// List the instruction files of the session and open one in the editor.
     Instructions,
+    /// The shell hooks of the profile.
+    Hooks,
     /// Compact the conversation to free the window.
     Compact,
     /// Show the session's tokens, calls and cost.
@@ -458,6 +460,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "hooks",
+        aliases: &[],
+        summary: "See, add and remove the commands that Hermes runs by itself",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::Hooks,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "cron",
         aliases: &[],
         summary: "Manage scheduled jobs for this profile",
@@ -759,6 +770,7 @@ const LISTED: &[&str] = &[
     "instructions",
     "memory-settings",
     "cron",
+    "hooks",
     "kanban",
     "workflows",
     "second-opinion",

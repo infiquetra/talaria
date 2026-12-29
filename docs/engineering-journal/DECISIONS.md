@@ -4,6 +4,49 @@
 
 ## 2026-12-29
 
+### A hook is allowed only by a person who has seen its whole command
+
+**Decision.** An allowed shell hook runs unasked from then on with the rights of the person. The question in `/hooks` is built for that:
+
+- **What is sent is what was shown.** Hermes takes the space around a command off before it saves it, by Python's rule, which also counts
+  U+001C to U+001F and U+0085. [`text.rs`](../../crates/talaria-core/src/hooks/text.rs) does the same before the question. `approve` is always sent,
+  because Hermes allows the hook when it is missing.
+- **`${NAME}` is refused.** Hermes stores and allows the text as it is, and then puts the value of the setting there when it reads its
+  configuration. The command that would run is another one than the one that was allowed, and Hermes lists it as not allowed
+  ([measured](LEARNINGS.md#2026-12-29--hermes-allows-the-text-of-a-hook-and-lists-what-it-became)).
+- **Nothing in a command can pass for something else.** Control characters stand there as their pictures; letters that are written from the
+  right, marks that change the letter before them and characters without a shape stand there as codes. A line below counts them. Letters
+  outside ASCII stay, and are named, because one of them can look like a Latin one. The command is cut at the edge and not between words.
+- **An answer counts only after every row was on the screen**, one page after the other, 250 ms after the last of them and 750 ms after any
+  other key. A key that repeats counts for nothing. That goes for "Cancel" too, or a held Enter would run back through the form.
+- **"Add without allowing" is offered only where it is true.** Hermes allows a command at an event, not one entry. If the pair is allowed
+  already, or `hooks_auto_accept` is on, the choice isn't there and the question says why. A permission without a hook is not in
+  the list, so the choice can't be left out then. The question says that the hook runs in that case, and the page says after the
+  answer whether it does.
+
+**A removal names what goes:** every entry with this command at this event, and the permission at every other event. Hermes takes a
+permission back also for an event that has no hook now; the list can't show that one, so a line says it in general.
+
+**Rejected.** Masking a key in the question: the person would allow a text that they haven't seen. Asking for the word "yes": the pause and
+the rows do the same without typing.
+
+**Revisit when** Hermes can change a hook or allow one that is there, or gives each entry a number.
+
+### What the page of hooks says comes from the list that is read after the change
+
+**Decision.** [`change`](../../crates/talaria-app/src/hooks.rs) reads the list, compares the part that the question told about, sends the
+change once, and reads the list again whatever the answer was. The sentences about the state come from that last list only.
+
+**Why.** No answer of Hermes says enough. A 404 to a removal has taken the permission back. A 200 to an addition doesn't say whether the
+hook is allowed. A lost answer or an error 500 says nothing. The first read is there because another program can change the list while the
+person reads: a yes to one hook is not a yes to two. Then nothing is sent and there is a new question. Between that read and the change
+there are still some milliseconds, for which Hermes has no guard; the last read tells what came of it.
+
+**A closed page doesn't lose the outcome.** The change goes on, and its outcome comes as a notice without the command. No second change goes out
+before that.
+
+**Rejected.** Reading the list by a timer, to show when Hermes takes a change up: the list doesn't say that.
+
 ### Calls of a tool server share a receipt only when they are the same tool and all succeeded
 
 **Decision.** In `compact` and `full`, consecutive successful calls of one tool of a tool server or connector are one receipt with the

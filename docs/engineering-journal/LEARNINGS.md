@@ -2,6 +2,41 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Hermes allows the text of a hook and lists what it became
+
+**Evidence.** Stock Hermes v1.1.1, its routes called directly with a profile of the lab. `POST /api/ops/hooks` with
+`echo ${LABKEY}` and `approve: true` answered `approved: true`. The next `GET` had `echo sk-lab-000`, the value of the setting, with
+`allowed: false`. The permission stood in `shell-hooks-allowlist.json` with `${LABKEY}` in it. A `DELETE` with the listed text
+found the hook, and one with the text that was sent got a 404. A name without a value stays as it is.
+`the_form_takes_only_what_hermes_keeps_as_it_is` in [`tests.rs`](../../crates/talaria-core/src/hooks/tests.rs) holds the refusal.
+
+A permission also outlives its hook when the hook is deleted by hand. With such a permission in the file, a `POST` with
+`approve: false` answered `approved: false`, and the next `GET` had the hook with `allowed: true`.
+`a_permission_that_the_list_could_not_show_is_told_before_and_after` in the same file holds what the page says then.
+
+**Mechanism.** Hermes fills in `${NAME}` whenever it loads its configuration (`_expand_env_vars` in `hermes_cli/config.py`), and the
+allowlist is compared with the text after that. The route that saves works with the text before it.
+
+**Generalizable rule.** Before a program asks a person to allow a text, find out whether the text goes through another step before it is
+used. If it does, show the result or refuse it.
+
+## 2026-12-29 — A removed hook runs on for a while, and a 404 takes its permission all the same
+
+**Evidence.** The same Hermes with its gateway, a scripted model and a hook that writes one line into a file. A command was allowed at
+three events. After the removal at one of them, the turns 7 and 12 seconds later still ran it at the other two, and the turn 49 seconds later
+didn't. A command whose text in `config.yaml` ends in a line break is listed without it. Its removal got a 404, the hook stayed in the
+list, and its permission was gone from `shell-hooks-allowlist.json`. A command with U+0085 inside got an error 500 and was not saved. `/hooks` told
+each of these as it was. `a_404_brings_the_list_with_the_permission_gone` in
+[`hooks_service.rs`](../../crates/talaria-app/tests/integration/hooks_service.rs) and
+`after_a_404_the_page_says_what_is_there_and_that_the_permission_is_gone` in
+[`tests.rs`](../../crates/talaria-core/src/hooks/tests.rs) hold the 404.
+
+**Mechanism.** The gateway compares its hooks with the configuration about every 30 seconds and when a session is opened. The route for the
+removal takes back the permission of the command for all events whether or not it found an entry (`delete_hook` in
+`hermes_cli/web_routers/ops.py`).
+
+**Generalizable rule.** An error answer to a change says that one step failed, not that no step was done. Read the state again and tell that.
+
 ## 2026-12-29 — A stopped call can arrive as a success
 
 **Evidence.** Stock Hermes v1.1.1, a scripted model, a real tool server (MCP) over standard input and output, and a plugin with a tool that

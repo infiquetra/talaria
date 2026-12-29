@@ -21,6 +21,13 @@ choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIO
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
 
+### A screen for shell hooks (#217)
+
+[`/hooks`](../terminal-ui.md#shell-hooks) shows every shell hook of the profile, says why one doesn't run, and adds or removes one after a
+question. DECISIONS.md has [what the question says](DECISIONS.md#a-hook-is-allowed-only-by-a-person-who-has-seen-its-whole-command) and
+[why the list is read again after every answer](DECISIONS.md#what-the-page-of-hooks-says-comes-from-the-list-that-is-read-after-the-change).
+It changes and tries out no hook.
+
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
