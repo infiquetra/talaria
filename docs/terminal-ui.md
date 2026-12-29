@@ -101,6 +101,11 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
 
+The agent reads a steer with its next request, so after the tool that runs now. If it is already
+writing its last answer, Hermes adds one more request with your words behind that answer. A turn that
+you stop, or that ends in the moment before Hermes takes the words, makes no further request. Talaria
+notices this: the conversation says that the agent did not read them, and an empty draft has them
+back. Enter then sends them as a new prompt.
 Another program, or another Talaria window, can put a prompt into the same queue. Its row says
 who sent it: `check the build · from build-bot`. Another window of Talaria shows as
 `from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
@@ -286,6 +291,11 @@ never seen, keeps its row, named `talaria workflow run <script>` or `talaria wor
 JSON event, reads as the event and its label (`scheduler queued · fix-1`) instead of raw JSON.
 Every other background process row is unchanged.
 
+When a background process or a `/bg` task ends by itself, an alert tells you, by the
+[lists of `[notifications]`](configuration.md#notifications). It names the program, for example `cargo test ended with 1`,
+and nothing else of the command line. A process that you stopped gives none. If Hermes then starts a turn to report the
+end, that turn doesn't alert a second time.
+
 The model's thinking is drawn as one dim line per reasoning block. While a block streams, the
 line counts its lines in place, for example `∴ thinking… (+12 lines, Ctrl+O to view)`. When it
 ends, the line says how long it took, `∴ thought for 12s (+34 lines, Ctrl+O to view)`, or only
@@ -384,6 +394,48 @@ Talaria reads the settings once, when you first search. If that fails, the list 
 and shows the commands as usual. On a [remote gateway](remote-gateways.md#which-pages-work-remotely) the list has no
 settings, and a command whose page works with the Hermes on this computer only shows that as its description.
 
+## Folder names after `/cd`
+
+Type `/cd` and a space, and the list shows the folders in the session's folder. It narrows as you
+type. `~/` starts in your home and `/` at the top; a folder whose name starts with a dot is listed
+once you have typed the dot. Files are not listed, a link to a folder is.
+
+- **Tab** takes the only folder that fits, or as much as all that fit have in common, and puts a `/`
+  behind a whole name, so you can go on into it.
+- **Enter** moves to what the line says, whatever the list shows.
+- **Up and Down** choose a row. Enter then puts it into the line, and the next Enter moves.
+
+Typing never waits for the disk. If a folder is slow to read or can't be read, the list stays empty;
+of a very big one it shows the first 500 names and says that there are more. A name with control
+characters in it is shown and not completed. For a session on another machine there is no list,
+because Talaria reads only the disk of this computer.
+
+## Instruction files
+
+`/instructions` lists the files that steer this session, such as `AGENTS.md`, `CLAUDE.md`, `.hermes.md`
+and `SOUL.md`, and says what Hermes did with each: read it, cut it because it is long, or left it out, and
+why. **Enter** opens the chosen file in your [editor](configuration.md#editor), and Talaria comes back
+when you close it. **R** reads the list again, **Esc** closes it. `/context` shows the same files with
+their share of the context window.
+
+Hermes reads these files once, with the first message of a session. So after a change Talaria says: "This
+session keeps the text it started with. New sessions read the change." Before the first message the list
+shows what Talaria finds in the session's folder and above it up to the Git repository, and says that
+Hermes has not read them yet. If the session's folder and the folders above it have none, the last row
+offers to create `AGENTS.md`. Your editor makes that file when you save; Talaria writes nothing itself.
+
+The paths come from Hermes, so Talaria looks at a file before it opens it. It asks first, and shows the
+whole path, when the file
+
+- is a link; then the question shows where it leads,
+- is neither in the project nor directly in the folder of this Hermes profile,
+- has a name that Hermes does not give to instruction files, or a second name somewhere else on the disk,
+- was not read by Hermes yet, or does not exist yet.
+
+**Y** opens it, **N** or **Esc** goes back. Files with keys, such as `.env` and `auth.json`, never open
+from here. For a session on another machine you see the list, and nothing opens.
+[Privacy and data](privacy.md#instruction-files) says what a recording keeps.
+
 ## At session start
 
 When a session opens or resumes, the status bar shows a count such as
@@ -457,6 +509,27 @@ connection that was too long to fill. A row that is already in the scrollback of
 No row appears for a council that ends while you look at another session, or while the connection is
 down. Hermes also sends nothing about the advisors of subagents and of background sessions.
 After `/reasoning hide` it sends nothing about any advisor, and the turn looks like every other one.
+
+## When each message was written
+
+The transcript view (Ctrl+O) shows the local time beside each of your prompts and each reply, and a row with the date where the
+day changes, such as `── Tue 29 Dec 2026 ──`. When that row has left the screen, the top row names the day.
+
+| Which message | What its time means |
+| --- | --- |
+| One of this window | When you sent the prompt, or when the first words of the reply arrived. For a prompt that waited behind a turn, when its own turn began. The time stays after a lost connection and when you come back to the session, for as long as this Talaria runs. |
+| One of a session that you opened | What Hermes stored: for a prompt the beginning of its turn, for a reply its end. |
+
+A message has no time when Talaria doesn't know it: Hermes stored none or an impossible one, the reply was already
+running when you opened the session, or it came while the connection was lost and Talaria caught up later. Opening the session
+again after a new start of Talaria shows what Hermes stored.
+
+In a window with at least 75 columns the time stands at the right edge. From 42 to 74 it stands beside the name, and no text gets
+less room for it. In a narrower one it shows only where the first row leaves room. Search, copies and exports never contain the
+times, and the scrollback of your terminal doesn't show them.
+
+Talaria uses the time zone of the computer that it runs on, or the variable `TZ` if you have set it. If it can't read the zone, it
+shows no times.
 
 ## Tool receipts and permissions log
 
@@ -620,6 +693,56 @@ always naming the key you bound to the transcript view. The transcript view stil
 text Hermes handed the agent. Only the turn Hermes marks as returned subagent results is
 shortened. A notice that arrives before its card, or whose delegation Talaria cannot read from
 Hermes's text, keeps Hermes's own label.
+
+## Reviewing and staging changes
+
+On a local gateway, `/changes` shows what has changed in the folder the
+session works in: the worktree of `talaria -w`, and the folder you moved to
+with `/cd`. Press Tab for the commits of the branch, which can only be read.
+
+Each file of the uncommitted changes has a mark: `●` is staged, `◐` is staged
+in part, and no mark means that nothing of it is staged. In the list the keys
+act on whole files:
+
+- **Space** stages the file, or unstages it. On a file that is staged in part
+  it stages the rest and says so.
+- **a** stages every file and **A** unstages every file.
+- **X** discards a file's changes after a second press.
+- **c** opens the commit message. A commit takes what is staged.
+
+### Stage a single hunk
+
+Press Enter to go into the diff. `↑` and `↓` choose a hunk: it has a bar at
+its left side and `›` before its header. Each header says `● staged` or
+`○ not staged`. A file with both kinds shows both, also when the same line was
+changed twice. **Space** stages the chosen hunk or takes it out again, and the
+bottom line says which of the two. The result is what `git add -p` makes, also
+with a filter or `autocrlf` in your Git configuration. PageUp and PageDown
+scroll, and Esc goes back to the list.
+
+If the file or the index changed after the diff was read, nothing is staged.
+Talaria says so and shows the new diff.
+
+### Discard a single hunk
+
+Press **X** on a hunk that is not staged. Talaria names the file and the lines
+and asks. A second **X** discards the hunk; any other key cancels. A discard
+can't be undone, so the question takes no key in its first moment, and a key
+that is held down never answers it. A staged hunk has to be unstaged first.
+There is no key that discards all hunks.
+
+Only the lines of the hunk change in the file. Talaria does nothing, and says
+why, when it can't promise that:
+
+- the file or the index changed since the diff was read, or while the question
+  was open;
+- a filter, an encoding or a setting for line ends makes the file differ from
+  what Git keeps;
+- the file has a second name (a hard link) or is reached through a link.
+
+New, deleted, renamed, binary and conflicted files, a changed file mode,
+symbolic links, submodules, and diffs that are too long are staged and discarded as a whole.
+The screen says why.
 
 ## Reviewing changes across checkouts
 
@@ -1347,6 +1470,46 @@ A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from 
 does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
 `x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
 does not know these calls gets one sentence that says so.
+
+## Reply to a session from the fleet, or steer it
+
+Press R in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
+
+- **Enter** queues the text. It becomes the next prompt, after the turn.
+- **Alt+K** (`fleet_steer`) hands it to the turn that runs. No new prompt is made. The agent reads it
+  with its next request. If it is writing its last answer, Hermes adds one more request behind it.
+
+"Handed over" does not mean "read". The line says "handed over" until the turn takes another step. If
+the turn ends first, for example because you stop it, your words come back into the line, in front of what you have typed since. Enter
+then sends them as a new prompt. Talaria never does that by itself. Your words also stay in the line when Hermes
+refuses them. If no answer comes, the agent may have them already: the line says so, and Alt+K does not
+send the same words again.
+
+When nothing runs, Alt+K sends nothing. When the session waits for an answer, a steer
+answers nothing and denies nothing: the agent reads it after you have answered. A slash command is
+plain text here. The key is not offered for [other vendors' agents](external-agents.md) and
+for a Hermes that cannot steer.
+
+## How far a session is
+
+When a session keeps a task list, its peek in `/fleet` has one line under the title:
+
+```text
+Plan: 1 of 3 done · Write the tests
+```
+
+It has the finished tasks, all tasks and the one in progress. Cancelled tasks are left out of both numbers. The line changes while the session works. A session without a list has no line. When the window is low, this
+line is the first to go, so that a question keeps all its rows.
+
+## What the sessions have cost
+
+From 100 columns on, `/fleet` has a column with the cost of each session, also of those that another program opened. The
+numbers are estimates of Hermes. `incl.` means that a plan pays, so a request has no price of its own. Nothing in the column means that
+Hermes doesn't know the cost, for example because the last model of the session has no known price. It never
+means free.
+
+Talaria asks for the costs when you open the view, and again after a turn in it has ended: one request for each profile, about
+its 100 most recently active sessions. Nothing is asked while the view is closed.
 
 ## Workflows in the fleet
 

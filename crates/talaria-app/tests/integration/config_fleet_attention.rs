@@ -11,6 +11,28 @@ const FINISHED_BAD: &str =
     "[notifications] fleet_finished must be \"all\", \"watched\" or \"off\"; using \"watched\".";
 
 #[test]
+fn alerts_can_wait_for_the_window_to_leave_the_front() {
+    use talaria_app::config::AlertWhen;
+    let when = |text: &str| {
+        let loaded = parse(text);
+        (loaded.config.notifications.when, loaded.notices)
+    };
+    assert_eq!(when(""), (AlertWhen::Always, vec![]));
+    let set = "[notifications]\nwhen = \"unfocused\"\n";
+    assert_eq!(when(set), (AlertWhen::Unfocused, vec![]));
+    let set = "[notifications]\nwhen = \"always\"\n";
+    assert_eq!(when(set), (AlertWhen::Always, vec![]));
+    for bad in ["\"never\"", "true"] {
+        let (value, notices) = when(&format!("[notifications]\nwhen = {bad}\n"));
+        assert_eq!(value, AlertWhen::Always);
+        assert_eq!(
+            notices,
+            ["[notifications] when must be \"always\" or \"unfocused\"; using \"always\"."]
+        );
+    }
+}
+
+#[test]
 fn fleet_notification_keys_defaults_and_bad_values() {
     let loaded = parse("");
     assert_eq!(loaded.config.notifications.fleet_needs_you, FleetScope::All);

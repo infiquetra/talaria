@@ -110,5 +110,7 @@ mod rest_fixtures;
 mod scan;
 #[path = "integration/search_api.rs"]
 mod search_api;
+#[path = "integration/session_costs_api.rs"]
+mod session_costs_api;
 #[path = "integration/voice_api.rs"]
 mod voice_api;

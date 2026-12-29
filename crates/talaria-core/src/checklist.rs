@@ -59,6 +59,15 @@ pub struct ChecklistCounts {
     pub cancelled: usize,
 }
 
+/// How far a list is. Cancelled steps count nowhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress<'a> {
+    pub done: usize,
+    pub total: usize,
+    /// The step in progress.
+    pub current: Option<&'a str>,
+}
+
 /// One parsed snapshot with its revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checklist {
@@ -136,6 +145,20 @@ impl Checklist {
             }
         }
         counts
+    }
+
+    /// How far the list is, or `None` for one without a step that counts.
+    pub fn progress(&self) -> Option<Progress<'_>> {
+        let counts = self.counts();
+        let total = counts.total - counts.cancelled;
+        let mut steps = self.tree().into_iter().map(|row| &self.items[row.index]);
+        (total > 0).then(|| Progress {
+            done: counts.completed,
+            total,
+            current: steps
+                .find(|item| item.status == TodoStatus::InProgress)
+                .map(|item| item.content.as_str()),
+        })
     }
 
     /// Any pending or in-progress item.

@@ -5,6 +5,8 @@
 pub mod drive;
 #[path = "../../talaria-core/tests/support/frames.rs"]
 pub mod frames;
+#[path = "../../talaria-core/tests/support/snapshot_json.rs"]
+pub mod snapshot_json;
 
 use std::path::PathBuf;
 
@@ -128,6 +130,7 @@ pub fn context(cells: &[Cell]) -> PagerContext<'_> {
         needs_answer: false,
         connection: ConnectionBanner::Connected,
         history_truncated: false,
+        times: None,
     }
 }
 
@@ -177,6 +180,16 @@ pub fn assert_shared_body_matches_pager(cells: &[Cell], width: u16, details: Det
             );
         }
     }
+}
+
+/// A session as Hermes stored it: role, text and time in seconds.
+pub fn stored_session(rows: &[(&str, &str, Option<f64>)]) -> SessionState {
+    let mut value = snapshot_json::base("stored");
+    value["display_messages"] = rows
+        .iter()
+        .map(|(role, text, at)| serde_json::json!({"role": role, "text": text, "timestamp": at}))
+        .collect();
+    SessionState::from_snapshot(snapshot_json::snapshot(value))
 }
 
 pub fn replay_fixture(file: &str) -> SessionState {

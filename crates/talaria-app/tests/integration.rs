@@ -119,6 +119,8 @@ mod capabilities_replay;
 #[path = "integration/capabilities_service.rs"]
 mod capabilities_service;
 
+#[path = "integration/cd_folders.rs"]
+mod cd_folders;
 #[path = "integration/checklist_wiring.rs"]
 mod checklist_wiring;
 
@@ -196,6 +198,9 @@ mod fleet_pane_flow;
 
 #[path = "integration/fleet_replay.rs"]
 mod fleet_replay;
+
+#[path = "integration/fleet_steer.rs"]
+mod fleet_steer;
 
 #[path = "integration/fleet_view_flow.rs"]
 mod fleet_view_flow;
@@ -391,6 +396,8 @@ mod review_gh;
 #[path = "integration/review_git.rs"]
 mod review_git;
 
+#[path = "integration/review_hunks.rs"]
+mod review_hunks;
 #[path = "integration/review_locate.rs"]
 mod review_locate;
 
@@ -529,6 +536,10 @@ mod workflow_results;
 #[path = "integration/workspace_service.rs"]
 mod workspace_service;
 
+#[path = "integration/instructions.rs"]
+mod instructions;
+#[path = "integration/worktree_base.rs"]
+mod worktree_base;
 #[path = "integration/worktree_git.rs"]
 mod worktree_git;
 

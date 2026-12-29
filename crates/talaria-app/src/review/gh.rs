@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use talaria_core::review::{GhReady, PrStatus, parse_pr_reply, pr_chunks, pr_query};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::worktree::git::safe_text;
@@ -32,6 +32,8 @@ pub struct GhRunner {
     program: PathBuf,
     /// One lock per folder: at most one `gh` process runs at a time in a repository.
     locks: Arc<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Only the folder says which repository is meant, and not `GH_REPO`.
+    folder_only: bool,
 }
 
 impl GhRunner {
@@ -50,7 +52,15 @@ impl GhRunner {
         Self {
             program: path,
             locks: Arc::new(Mutex::new(HashMap::new())),
+            folder_only: false,
         }
+    }
+
+    /// Let only the folder of a call say which repository is meant.
+    #[must_use]
+    pub fn of_the_folder(mut self) -> GhRunner {
+        self.folder_only = true;
+        self
     }
 
     /// Run `gh` with standard input closed. The child and everything it started are killed
@@ -60,6 +70,27 @@ impl GhRunner {
         cwd: &Path,
         args: &[&str],
         timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
+        self.call(cwd, args, timeout, None).await
+    }
+
+    /// Run `gh` as [`GhRunner::run`] does, with this as its standard input.
+    pub async fn run_with_input(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        input: Vec<u8>,
+    ) -> Result<GitOutput, GitError> {
+        self.call(cwd, args, timeout, Some(input)).await
+    }
+
+    async fn call(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        timeout: Duration,
+        input: Option<Vec<u8>>,
     ) -> Result<GitOutput, GitError> {
         if !cwd.is_dir() {
             return Err(GitError::Io("the folder does not exist".to_owned()));
@@ -74,11 +105,18 @@ impl GhRunner {
             .args(args)
             .current_dir(cwd)
             .envs(gh_env(&base))
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .process_group(0);
+        if self.folder_only {
+            command.env_remove("GH_REPO");
+        }
         let mut child = spawn_retrying(&mut command).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 GitError::NotFound
@@ -87,6 +125,12 @@ impl GhRunner {
             }
         })?;
         let pid = child.id();
+        if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
+            // A program that ends early closes its end, which its exit status explains.
+            tokio::spawn(async move {
+                let _ = pipe.write_all(&input).await;
+            });
+        }
         let stdout = tokio::spawn(read_all(child.stdout.take()));
         let stderr = tokio::spawn(read_all(child.stderr.take()));
         let waited = tokio::time::timeout(timeout, child.wait()).await;

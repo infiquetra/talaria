@@ -217,6 +217,9 @@ pub enum WorkflowCommand {
     /// Print a finished run's result, or with --agent the value one agent returned, read from
     /// the run's folder. It never starts or resumes anything.
     Result(ResultArgs),
+    /// Post what a review found on its pull request, after it has shown you the text and you typed
+    /// yes.
+    PostReview(crate::workflow_post_review::PostReviewArgs),
     /// Validate a saved file against a finished worker's original schema and keep it with the failed attempt.
     RecoverReport {
         /// The run's id, as workflow list shows it, or the path of its folder.
@@ -806,7 +809,7 @@ pub fn safe(text: &str) -> String {
     )
     .into_owned()
 }
-fn safe_multiline(text: &str) -> String {
+pub(crate) fn safe_multiline(text: &str) -> String {
     talaria_core::text::sanitize_with_options(
         text,
         talaria_core::text::SanitizeOptions::LAYOUT,
@@ -814,7 +817,7 @@ fn safe_multiline(text: &str) -> String {
     )
     .into_owned()
 }
-fn fail(text: impl std::fmt::Display, code: u8) -> u8 {
+pub(crate) fn fail(text: impl std::fmt::Display, code: u8) -> u8 {
     eprintln!("{}", safe(&text.to_string()));
     code
 }
@@ -1862,6 +1865,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
         WorkflowCommand::StopPiece(args) => stop_piece_command(&args),
         WorkflowCommand::Restart(args) => restart_command(args),
         WorkflowCommand::Result(args) => result_command(args),
+        WorkflowCommand::PostReview(args) => crate::workflow_post_review::execute(args).await,
         WorkflowCommand::RecoverReport {
             target,
             agent,
@@ -1925,7 +1929,7 @@ fn agent_error(e: runner::agents::AgentError) -> u8 {
     fail(e, code)
 }
 /// Written out at once: a question that has no line break after it must be there before the answer.
-fn print(text: &str) -> u8 {
+pub(crate) fn print(text: &str) -> u8 {
     let mut out = io::stdout().lock();
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Ok(()) => 0,

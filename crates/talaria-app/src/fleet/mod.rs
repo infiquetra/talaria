@@ -5,6 +5,7 @@ mod external;
 mod host_dial;
 mod schedule;
 mod service;
+pub(crate) use service::now_secs;
 
 use talaria_core::fleet::{RowKey, SubscribedView};
 

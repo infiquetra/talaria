@@ -32,7 +32,7 @@ use talaria_app::appearance::{AppearanceView, ThemeFileSession};
 use talaria_app::attachments::{Action as AttachmentAction, LabelStyle};
 use talaria_app::bg::dialog::{DialogEvent, DialogStatus, LaunchSubmit};
 use talaria_app::comforts::{editor, prompt_history::PromptHistory, suspend};
-use talaria_app::config::{self, LoadedConfig};
+use talaria_app::config::{self, AlertWhen, LoadedConfig};
 use talaria_app::connection::OpenConnection;
 use talaria_app::context::ContextBlock;
 use talaria_app::failure::{self, LaunchFailure};
@@ -103,7 +103,7 @@ use talaria_tui::mention::MentionSection;
 use talaria_tui::model_picker::{ModelConfirmSection, Readiness};
 use talaria_tui::pager::{
     ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerOutcome,
-    SearchIndex, SearchInput,
+    PagerTimes, SearchIndex, SearchInput,
 };
 use talaria_tui::palette::{
     ChoiceSection, EffortScaleSection, PaletteSection, sample_lines, scale_key_labels,
@@ -120,7 +120,9 @@ use talaria_tui::queue::{
     QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys, render_waiting,
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
-use talaria_tui::review_view::{draw_editable_review, draw_review_themed, review_editor_offset};
+use talaria_tui::review_view::{
+    draw_editable_review, draw_review_themed, review_editor_offset, review_hunk_step,
+};
 use talaria_tui::rewind::{RewindTheme, draw_rewind_with_theme, key_to_rewind, visible_rows};
 use talaria_tui::session_picker::SessionPickerView;
 use talaria_tui::side::{SideTasksSection, shell_mode_title};
@@ -183,6 +185,11 @@ pub enum ScreenInput {
         op: u64,
         result: talaria_core::memory::LearnedEdit,
     },
+    /// The external editor closed an instruction file. It worked on the file itself.
+    InstructionsEdited {
+        generation: u64,
+        result: talaria_core::instructions::Edited,
+    },
     /// The same for one text of a swarm charter.
     SwarmCharterEdited {
         target: swarm_charter::EditorTarget,
@@ -222,6 +229,8 @@ enum Overlay {
     Processes,
     /// The private saved approval rules and removal review.
     PermissionRules,
+    /// The instruction files of the session.
+    Instructions,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -264,6 +273,7 @@ impl Overlay {
             Self::Agents => "agents",
             Self::Processes => "processes",
             Self::PermissionRules => "permission_rules",
+            Self::Instructions => "instructions",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -585,6 +595,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
     terminal_activity: Option<TerminalActivity>,
+    /// Whether the window is in front, as far as the terminal has said it.
+    in_front: Option<bool>,
     released: Arc<AtomicBool>,
     editor_failure: Option<Outcome>,
     /// The draft the external editor was given, to find words that arrived in the meantime.
@@ -1087,6 +1099,14 @@ fn is_ctrl_c(key: &Key) -> bool {
         && matches!(key.code, KeyCode::Char('c' | 'C'))
 }
 
+/// Whether the review asks before it discards a file or a hunk.
+fn asks_to_discard(review: &ReviewView<'_>) -> bool {
+    matches!(
+        review.focus,
+        ReviewFocus::ConfirmDiscard(_) | ReviewFocus::ConfirmDiscardHunk(_)
+    )
+}
+
 /// The review's key for a key map action.
 fn review_action(action: Action) -> Option<ReviewKey> {
     Some(match action {
@@ -1126,6 +1146,7 @@ fn fleet_action(action: Action) -> Option<FleetAction> {
         Action::FleetOpenInPane => FleetAction::OpenInPane,
         Action::FleetPeek => FleetAction::Peek,
         Action::FleetReply => FleetAction::Reply,
+        Action::FleetSteer => FleetAction::Steer,
         Action::FleetStop => FleetAction::Stop,
         Action::FleetEnd => FleetAction::End,
         Action::FleetArchive => FleetAction::Archive,
@@ -1385,6 +1406,8 @@ struct StartGuard {
     typed: (bool, bool),
     /// Since when a whole question about an old conversation is on the screen.
     question: Option<Instant>,
+    /// Since when a question about discarding a change is on the screen.
+    discard: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
     /// The question before a session is stopped, ended or archived that is on the screen.
@@ -1470,6 +1493,18 @@ impl StartGuard {
         let is_new = (key.code != KeyCode::Enter && !self.typed.1)
             || self.before.is_none_or(|last| now >= last + HELD_KEY);
         is_read && is_new && key.kind == KeyKind::Press
+    }
+
+    /// Whether this key answers the question about discarding a change. Nobody has read it in
+    /// its first moment, so no key counts then. The key that opened it comes again while it is
+    /// held: it says yes only as a press of its own, after a pause.
+    fn answers_discard(&self, key: &Key, says_yes: bool, now: Instant) -> bool {
+        let is_read = self
+            .discard
+            .is_some_and(|shown| now >= shown + CONFIRMATION_GUARD);
+        let is_new =
+            key.kind == KeyKind::Press && self.before.is_none_or(|last| now >= last + HELD_KEY);
+        is_read && (is_new || !says_yes)
     }
 }
 
@@ -1937,6 +1972,8 @@ struct Transcript {
     pager: Pager,
     index: SearchIndex,
     dirty: bool,
+    /// The zone of this computer, read when the transcript opened.
+    zone: Option<talaria_core::local_zone::LocalZone>,
 }
 
 /// Presentation-only commit order. Local output does not have a session cell, so
@@ -3012,6 +3049,7 @@ impl<W: io::Write> TuiScreen<W> {
         let view_open = overlay_open
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3121,6 +3159,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
+            && view.instructions.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -3478,6 +3517,11 @@ impl<W: io::Write> TuiScreen<W> {
                 if let Some(character) = typed_character(&key) {
                     return input(FleetViewInput::Text(character));
                 }
+                if fleet.focus() == &FleetFocus::Reply
+                    && self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetSteer)
+                {
+                    return input(FleetViewInput::Action(FleetAction::Steer));
+                }
                 match key.code {
                     KeyCode::Enter => input(FleetViewInput::Enter),
                     KeyCode::Backspace => input(FleetViewInput::Backspace),
@@ -3520,11 +3564,19 @@ impl<W: io::Write> TuiScreen<W> {
         review: &ReviewView<'_>,
         local: bool,
         recording: bool,
+        now: Instant,
     ) -> Vec<UserAction> {
         if key.kind == KeyKind::Release || self.terminal.is_released() {
             return Vec::new();
         }
         let send = |key: ReviewKey| vec![UserAction::Review(key)];
+        if asks_to_discard(review) {
+            let action = self.keymap.resolve_in(&key, KeyContext::Review);
+            let says_yes = action == Some(Action::ReviewDiscard);
+            if !self.start_guard.answers_discard(&key, says_yes, now) {
+                return Vec::new();
+            }
+        }
         if is_escape(&key) {
             return send(ReviewKey::Esc);
         }
@@ -3565,8 +3617,9 @@ impl<W: io::Write> TuiScreen<W> {
             }
             return self.start_review_editor(review);
         }
-        let mapped = action.and_then(review_action);
-        send(mapped.unwrap_or(ReviewKey::Other))
+        let mapped = action.and_then(review_action).unwrap_or(ReviewKey::Other);
+        let area = self.terminal.screen_area();
+        send(review_hunk_step(review, &self.tool_theme, area, mapped).unwrap_or(mapped))
     }
 
     /// `n` or `w` in the fleet list: the dialog starts from the foreground session's profile
@@ -4360,7 +4413,11 @@ impl<W: io::Write> TuiScreen<W> {
             };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
-                Event::Paste(_) if view.permission_rules.is_some() || view.flight_why.is_some() => {
+                Event::Paste(_)
+                    if view.permission_rules.is_some()
+                        || view.instructions.is_some()
+                        || view.flight_why.is_some() =>
+                {
                     None
                 }
                 Event::Paste(text) => Some(flight_paste_input(
@@ -4395,6 +4452,7 @@ impl<W: io::Write> TuiScreen<W> {
         match () {
             _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
+            _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -4898,6 +4956,23 @@ impl<W: io::Write> TuiScreen<W> {
                         || review_fits(rules, self.terminal.screen_area())
                 })
                 .map(UserAction::PermissionRules)
+                .into_iter()
+                .collect();
+        }
+        if let Some(page) = view.instructions
+            && !matches!(event, Event::Resize(..))
+        {
+            use talaria_core::instructions::{InstructionsInput, InstructionsKey};
+            use talaria_tui::instructions_view::{handle_key, question_fits};
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            // A yes counts only for a path that is on the screen whole.
+            return handle_key(Key::from(raw))
+                .filter(|key| {
+                    *key != InstructionsKey::Yes || question_fits(page, self.terminal.screen_area())
+                })
+                .map(|key| UserAction::Instructions(InstructionsInput::Key(key)))
                 .into_iter()
                 .collect();
         }
@@ -5474,7 +5549,7 @@ impl<W: io::Write> TuiScreen<W> {
                 // An open review owns every key: its list, its confirmations, its editor.
                 if let Some(review) = &view.review {
                     let local = !view.menu_remote_gateway && view.workflow_results.is_none();
-                    return self.review_key(Key::from(raw), review, local, recording(view));
+                    return self.review_key(Key::from(raw), review, local, recording(view), now);
                 }
                 if view.fleet.is_some() && self.launch_dialog.is_some() {
                     return self.launch_key(Key::from(raw));
@@ -6223,7 +6298,9 @@ impl<W: io::Write> TuiScreen<W> {
                     {
                         transcript.pager.handle_search_input(
                             SearchInput::Paste(text),
-                            &transcript_context(view).with_cells(&transcript_cells(view)),
+                            &transcript_context(view)
+                                .with_cells(&transcript_cells(view))
+                                .with_times(message_times(view, &transcript.zone)),
                             &mut transcript.index,
                         );
                     }
@@ -6327,7 +6404,19 @@ fn transcript_context<'a>(view: &'a View<'a>) -> PagerContext<'a> {
         needs_answer,
         connection,
         history_truncated,
+        times: None,
     }
+}
+
+/// When the messages were said. Without a zone the transcript shows no times.
+fn message_times<'a>(
+    view: &View<'a>,
+    zone: &'a Option<talaria_core::local_zone::LocalZone>,
+) -> Option<PagerTimes<'a>> {
+    Some(PagerTimes {
+        times: view.state?.times(),
+        zone: zone.as_ref()?,
+    })
 }
 
 /// The terminal key of an application key.
@@ -6649,7 +6738,9 @@ impl<W: io::Write> TuiScreen<W> {
             );
             let outcome = transcript.pager.handle_action_with_renderer(
                 action,
-                &transcript_context(view).with_cells(&transcript_cells(view)),
+                &transcript_context(view)
+                    .with_cells(&transcript_cells(view))
+                    .with_times(message_times(view, &transcript.zone)),
                 &mut transcript.index,
                 &renderer,
             );
@@ -6694,13 +6785,17 @@ impl<W: io::Write> TuiScreen<W> {
             match action {
                 TranscriptAction::Open => {
                     let cells = transcript_cells(view);
-                    let ctx = transcript_context(view).with_cells(&cells);
+                    let zone = talaria_app::local_zone::read();
+                    let ctx = transcript_context(view)
+                        .with_cells(&cells)
+                        .with_times(message_times(view, &zone));
                     let mut index = SearchIndex::new();
                     let pager = Pager::open(&ctx, width, height, &mut index);
                     self.transcript = Some(Transcript {
                         pager,
                         index,
                         dirty: false,
+                        zone,
                     });
                 }
                 TranscriptAction::Close => self.transcript = None,
@@ -6730,7 +6825,9 @@ impl<W: io::Write> TuiScreen<W> {
                         continue;
                     };
                     let cells = transcript_cells(view);
-                    let ctx = transcript_context(view).with_cells(&cells);
+                    let ctx = transcript_context(view)
+                        .with_cells(&cells)
+                        .with_times(message_times(view, &transcript.zone));
                     if transcript.pager.is_typing_search() {
                         let input = pager_search_input(key);
                         if let Some(input) = input {
@@ -6768,7 +6865,9 @@ impl<W: io::Write> TuiScreen<W> {
             return;
         };
         let cells = transcript_cells(view);
-        let ctx = transcript_context(view).with_cells(&cells);
+        let ctx = transcript_context(view)
+            .with_cells(&cells)
+            .with_times(message_times(view, &transcript.zone));
         if transcript.dirty {
             transcript
                 .pager
@@ -6931,6 +7030,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         flight.private_frame = masked
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
+            || view.instructions.is_some_and(|page| page.shows_a_path())
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
@@ -7364,6 +7464,47 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         None
     }
 
+    fn edit_instructions(
+        &mut self,
+        generation: u64,
+        target: talaria_core::instructions::Target,
+    ) -> Option<String> {
+        use talaria_core::instructions::Edited;
+        let template = self.config.editor.open_command.clone();
+        let argv = if template.trim().is_empty() {
+            match editor::resolve_editor(
+                Some(&self.config.editor.command),
+                &|key| std::env::var(key).ok(),
+                &executable_on_path,
+            ) {
+                Ok(argv) => argv,
+                Err(editor::EditorError::Parse(reason)) => {
+                    return Some(editor::parse_notice(&reason));
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        if let Err(error) = self.release_terminal() {
+            let _ = self.take_terminal();
+            return Some(format!(
+                "Could not release the terminal ({:?}).",
+                error.kind()
+            ));
+        }
+        let sender = self.sender.clone();
+        let edited = tokio::task::spawn_blocking(move || {
+            talaria_app::instructions::edit(&target, &argv, &template)
+        });
+        tokio::spawn(async move {
+            let result = edited
+                .await
+                .unwrap_or_else(|_| Edited::Failed("The editor stopped unexpectedly.".into()));
+            let _ = sender.send(ScreenInput::InstructionsEdited { generation, result });
+        });
+        None
+    }
+
     fn edit_hivecode_plan_field(
         &mut self,
         request: talaria_app::hivecode_plan::EditorRequest,
@@ -7564,6 +7705,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn is_watched(&self) -> bool {
+        self.config.notifications.when == AlertWhen::Unfocused && self.in_front == Some(true)
+    }
+
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         self.terminal_activity.take()
     }
@@ -7582,6 +7727,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ScreenInput::Continued | ScreenInput::Resumed(_) => Some(TerminalActivity::Resume),
             _ => None,
         };
+        match &input {
+            ScreenInput::Terminal(Event::FocusGained) => self.in_front = Some(true),
+            ScreenInput::Terminal(Event::FocusLost) => self.in_front = Some(false),
+            // What happened while Talaria was stopped is not known.
+            ScreenInput::Continued => self.in_front = None,
+            _ => {}
+        }
         let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
@@ -7636,6 +7788,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             | ScreenInput::HivecodePlanEdited { .. }
             | ScreenInput::SwarmCharterEdited { .. }
             | ScreenInput::LearnedEdited { .. }
+            | ScreenInput::InstructionsEdited { .. }
             | ScreenInput::Edited(..)
             | ScreenInput::ReviewEdited(_) => {
                 self.learned_folder = None;
@@ -7699,6 +7852,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let shown = self.start_guard.shown.take();
         let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
         let question = self.start_guard.question.take();
+        let discard = self.start_guard.discard.take();
+        if view.review.as_ref().is_some_and(asks_to_discard) {
+            self.start_guard.discard = discard.or_else(|| Some(Instant::now()));
+        }
         let put_away = self.start_guard.put_away.take();
         self.workspace_private_visible = false;
         self.question_rows = None;
@@ -7769,6 +7926,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::PermissionRules);
+        if let Some(page) = view.instructions {
+            self.open_overlay(Overlay::Instructions);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                talaria_tui::instructions_view::render(page, area, buf, &self.theme.views);
+            });
+            return;
+        }
+        self.close_overlay(Overlay::Instructions);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -9430,6 +9595,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn complete_draft(&mut self, from: &str, to: &str) -> Option<(String, usize)> {
+        let is_same = self.composer.text() == from && !self.composer.is_collecting_burst();
+        if !is_same || self.composer.is_literal_draft() {
+            return None;
+        }
+        self.load_draft(to);
+        Some(self.reported.clone())
+    }
+
     fn clear_submitted_draft(&mut self, text: &str) -> Option<(String, usize)> {
         let snapshot = clear_queue_draft(&mut self.composer, &mut self.reported, text)?;
         self.sync_title();
@@ -9730,6 +9904,8 @@ impl<W: io::Write> TuiScreen<W> {
             input.pause()?;
         }
         self.terminal.release()?;
+        // Another program has the window, and it can be left from there.
+        self.in_front = None;
         if let Some(guard) = &self.guard {
             guard.leave_raw()?;
         }
@@ -9990,6 +10166,13 @@ fn finish_editor_return(
             vec![UserAction::HivecodePlan(
                 talaria_app::hivecode_plan::Input::EditorReturned { target, result },
             )]
+        }
+        ScreenInput::InstructionsEdited { generation, result } => {
+            use talaria_core::instructions::InstructionsInput;
+            vec![UserAction::Instructions(InstructionsInput::Edited {
+                generation,
+                result,
+            })]
         }
         ScreenInput::LearnedEdited { op, result } => {
             use talaria_core::memory::{LearnedInput, MemoryInput};
@@ -10448,6 +10631,9 @@ fn session(
     terminal.set_bracketed_paste_supported(startup_probe.bracketed_paste);
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
+    if config.notifications.when == AlertWhen::Unfocused {
+        terminal.report_focus().map_err(TerminalError::Io)?;
+    }
     terminal.set_inline_theme(inline_canvas, false);
     if config.flight.cast
         && writer
@@ -10534,6 +10720,7 @@ fn session(
         seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
         terminal_activity: None,
+        in_front: None,
         released: Arc::new(AtomicBool::new(false)),
         editor_failure: None,
         editor_draft: None,
@@ -11011,6 +11198,34 @@ mod tests {
         fn assert_approval(actions: &[UserAction], n: i64) {
             assert_eq!(answers(actions), 1);
             assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn the_steer_key_of_the_reply_line_is_not_text_and_not_enter() {
+            for (chord, code, modifiers) in [
+                ("alt+k", KeyCode::Char('k'), KeyModifiers::ALT),
+                ("ctrl+s", KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ] {
+                let chosen = BTreeMap::from([("fleet_steer".to_owned(), vec![chord.to_owned()])]);
+                let (map, _) = KeyMap::from_entries(&chosen);
+                let mut cards = Cards::new(map);
+                cards.input(FleetViewInput::Action(FleetAction::Reply));
+                assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::Reply);
+                assert!(matches!(
+                    cards.event(KeyEvent::new(code, modifiers), 1).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Action(
+                        FleetAction::Steer
+                    ))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Char('k'), 2).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Text('k'))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Enter, 3).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Enter)]
+                ));
+            }
         }
 
         #[test]
@@ -17074,6 +17289,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,
@@ -17661,6 +17877,36 @@ mod tests {
     }
 
     #[test]
+    fn the_window_counts_as_watched_only_with_the_setting_and_a_report() {
+        use crossterm::event::Event;
+        use talaria_app::app::Screen;
+        use talaria_app::config::AlertWhen;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let state = AppState::new("focus");
+        let input = |screen: &mut TuiScreen<_>, event| {
+            let actions = screen.input(event, &state.view(), Instant::now());
+            assert!(actions.is_empty());
+            assert_eq!(screen.composer.text(), "");
+            screen.is_watched()
+        };
+        let gained = || super::ScreenInput::Terminal(Event::FocusGained);
+        let lost = || super::ScreenInput::Terminal(Event::FocusLost);
+        assert!(!input(&mut screen, gained()), "without the setting");
+        screen.config.notifications.when = AlertWhen::Unfocused;
+        screen.in_front = None;
+        assert!(!screen.is_watched(), "nothing was reported");
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, lost()));
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, super::ScreenInput::Continued));
+        assert!(input(&mut screen, gained()));
+        screen.release_terminal().unwrap();
+        assert!(!screen.is_watched(), "another program has the window");
+    }
+
+    #[test]
     fn second_opinion_accepts_only_presses_after_the_complete_plan_is_drawn() {
         use crossterm::event::{Event, KeyEventKind};
         use talaria_app::app::{OpinionInput, OpinionView, Screen, SecondOpinionPlan};
@@ -17897,6 +18143,144 @@ mod tests {
     #[test]
     fn permission_rules_modal_preserves_draft_and_scrubs_rule_text() {
         check_permission_recording(true);
+    }
+
+    /// The page keeps the draft, only its question is private, and a yes needs the whole path.
+    #[test]
+    fn the_path_of_an_instruction_file_is_in_no_recording() {
+        use talaria_app::app::Screen;
+        use talaria_app::config::FlightSettings;
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::context::breakdown::FileStatus;
+        use talaria_core::instructions::{
+            Files, InstructionFile, InstructionsInput, Phase, Place, Question, Reason, Standing,
+            Target, Verdict,
+        };
+        const PATH: &str = "/home/private-path-canary/AGENTS.md";
+
+        let folder = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            folder.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &settings));
+
+        let snapshot = serde_json::from_value(json!({
+            "session_id": "s", "stored_session_id": "stored", "messages": [],
+            "message_count": 0, "running": false, "authority_epoch": 1,
+            "replay_epoch": "epoch-1", "last_sequence": 0, "subscription_id": "sub",
+            "revision": 1, "execution_generation": 1, "pending": [], "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .unwrap();
+        let mut state = AppState::new("instructions-cast");
+        let opened = OpenedSession::from_snapshot(snapshot);
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        let answer = |input| AppMessage::User(UserAction::Instructions(input));
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/instructions".into())),
+        );
+        let generation = state.view().instructions.unwrap().generation();
+        let result = Ok(Files {
+            place: Place::Here,
+            is_read: true,
+            files: vec![InstructionFile {
+                label: "the-label.md".into(),
+                path: Some(PATH.into()),
+                tokens: None,
+                standing: Standing::Known(FileStatus::Loaded),
+            }],
+            can_create: false,
+        });
+        update(
+            &mut state,
+            answer(InstructionsInput::Read { generation, result }),
+        );
+        screen.load_draft("preserve my draft");
+        let mut press = |state: &mut AppState, code| {
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            let actions = screen.input(
+                super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+                    code,
+                    KeyModifiers::NONE,
+                ))),
+                &state.view(),
+                Instant::now(),
+            );
+            for action in actions {
+                update(state, AppMessage::ForegroundKey(action));
+            }
+            assert_eq!(screen.composer.text(), "preserve my draft");
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            screen.flight.as_ref().unwrap().private_frame
+        };
+        assert!(!press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Enter);
+        let ask = |state: &mut AppState, path: String| {
+            let generation = state.view().instructions.unwrap().generation();
+            let verdict = Verdict::Ask(Question {
+                reason: Reason::Outside,
+                target: Target {
+                    path: path.into(),
+                    name: "the-label.md".into(),
+                    identity: None,
+                },
+            });
+            update(
+                state,
+                answer(InstructionsInput::Checked {
+                    generation,
+                    verdict,
+                }),
+            );
+        };
+        ask(&mut state, format!("{PATH}/{}", "x".repeat(9_000)));
+        assert!(press(&mut state, KeyCode::Char('y')));
+        assert!(matches!(
+            state.view().instructions.unwrap().phase(),
+            Phase::Question(_)
+        ));
+        assert!(!press(&mut state, KeyCode::Char('n')));
+        press(&mut state, KeyCode::Enter);
+        ask(&mut state, PATH.to_owned());
+        assert!(press(&mut state, KeyCode::Down));
+        press(&mut state, KeyCode::Char('y'));
+        assert_eq!(state.view().instructions.unwrap().phase(), &Phase::Editing);
+
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, manifest) = flight_recorder::query::select(folder.path(), None).unwrap();
+        let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+        let read = |file| std::fs::read_to_string(recording.dir.join(file)).unwrap();
+        assert!(!read("events.jsonl").contains("canary"));
+        assert!(!read("terminal.cast").contains("canary"));
     }
 
     fn exercise_permission_rules<W: std::io::Write>(
@@ -18353,6 +18737,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,
@@ -19856,6 +20241,86 @@ mod tests {
             editor.key(to_input(InputCode::Down, false));
         }
         assert!(comes(&page, KeyCode::Enter, none, moment));
+    }
+
+    /// The key that opened the question comes again while it is held, and so can another one.
+    #[tokio::test]
+    async fn a_held_key_answers_no_question_about_a_discard() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        use talaria_app::app::Screen;
+        use talaria_core::review::{
+            BranchHead, ChangedFile, FileStatus, Listing, ReviewInput, ReviewKey, ReviewState,
+            ReviewTarget, Scope,
+        };
+
+        let target = ReviewTarget {
+            folder: "repo".into(),
+            main_root: "repo".into(),
+            session: None,
+            record: None,
+            title: "repo".into(),
+        };
+        let (mut review, _) = ReviewState::open(target, 1.0);
+        review.update(ReviewInput::Listed {
+            scope: Scope::Uncommitted,
+            result: Ok(Listing {
+                head: BranchHead {
+                    oid: None,
+                    head: Some("work".into()),
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                },
+                files: vec![ChangedFile {
+                    path: "a".into(),
+                    orig_path: None,
+                    status: FileStatus::Modified,
+                    staged: false,
+                    unstaged: true,
+                    added: Some(1),
+                    removed: Some(0),
+                    is_dir: false,
+                }],
+                total: 1,
+                base: None,
+                default_branch: None,
+                has_origin: false,
+                hooks: 0,
+            }),
+        });
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut now = Instant::now();
+        let mut comes = |review: &ReviewState, code, kind, after: u64| {
+            let mut view = state.view();
+            view.review = Some(review.view());
+            screen.draw(&view);
+            let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind);
+            now += Duration::from_millis(after);
+            let event = crossterm::event::Event::Key(key);
+            match screen.input(super::ScreenInput::Terminal(event), &view, now)[..] {
+                [] => None,
+                [UserAction::Review(key)] => Some(key),
+                ref other => panic!("{} other actions", other.len()),
+            }
+        };
+        let (x, press) = (KeyCode::Char('X'), KeyEventKind::Press);
+        assert_eq!(comes(&review, x, press, 0), Some(ReviewKey::Discard));
+        review.update(ReviewInput::Key(ReviewKey::Discard));
+        // In the first moment no key counts at all.
+        assert_eq!(comes(&review, KeyCode::Esc, press, 0), None);
+        // The key is held: once after its delay, and then many times.
+        for after in [660, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 740] {
+            assert_eq!(comes(&review, x, press, after), None);
+        }
+        let again = comes(&review, x, KeyEventKind::Repeat, 5_000);
+        assert_eq!(again, None, "the terminal says that it is held");
+        assert_eq!(comes(&review, x, press, 750), Some(ReviewKey::Discard));
+
+        // Every other key cancels at once.
+        let cancels = comes(&review, KeyCode::Esc, press, 0);
+        assert_eq!(cancels, Some(ReviewKey::Esc));
     }
 
     #[tokio::test]

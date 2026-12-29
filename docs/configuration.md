@@ -128,6 +128,7 @@ fleet_open = ["enter"]
 fleet_open_in_pane = ["o"]
 fleet_peek = ["space"]
 fleet_reply = ["r"]
+fleet_steer = ["alt+k"]
 fleet_stop = ["x"]
 fleet_end = ["shift+x"]
 fleet_archive = ["shift+a"]
@@ -396,6 +397,7 @@ speech = []
 done_after_seconds = 20
 fleet_needs_you = "all"
 fleet_finished = "watched"
+when = "always"
 [herdr]
 report_state = true
 allow_hc_slash_commands = true
@@ -521,6 +523,7 @@ timings and ignores `enabled`; its JSON is [`talaria.fleet.v1`](formats/fleet-li
 In the fleet view, a working session whose last activity is older than `quiet_after_s` seconds
 (0 to 86400) shows a muted mark such as `quiet 12m`; 0 turns the mark off. The mark is display
 only: it changes no session state, no order and no notification.
+The [costs](terminal-ui.md#what-the-sessions-have-cost) in the view have no interval: they are read when it opens and after a turn in it has ended.
 Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
 gateway from a profile that the gateway does not serve.
 
@@ -537,6 +540,18 @@ answered), and `off` is never. A finished turn of an untouched session stays qui
 after the fleet link comes up stay quiet while the fleet lists its rows, so a request that was already waiting does not ring the bell; the counters show what the quiet
 window skipped. One rate limit covers every alert, foreground and background: two alerts less than two seconds apart pass only when the second one is more urgent (needs
 you, then failed, then done), and a dropped alert is not repeated later.
+
+Background work of a session that you have open alerts by the same lists and the same limit. A background process or a `/bg` task that ends well is `done`, if it ran at
+least `done_after_seconds`; one that fails is `failed` at once. The alert says only the program, for example "cargo test ended with 1", and never an option, a value, an address or a
+path. Hermes doesn't tell whether a `/bg` task succeeded, so it "ended". There is no alert for a process that was stopped, for one that was over when you opened the
+session, and none for an end older than a minute that Talaria only learns of after a reconnect. When Hermes starts a turn to report the end,
+that turn does not alert a second time. Talaria reads the processes of the session in front only; those of others alert when you go back within a minute.
+
+`when = "unfocused"` keeps every bell, notification and spoken alert back while the window with Talaria is in front. The counters and marks go on as before. The default, `"always"`,
+alerts in both cases. Know the risk: if you leave the desk with the window in front, you hear nothing.
+Talaria asks the terminal to report its focus only with this setting, and stops that when it ends, on Ctrl+Z and for an editor. Until the terminal has reported something, alerts
+come as with `"always"`; the same holds after Ctrl+Z or an editor. Many terminals report only the next change. In tmux the reports need `set -g focus-events on` in `tmux.conf`; without it nothing is reported and
+alerts always come. With it, the pane counts: in front means that Talaria's pane is the active one in the window in front.
 
 `[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
 or `off`; auto prefers Herdr. `direction` is `auto`, `right`, or `down`; auto splits right
@@ -777,7 +792,7 @@ and its hint while keeping the count.
 
 The fleet overlay has its own key context.
 `fleet_peek` attaches and shows a session (moving the cursor never does), `fleet_reply` queues a
-prompt behind its running turn, `fleet_stop` asks first and stops on a second press,
+prompt behind its running turn, `fleet_steer` hands the text of the reply line [to that turn](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it), `fleet_stop` asks first and stops on a second press,
 `fleet_end` and `fleet_archive` ask first and end or archive the session, `fleet_undo` takes back
 what was archived last until the next action,
 `fleet_answer` hands keys to the peeked card, and `fleet_open` makes the row the foreground
@@ -786,11 +801,13 @@ session. Esc returns from answer focus to the list. Ctrl+C acts on the foregroun
 same), and `fleet_new_worktree` starts it in a new git worktree at `.worktrees/talaria-<name>` on
 the branch `talaria/<name>`, cut from freshly fetched `origin`. Files listed in `.worktreeinclude`
 are copied into the tree, but folders listed there are links to the main checkout's, so edits in
-them are shared; uncommitted changes in the main checkout are not carried into the tree.
+them are shared; uncommitted changes in the main checkout are not carried into the tree. To start from
+another branch or a pull request, use [`--base`](guide.md#start-from-another-branch-or-a-pull-request) in a shell.
 `fleet_review` (`v`) on a fleet row, or `/changes` for the foreground session, opens a review of
 the session's folder: `review_scope` switches between uncommitted changes and the branch's
-commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage,
-`review_discard` discards one file on a second press, `review_commit` opens a message editor
+commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage
+([one hunk at a time](terminal-ui.md#stage-a-single-hunk) in the diff),
+`review_discard` discards one file, or one hunk, on a second press, `review_commit` opens a message editor
 (`commit_submit` commits, `commit_draft` asks the session's own model for a message),
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and
 `review_pull_request` opens a draft pull request with `gh`; `review_open_pr` opens it in the
@@ -850,6 +867,7 @@ no earlier folder, `/cd -` says there is no previous folder and moves nothing. L
 `/cd`, it checks the folder exists and is refused while a turn runs. `~` is your home,
 `~name` is refused, and a relative path starts from the session's folder. Talaria checks the
 folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+Tab [completes folder names](terminal-ui.md#folder-names-after-cd) after `/cd`.
 
 `/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
 through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with
@@ -1158,7 +1176,7 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 409 action names. The default block holds 374 of them: 373 set to their default
+`[keys]` accepts 410 action names. The default block holds 375 of them: 374 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 147 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
@@ -1167,9 +1185,9 @@ The block leaves out the other 35:
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
 - 26 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 253 names, with what each one does. It leaves out the model
+[Keybindings](keybindings.md) lists 254 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for those of the capabilities screen, the scheduled
-jobs screen and the Learned tab, so the two pages together cover all 409.
+jobs screen and the Learned tab, so the two pages together cover all 410.
 
 ### `editor`
 
@@ -1178,7 +1196,8 @@ jobs screen and the Learned tab, so the two pages together cover all 409.
 | `command` | string | empty | see the section above | empty |
 | `open_command` | string | empty | editor command with file and optional line arguments | `code --wait {file}` |
 
-`open_command` applies only to **E** in the changes screen. Leave it empty
+`open_command` applies only to **E** in the changes screen and to
+[`/instructions`](terminal-ui.md#instruction-files). Leave it empty
 to use the same editor as Ctrl+G. For `vi`, `vim`, `nvim`, `nano`, `emacs`,
 `micro`, `hx` and `kak`, Talaria adds a line argument such as `+42` before
 the absolute file path. Other editors receive just the path after their
@@ -1214,6 +1233,7 @@ saved and Ctrl+R still finds them. Any other value is reported at startup and re
 | `done_after_seconds` | integer | 20 | 0–86400 seconds | 20 |
 | `fleet_needs_you` | string | all | see the section above | all |
 | `fleet_finished` | string | watched | see the section above | watched |
+| `when` | string | always | always, unfocused | unfocused |
 
 ### `herdr`
 

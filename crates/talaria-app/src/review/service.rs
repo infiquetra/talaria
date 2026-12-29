@@ -1,13 +1,15 @@
 //! Runs a review's effects on tasks, one mutation at a time per process.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hermes_client::{CallOptions, Client};
 use hermes_contract::methods::canonical::session_worktrees;
 use talaria_core::review::{
-    DraftError, GitAction, ReviewEffect, ReviewInput, ReviewState, ReviewTarget, ReviewView,
+    DraftError, GitAction, HunkOp, ReviewEffect, ReviewInput, ReviewState, ReviewTarget,
+    ReviewView, Scope,
 };
 use tokio::sync::mpsc;
 
@@ -15,9 +17,9 @@ use crate::app::AppMessage;
 use crate::bg::{LaunchConn, LaunchLink};
 use crate::review::draft::draft_message;
 use crate::review::gh::GhRunner;
-use crate::review::git_ops;
 use crate::review::locate::{self, KnownRepos};
 use crate::review::pr_status::{PrDemand, PrStatusService};
+use crate::review::{git_ops, hunks};
 use crate::worktree::GitRunner;
 
 /// Where a running effect sends its answer.
@@ -45,6 +47,8 @@ pub struct ReviewService {
     // The one mutation slot of this process: the running action's name, shared by every
     // review opened meanwhile.
     busy: Arc<Mutex<Option<&'static str>>>,
+    // How many diffs were asked for. An answer that is older than the last question is late.
+    diffs: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for ReviewService {
@@ -70,6 +74,7 @@ impl ReviewService {
             generation: 0,
             access: git_ops::Access::Write,
             busy: Arc::new(Mutex::new(None)),
+            diffs: Arc::default(),
         }
     }
 
@@ -226,6 +231,7 @@ impl ReviewService {
                 let generation = client.generation();
                 let roots = roots.clone();
                 tokio::spawn(async move {
+                    let roots = locate::with_their_repositories(&git, &roots).await;
                     let params = session_worktrees::Params {
                         session_id: row.session_id,
                         profile: None,
@@ -259,6 +265,7 @@ impl ReviewService {
                 };
                 let roots = roots.clone();
                 tokio::spawn(async move {
+                    let roots = locate::with_their_repositories(&git, &roots).await;
                     let target = locate::open_checkout(&git, &roots, row, &checkout).await;
                     tx.send(ReviewInput::CheckoutOpened(target));
                 });
@@ -272,18 +279,33 @@ impl ReviewService {
             ReviewEffect::LoadDiff { path, scope } => {
                 let file = state.file(&path).cloned();
                 let base = state.listing().and_then(|listing| listing.base.clone());
+                // Hunks are for keys that change something.
+                let by_hunk = scope == Scope::Uncommitted && self.access == git_ops::Access::Write;
+                let diffs = Arc::clone(&self.diffs);
+                let number = diffs.fetch_add(1, Ordering::SeqCst) + 1;
                 tokio::spawn(async move {
-                    let result = match file {
+                    let answer = match file {
+                        None => ReviewInput::DiffLoaded {
+                            result: Err(format!("{path} is no longer changed.")),
+                            path,
+                            scope,
+                        },
+                        Some(file) if by_hunk => ReviewInput::FileRead {
+                            result: hunks::load(&git, &target, &file).await,
+                            path,
+                        },
                         Some(file) => {
-                            git_ops::file_diff(&git, &target, scope, base.as_deref(), &file).await
+                            let base = base.as_deref();
+                            ReviewInput::DiffLoaded {
+                                result: git_ops::file_diff(&git, &target, scope, base, &file).await,
+                                path,
+                                scope,
+                            }
                         }
-                        None => Err(format!("{path} is no longer changed.")),
                     };
-                    tx.send(ReviewInput::DiffLoaded {
-                        path,
-                        scope,
-                        result,
-                    });
+                    if diffs.load(Ordering::SeqCst) == number {
+                        tx.send(answer);
+                    }
                 });
             }
             ReviewEffect::Run(action) => self.run(action, target, self.access, tx),
@@ -403,6 +425,11 @@ fn action_name(action: &GitAction) -> &'static str {
         GitAction::Stage(_) => "staging",
         GitAction::Unstage(_) => "unstaging",
         GitAction::Discard(_) => "discard",
+        GitAction::Hunk(change) => match change.op {
+            HunkOp::Stage => "staging",
+            HunkOp::Unstage => "unstaging",
+            HunkOp::Discard => "discard",
+        },
         GitAction::Commit { .. } => "commit",
         GitAction::Push => "push",
         GitAction::CreatePr { .. } => "the pull request",

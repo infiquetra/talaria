@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::catalog::{CatalogEntry, CommandCatalog, CommandSource, SkillOrigin};
+use super::folders::{self, FolderList, FolderListing};
 use super::local::{LocalCommand, LocalCommandTable, slash_allows_mentions};
 use super::parse::parse_slash_line;
 use super::prompt_skills::word_at;
@@ -29,6 +30,8 @@ pub enum RowKind {
     Command,
     /// A setting of Hermes, which opens in `/config`. Its name is the key.
     Setting,
+    /// A folder for `/cd`. Its name is the text that goes into the line.
+    Folder,
     /// A group title.
     Header,
     /// Usage hint while an argument is being typed.
@@ -41,7 +44,7 @@ impl RowKind {
     /// Whether the selection can stand on the row.
     #[must_use]
     pub fn selectable(self) -> bool {
-        matches!(self, Self::Command | Self::Setting)
+        matches!(self, Self::Command | Self::Setting | Self::Folder)
     }
 }
 
@@ -132,6 +135,8 @@ pub struct PaletteState {
     /// The slash of a word in the prompt whose list the person closed. The list stays closed
     /// for that word.
     pub closed_word: Option<usize>,
+    /// The folders behind `/cd`, while one is being typed.
+    pub folders: Option<Box<FolderList>>,
 }
 
 /// One `complete.slash` item, as the palette keeps it.
@@ -176,6 +181,7 @@ impl PaletteState {
             settings: SettingsSearch::Unread,
             closed_commands: BTreeMap::new(),
             closed_word: None,
+            folders: None,
         }
     }
 
@@ -221,6 +227,11 @@ pub enum PaletteInput {
     },
     /// That completion failed.
     CompletionFailed { request_id: u64, reason: String },
+    /// The folders for [`PaletteEffect::RequestFolders`] `request_id`.
+    FoldersArrived {
+        request_id: u64,
+        listing: FolderListing,
+    },
     /// Select the next row.
     Next,
     /// Select the previous row.
@@ -254,6 +265,12 @@ pub enum PaletteEffect {
     RequestCompletion {
         request_id: u64,
         text: String,
+        after: Duration,
+    },
+    /// Look for the folders that fit `typed`, the text behind `/cd`, after `after` (60 ms).
+    RequestFolders {
+        request_id: u64,
+        typed: String,
         after: Duration,
     },
     /// Replace the composer text.
@@ -795,6 +812,23 @@ fn item_row(item: &ReplyItem) -> PaletteRow {
     }
 }
 
+/// The folders that fit, below the usage. The note that there are more stands above them, where a
+/// list longer than the screen still shows it.
+fn push_folders(rows: &mut Vec<PaletteRow>, listing: &FolderListing) {
+    if listing.has_more() {
+        rows.push(plain(RowKind::Status, folders::MORE_TEXT.to_owned()));
+    }
+    let texts = listing.texts.iter();
+    rows.extend(texts.map(|text| plain(RowKind::Folder, text.clone())));
+    let shown = listing.shown.iter();
+    rows.extend(shown.map(|name| {
+        plain(
+            RowKind::Status,
+            format!("{name} is not completed: control characters in its name"),
+        )
+    }));
+}
+
 /// Derive the rows, the counts and the footer from the draft, the stage and the reply.
 fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
     state.item_texts.clear();
@@ -838,6 +872,10 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
                 }
             }
             state.total = state.item_texts.len();
+            if let Some(list) = &state.folders {
+                push_folders(&mut state.rows, list.listing());
+                state.total = list.listing().found;
+            }
         }
     }
     if matches!(state.stage, PaletteStage::Skill { .. }) {
@@ -908,6 +946,7 @@ fn close_quietly(state: &mut PaletteState) {
     state.request_id = 0;
     state.item_texts.clear();
     state.reply = None;
+    state.folders = None;
     state.completion_failure = None;
     state.footer = None;
     state.total = 0;
@@ -931,6 +970,68 @@ fn request(state: &mut PaletteState) -> PaletteEffect {
         text: state.draft.clone(),
         after: COMPLETION_DELAY,
     }
+}
+
+/// The folders for a changed line: ask for the ones that fit while the argument of `/cd` is being
+/// typed, and drop them for every other line.
+fn follow_folders(state: &mut PaletteState, ctx: &PaletteContext<'_>) -> Option<PaletteEffect> {
+    let before = state.folders.take();
+    let is_folder = matches!(state.stage, PaletteStage::Argument { .. })
+        && local_named(ctx.local, typed_name(&state.draft))
+            .is_some_and(|command| command.name == folders::COMMAND);
+    if !is_folder {
+        return None;
+    }
+    let typed = folders::typed_folder(&state.draft).to_owned();
+    state.issued += 1;
+    let request_id = state.issued;
+    let list = FolderList::following(before.as_deref(), typed.clone(), request_id);
+    state.folders = Some(Box::new(list));
+    Some(PaletteEffect::RequestFolders {
+        request_id,
+        typed,
+        after: COMPLETION_DELAY,
+    })
+}
+
+/// The folders for the line arrived. A row the person chose stays chosen while it is listed, and a
+/// Tab that came before the answer counts now.
+fn folders_arrived(
+    state: &mut PaletteState,
+    request_id: u64,
+    listing: FolderListing,
+    ctx: &PaletteContext<'_>,
+) -> Vec<PaletteEffect> {
+    if !state.open {
+        return Vec::new();
+    }
+    let Some(list) = &mut state.folders else {
+        return Vec::new();
+    };
+    if !list.take(request_id, listing) {
+        return Vec::new();
+    }
+    let completed = list.waiting_tab();
+    rebuild_in_place(state, ctx);
+    match completed {
+        Some(text) => vec![PaletteEffect::ReplaceDraft {
+            text: with_folder(&state.draft, &text),
+        }],
+        None => vec![PaletteEffect::Redraw],
+    }
+}
+
+/// The line with `text` as the folder of its command.
+fn with_folder(draft: &str, text: &str) -> String {
+    let head = draft.len() - folders::typed_folder(draft).len();
+    format!("{}{text}", &draft[..head])
+}
+
+/// The line with the folder row the person chose.
+fn chosen_folder(state: &PaletteState) -> Option<String> {
+    let row = state.selected_row()?;
+    (state.explicit_selection && row.kind == RowKind::Folder)
+        .then(|| with_folder(&state.draft, &row.name))
 }
 
 /// Whether the settings are needed for what is typed now, and nobody asked for them yet.
@@ -1037,6 +1138,11 @@ fn draft_changed(
         state.request_id = 0;
         state.stage = stage_of(&state.draft);
     }
+    let folders = if changed || !was_open {
+        follow_folders(state, ctx)
+    } else {
+        None
+    };
     state.open = true;
     rebuild(state, ctx);
     reselect(state, keep.as_deref());
@@ -1044,6 +1150,7 @@ fn draft_changed(
     if (changed || !was_open) && wants_completion(state, ctx) {
         effects.push(request(state));
     }
+    effects.extend(folders);
     if wants_settings(state) {
         state.settings = SettingsSearch::Reading;
         effects.push(PaletteEffect::ReadSettings);
@@ -1235,7 +1342,15 @@ fn accept(state: &mut PaletteState) -> Vec<PaletteEffect> {
     }
     let text = match &state.stage {
         PaletteStage::Command => state.selected_row().map(completed_name),
-        PaletteStage::Argument { .. } => accepted_item(state),
+        PaletteStage::Argument { .. } => match &mut state.folders {
+            // Without a chosen row Tab takes what all the folders have in common.
+            Some(list) if !state.explicit_selection => {
+                let common = list.tab();
+                common.map(|text| with_folder(&state.draft, &text))
+            }
+            Some(_) => chosen_folder(state),
+            None => accepted_item(state),
+        },
         PaletteStage::Skill { word } => {
             let range = word.clone();
             let Some(name) = state.selected_row().map(|row| row.name.clone()) else {
@@ -1348,6 +1463,10 @@ fn enter(state: &mut PaletteState, ctx: &PaletteContext<'_>) -> Vec<PaletteEffec
         // Enter sends the prompt as it stands, whatever row is selected.
         PaletteStage::Skill { .. } => Vec::new(),
         PaletteStage::Argument { .. } => {
+            // A chosen folder goes into the line first, so the next Enter moves to what is seen.
+            if let Some(text) = chosen_folder(state).filter(|text| *text != state.draft) {
+                return vec![PaletteEffect::ReplaceDraft { text }];
+            }
             let line = state
                 .explicit_selection
                 .then(|| accepted_item(state))
@@ -1401,6 +1520,10 @@ pub fn update(
         PaletteInput::CompletionFailed { request_id, reason } => {
             failed(state, request_id, &reason, ctx)
         }
+        PaletteInput::FoldersArrived {
+            request_id,
+            listing,
+        } => folders_arrived(state, request_id, listing, ctx),
         PaletteInput::Next => step(state, true),
         PaletteInput::Prev => step(state, false),
         PaletteInput::PageDown(_)

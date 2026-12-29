@@ -143,6 +143,7 @@ pub fn carry_over(old: &mut SessionState, new: &mut SessionState) {
     new.side = std::mem::take(&mut old.side);
     new.authors_from(old);
     new.carry_council_from(old);
+    crate::queue::carry_handed_over(&mut old.queue.handed, new);
     for cell in old.cells().iter().filter(|cell| match cell {
         Cell::Shell(_) | Cell::Side(_) => true,
         Cell::Notice(notice) => notice.text == SIDE_UNKNOWN_NOTICE,

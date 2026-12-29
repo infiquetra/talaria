@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use crate::{AttemptResult, DriverConfig, Scenario, call_options, check_info, submit_params};
 
 /// The scenarios of this module, in the order they are recorded.
-pub const SCRIPTED_SCENARIOS: [&str; 10] = [
+pub const SCRIPTED_SCENARIOS: [&str; 11] = [
     "queue-edit-remove",
     "queue-steer",
     "queue-move-send-now",
@@ -28,6 +28,7 @@ pub const SCRIPTED_SCENARIOS: [&str; 10] = [
     "bg-launch",
     "review-session-info",
     "review-oneshot",
+    "edit-and-resume",
 ];
 
 /// Whether `name` is one of [`SCRIPTED_SCENARIOS`].
@@ -40,6 +41,8 @@ const SLEEP_PROMPT: &str =
 const STEER_PROMPT: &str = "Run sleep 15 and then sleep 15 as two separate shell commands. Then reply with the code word I gave you followed by the digits 42 with no space, or NONE.";
 const REWIND_FIRST: &str = "Create a file named notes.txt containing exactly the line alpha. Use your file writing tool, not the terminal. Reply with the word done.";
 const REWIND_SECOND: &str = "In notes.txt replace alpha with beta using your patch or file tool, not the terminal. Reply with the word done.";
+/// The prompt of the resume scenario. Hermes stores the change of `patch`, and no other tool's.
+const EDIT_PROMPT: &str = "In notes.txt change the word beta to gamma. Use your patch tool, then reply with the single word: done.";
 const PICKER_PROMPT: &str = "Reply with exactly the single word: pong. Do not use any tools.";
 /// The prompt of the shell scenario. The side question asks which word it answered with.
 const SHELL_PROMPT: &str = "Reply with the single word ready.";
@@ -79,6 +82,7 @@ pub(crate) fn scenario(name: &str) -> Option<Scenario> {
         "model-switch" | "permissions-cd" => (Vec::new(), Vec::new()),
         "shell-and-btw" => (owned(&[SHELL_PROMPT]), owned(&["complete"])),
         "background-work" => (owned(&[BACKGROUND_PROMPT]), owned(&["complete"])),
+        "edit-and-resume" => (owned(&[EDIT_PROMPT]), owned(&["complete"])),
         // Detach without waiting, so a recording is not required to contain a completed turn.
         "bg-launch" => (Vec::new(), Vec::new()),
         // No turn runs: the review only reads the session and asks for one message.
@@ -666,6 +670,7 @@ async fn drive(run: &mut Run<'_>, scenario: &Scenario, config: &DriverConfig) ->
         "permissions-cd" => permissions_cd(run, config).await,
         "shell-and-btw" => shell_and_btw(run).await,
         "background-work" => background_work(run).await,
+        "edit-and-resume" => edit_and_resume(run).await,
         other => Err(Stop::Fail(format!("unknown scripted scenario {other}"))),
     }
 }
@@ -732,6 +737,22 @@ async fn review_oneshot(run: &mut Run<'_>) -> Step {
     if reply["text"].as_str().unwrap_or("").trim().is_empty() {
         return Err("llm.oneshot returned no text".into());
     }
+    Ok(())
+}
+
+/// One turn that edits a file, then the session as Hermes stored it.
+async fn edit_and_resume(run: &mut Run<'_>) -> Step {
+    run.progress("edit");
+    run.turn(EDIT_PROMPT).await?;
+    run.linger(Duration::from_secs(2)).await;
+    run.progress("resume");
+    // As Talaria asks when it opens a session: with the rows that Hermes prepares for a screen.
+    let session_id = run.session_id.clone();
+    run.call(
+        "session.resume",
+        json!({"session_id": session_id, "display_projection": true}),
+    )
+    .await?;
     Ok(())
 }
 
@@ -1864,6 +1885,32 @@ pub(crate) fn check_evidence(scenario: &Scenario, source: &ReplaySource) -> Resu
             };
             if sent(method) != 1 {
                 return Err(format!("{} did not send one {method}", scenario.name));
+            }
+        }
+        "edit-and-resume" => {
+            let edited = source.inbound().any(|frame| {
+                let params = &frame.frame["params"];
+                params["type"] == "tool.complete"
+                    && params["payload"]["name"] == "patch"
+                    && params["payload"]["inline_diff"]
+                        .as_str()
+                        .is_some_and(|diff| !diff.is_empty())
+            });
+            if !edited {
+                return Err("no patch with a non-empty inline_diff".to_owned());
+            }
+            let resumed = results_of(source, "session.resume");
+            let [snapshot] = resumed.as_slice() else {
+                return Err("not one answered session.resume".to_owned());
+            };
+            let rows = snapshot["display_messages"]
+                .as_array()
+                .ok_or("the resumed session holds no rows for a screen")?;
+            if !rows.iter().any(|row| row["role"] == "tool") {
+                return Err("the resumed session holds no tool row".to_owned());
+            }
+            if !rows.iter().all(|row| row["timestamp"].is_number()) {
+                return Err("a resumed row holds no time".to_owned());
             }
         }
         "bg-launch" => {

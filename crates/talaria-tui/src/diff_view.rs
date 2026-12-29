@@ -75,6 +75,61 @@ pub(crate) fn source_rows_above(
     draw(model, options, DiffTints::default(), &(scroll..scroll)).2
 }
 
+/// The columns that the line numbers of these hunks need.
+pub(crate) fn number_columns(hunks: &[DiffHunk]) -> usize {
+    let rows = hunks.iter().flat_map(|hunk| &hunk.rows);
+    digits(rows.filter_map(number_of).max().unwrap_or(0))
+}
+
+/// One row of one hunk, however many lines it takes, at most `max_rows` and one. With `marks`
+/// the changed words are compared with the other row of the pair.
+pub(crate) fn hunk_row(
+    hunk: &DiffHunk,
+    index: usize,
+    number_width: usize,
+    options: &DiffRenderOptions,
+    tints: DiffTints,
+    marks: bool,
+) -> Vec<Line<'static>> {
+    let Some(row) = hunk.rows.get(index) else {
+        return Vec::new();
+    };
+    let mut frame = Frame {
+        width: usize::from(options.width.max(1)),
+        indent: usize::from(options.indent),
+        number_width,
+        narrow: false,
+        theme: &options.theme,
+        tints: if options.color {
+            tints
+        } else {
+            DiffTints::default()
+        },
+    };
+    frame.narrow = frame.width <= frame.prefix_columns();
+    let marks = if marks {
+        WordMarks::new(hunk).of(hunk, index)
+    } else {
+        Vec::new()
+    };
+    let (mut lines, _) = row_lines(row, &marks, &frame, options.max_rows.map(|max| max + 1));
+    for line in &mut lines {
+        finish_line(line, options);
+    }
+    lines
+}
+
+/// Take the colour out, or draw the tint to the last column.
+fn finish_line(line: &mut Line<'static>, options: &DiffRenderOptions) {
+    if !options.color {
+        plain_line(line);
+    } else if line.style.bg.is_some() {
+        // The tint reaches the last column, past the end of the text.
+        let pad = usize::from(options.width.max(1)).saturating_sub(line.width());
+        line.spans.push(Span::raw(spaces(pad)));
+    }
+}
+
 fn draw(
     model: &DiffModel,
     options: &DiffRenderOptions,
@@ -101,15 +156,8 @@ fn draw(
         }
     }
     let mut lines = laid.lines;
-    let width = usize::from(options.width.max(1));
     for line in &mut lines {
-        if !options.color {
-            plain_line(line);
-        } else if line.style.bg.is_some() {
-            // The tint reaches the last column, past the end of the text.
-            let pad = width.saturating_sub(line.width());
-            line.spans.push(Span::raw(spaces(pad)));
-        }
+        finish_line(line, options);
     }
     (lines, total - laid.shown, laid.above)
 }

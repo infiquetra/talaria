@@ -370,7 +370,7 @@ pub async fn file_diff(
 }
 
 /// The size of a file the diff would read, when it is over the limit.
-async fn oversized(
+pub(super) async fn oversized(
     git: &GitRunner,
     root: &Path,
     scope: Scope,
@@ -452,6 +452,7 @@ pub async fn run_action(
         GitAction::Stage(paths) => stage(git, &root, paths).await,
         GitAction::Unstage(paths) => unstage(git, &root, paths).await,
         GitAction::Discard(file) => discard(git, &root, file).await,
+        GitAction::Hunk(change) => super::hunks::change(git, &root, change).await,
         GitAction::Commit { message, stage_all } => commit(git, &root, message, *stage_all).await,
         GitAction::Push => {
             let Some(branch) = current_branch(git, &root).await else {
@@ -608,6 +609,17 @@ async fn commit(
         return Err("Write a commit message first.".to_owned());
     }
     if stage_all {
+        // Nothing was staged when the person pressed the key. A choice made since then, here or
+        // in a shell, is not widened to everything.
+        let everything = [":(top)", ":(top,exclude).worktrees/"];
+        let mut args = vec!["diff", "--cached", "--quiet", "--no-ext-diff", "--"];
+        args.extend(everything);
+        if read(git, root, &args).await?.status == 1 {
+            return Err(
+                "Something was staged since the list was read: look at it and commit again."
+                    .to_owned(),
+            );
+        }
         let out = write(
             git,
             root,
@@ -1061,7 +1073,7 @@ async fn work_tree_root(git: &GitRunner, folder: &Path) -> Result<PathBuf, Strin
 }
 
 /// A path as a literal pathspec, so `*` and `?` are never patterns.
-fn literal(path: &str) -> String {
+pub(super) fn literal(path: &str) -> String {
     format!(":(literal){path}")
 }
 
@@ -1084,7 +1096,7 @@ fn failure_line(out: &GitOutput) -> String {
 }
 
 /// A read: `core.fsmonitor` off, optional locks off.
-async fn read(git: &GitRunner, cwd: &Path, args: &[&str]) -> Result<GitOutput, String> {
+pub(super) async fn read(git: &GitRunner, cwd: &Path, args: &[&str]) -> Result<GitOutput, String> {
     let mut full = vec!["-c", "core.fsmonitor=false"];
     full.extend_from_slice(args);
     git.run_read_only(cwd, &full, READ).await.map_err(describe)
@@ -1102,7 +1114,7 @@ async fn write(
     git.run(cwd, &full, timeout).await.map_err(describe)
 }
 
-fn describe(error: GitError) -> String {
+pub(super) fn describe(error: GitError) -> String {
     match error {
         GitError::NotFound => "git was not found on this machine.".to_owned(),
         GitError::TimedOut => "git took too long.".to_owned(),

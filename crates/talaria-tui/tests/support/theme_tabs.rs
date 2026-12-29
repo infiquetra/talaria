@@ -576,6 +576,7 @@ fn pager(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         needs_answer: false,
         connection: ConnectionBanner::Connected,
         history_truncated: false,
+        times: None,
     };
     let mut index = SearchIndex::new();
     let mut pager = Pager::open(&context, 80, 24, &mut index);

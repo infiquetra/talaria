@@ -103,7 +103,7 @@ Run `talaria remote login work` separately and retry.
 Remote print and background commands refuse `-c` with exit 2. Use
 `talaria --remote work -p --resume <id> "Follow up"` to continue a specific session.
 Background commands always create a session. Worktrees belong to this machine, so
-`--worktree` (`-w`) and `--name` require a local gateway. Pass `--local` to override
+`--worktree` (`-w`), `--name` and `--base` require a local gateway. Pass `--local` to override
 the saved remote.
 
 ## Manage hosts from chat

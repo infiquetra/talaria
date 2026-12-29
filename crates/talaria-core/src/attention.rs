@@ -299,6 +299,27 @@ impl AttentionTracker {
         }
     }
 
+    /// The alert for background work that ended, by the same lists as the end of a turn. It says
+    /// the same on every channel.
+    #[must_use]
+    pub fn work_ended(&self, end: &crate::background::WorkEnd) -> Option<Alert> {
+        let kind = if end.failed {
+            AlertKind::Failed
+        } else {
+            AlertKind::Done
+        };
+        let is_short = end.ran.is_none_or(|ran| ran < self.config.done_after);
+        let alert = Alert {
+            kind,
+            bell: self.config.bell.contains(&kind),
+            desktop: self.config.desktop.contains(&kind),
+            speech: self.config.speech.contains(&kind),
+            text: end.text.clone(),
+        };
+        ((alert.bell || alert.desktop || alert.speech) && (end.failed || !is_short))
+            .then_some(alert)
+    }
+
     /// The current seat state, with the first open need taking precedence.
     pub fn seat_state(&self) -> SeatState {
         if let Some((_, summary)) = self.needs.first() {

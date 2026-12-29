@@ -29,13 +29,24 @@ pub enum Located {
 /// folder, else `session.info`. A gateway folder opens only when its canonical
 /// path sits inside a root this process already holds. Talaria's own process
 /// folder stays closed unless that folder is itself one of those roots.
+///
+/// A record says where a session began. The foreground row's own folder says where it works
+/// now, so a record of another folder than that one does not answer for it.
 pub async fn locate(row: &RowKey, ctx: &LocateContext<'_>) -> Located {
+    let works_in = ctx
+        .foreground
+        .filter(|(foreground, _)| *foreground == row)
+        .and_then(|(_, cwd)| cwd.filter(|cwd| !cwd.is_empty()))
+        .and_then(|cwd| std::fs::canonicalize(cwd).ok());
     for root in ctx.known_roots.roots() {
         let records = records_in(ctx.git, &root).await;
         if let Some(record) = records.into_iter().find(|record| {
             record.session_id.as_deref() == Some(row.session_id.as_str())
                 && record.profile == row.profile
                 && review_tree_is_contained(&record.main_root, &record.path)
+                && works_in.as_deref().is_none_or(|folder| {
+                    std::fs::canonicalize(&record.path).is_ok_and(|tree| folder.starts_with(tree))
+                })
         }) {
             return open_contained_record(ctx.git, row, record).await;
         }
@@ -56,6 +67,50 @@ pub async fn locate(row: &RowKey, ctx: &LocateContext<'_>) -> Located {
         }
         Err(SessionInfoError::NotFound) => Located::NotFound(SESSION_GONE.to_owned()),
     }
+}
+
+/// `known` with the repository of each folder the person selected.
+///
+/// Somebody who starts Talaria in a linked worktree, or in a folder below the top of a
+/// checkout, works in that repository: its checkout and its main checkout may be reviewed as
+/// well. Git has to report the worktree and the main checkout as each other's, so a `.git`
+/// file that names a strange repository adds nothing.
+pub(crate) async fn with_their_repositories(git: &GitRunner, known: &KnownRepos) -> KnownRepos {
+    let mut all = known.clone();
+    for folder in &known.explicit {
+        let Ok(folder) = std::fs::canonicalize(folder) else {
+            continue;
+        };
+        // The top of a main checkout says so itself: there is nothing to ask Git about.
+        if std::fs::symlink_metadata(folder.join(".git")).is_ok_and(|entry| entry.is_dir()) {
+            continue;
+        }
+        let show = ["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"];
+        let Some(top) = git_text(git, &folder, &show).await else {
+            continue;
+        };
+        let (Ok(top), Ok(main)) = (
+            std::fs::canonicalize(top),
+            main_root_of(git, &folder).await.map(std::fs::canonicalize),
+        ) else {
+            continue;
+        };
+        let Ok(main) = main else { continue };
+        if !folder.starts_with(&top) {
+            continue;
+        }
+        if top != main {
+            if linked_worktree_root(git, &main, top.clone())
+                .await
+                .is_none()
+            {
+                continue;
+            }
+            all.insert_explicit(main);
+        }
+        all.insert_explicit(top);
+    }
+    all
 }
 
 /// The gateway's repository and branch are labels, never sources of trust.

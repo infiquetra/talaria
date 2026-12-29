@@ -435,8 +435,8 @@ fn corrected_records_match_the_code() {
         (&archive, "~~Add the sub-agent monitor~~"),
         (&archive, "~~Attach to a remote (gated) gateway~~"),
         (
-            &queued,
-            "### Record a `session.resume` fixture after the tool-diff turn",
+            &archive,
+            "### I-106. A recording of `session.resume` after a turn that edited a file",
         ),
         (
             &queued,
@@ -607,11 +607,11 @@ fn configuration_guide_counts_the_key_actions_it_lists_and_leaves_out() {
     }
     assert_eq!(
         (total, inline.len(), active.len(), commented.len()),
-        (409, 374, 373, 1)
+        (410, 375, 374, 1)
     );
     assert_eq!(
         (model.len(), elsewhere.len(), single_screen, actions.len()),
-        (9, 26, 147, 253)
+        (9, 26, 147, 254)
     );
 }
 

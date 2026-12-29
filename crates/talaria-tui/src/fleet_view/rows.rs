@@ -725,6 +725,7 @@ fn row_text(
         let cost = row
             .cost_usd
             .map(|value| format!("${value:.2}"))
+            .or_else(|| row.context.cost_included.then(|| "incl.".to_owned()))
             .unwrap_or_default();
         parts.push(cut(&cost, COST_WIDTH, true));
     }

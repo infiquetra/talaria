@@ -300,6 +300,7 @@ impl BackgroundWork {
         }
         let request = self.request();
         self.stop_in_flight = Some((request, origin));
+        self.stop_asked(None);
         if turn_running {
             effects.push(BackgroundEffect::Interrupt { origin });
         }
@@ -320,6 +321,7 @@ impl BackgroundWork {
         } else {
             let request = self.request();
             self.rows[index].kill = KillState::Sending { request };
+            self.stop_asked(Some(&id));
             effects.push(BackgroundEffect::KillProcess { request, id });
         }
         self.changed();
@@ -363,6 +365,7 @@ impl BackgroundWork {
         let ids: HashSet<_> = unique.iter().map(|entry| entry.id.clone()).collect();
         self.dismissed.retain(|id| ids.contains(id));
         let mut output_changed = false;
+        let mut ended = Vec::new();
         for entry in unique {
             if self.dismissed.contains(&entry.id) {
                 continue;
@@ -381,6 +384,7 @@ impl BackgroundWork {
             let status = status_of(&entry);
             if let Some(row) = self.rows.iter_mut().find(|row| row.id == entry.id) {
                 if row.status == ProcessStatus::Running && status != ProcessStatus::Running {
+                    ended.push(row.id.clone());
                     row.finished_seen_ms = Some(now_ms);
                     effects.push(BackgroundEffect::Signal(
                         BackgroundSignal::ProcessFinished {
@@ -399,6 +403,9 @@ impl BackgroundWork {
                 row.exited_at_s = entry.exited_at_s;
                 row.misses = 0;
             } else {
+                if status != ProcessStatus::Running {
+                    ended.push(entry.id.clone());
+                }
                 self.rows.push(ProcessRow {
                     id: entry.id.clone(),
                     command: entry.command,
@@ -451,6 +458,8 @@ impl BackgroundWork {
             self.list_state,
             ListState::Stale { .. } | ListState::Stopped { .. }
         );
+        let last_ms = self.listed_ms.replace(now_ms);
+        self.note_ends(&ended, last_ms, now_ms);
         self.list_state = ListState::Fresh { at_ms: now_ms };
         // Miss counters are bookkeeping rather than a visible field.
         let rows_changed = self.rows.len() != old_rows.len()

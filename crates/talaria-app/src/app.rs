@@ -8,9 +8,17 @@
 mod approval_news;
 pub mod choice;
 mod find_words;
+mod fleet_costs;
+pub use fleet_costs::ProfileCosts;
+mod fleet_steer;
+mod folders;
+mod instructions;
+mod message_times;
+pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
+mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
@@ -303,6 +311,8 @@ pub enum UserAction {
     Settings(talaria_core::settings::SettingsInput),
     /// A fixed key of the saved approval rules view.
     PermissionRules(RulesKey),
+    /// A key of the instruction files page, or an answer for it.
+    Instructions(talaria_core::instructions::InstructionsInput),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -561,6 +571,7 @@ pub struct View<'a> {
     pub connectors_filtering: bool,
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
+    pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -710,6 +721,10 @@ pub enum TerminalActivity {
 
 /// The terminal side of the loop.
 pub trait Screen: ComposerDeadline + StatusHost {
+    /// The person looks at the window and asked for no alert then.
+    fn is_watched(&self) -> bool {
+        false
+    }
     /// Take the activity associated with the input just handled.
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         None
@@ -811,6 +826,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
         _op: u64,
         _kind: talaria_core::memory::LearnedKind,
         _text: talaria_core::memory::LearnedText,
+    ) -> Option<String> {
+        Some("The external editor is unavailable.".into())
+    }
+    /// Hand the terminal to the external editor for an instruction file, which it opens itself.
+    /// What came of it returns as an input; a reason why it did not open is returned at once.
+    fn edit_instructions(
+        &mut self,
+        _generation: u64,
+        _target: talaria_core::instructions::Target,
     ) -> Option<String> {
         Some("The external editor is unavailable.".into())
     }
@@ -986,6 +1010,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// is empty and no edit is open; the transcript already shows it (#232).
     fn offer_draft(&mut self, text: &str) {
         let _ = text;
+    }
+    /// Put `to` into the composer only if it holds `from` and nothing newer.
+    fn complete_draft(&mut self, _from: &str, _to: &str) -> Option<(String, usize)> {
+        None
     }
     /// Clear a submitted draft only if the composer still contains that text.
     fn clear_submitted_draft(&mut self, _text: &str) -> Option<(String, usize)> {
@@ -1325,6 +1353,8 @@ pub struct AppState {
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
+    /// Which ends of background work an alert has told.
+    end_alerts: Box<work_ends::Told>,
     /// The counters the status line shows.
     status_counts: StatusCounts,
     /// The foreground session's open requests.
@@ -1518,6 +1548,8 @@ pub struct AppState {
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
     permission_rules: RulesState,
+    /// The page of the instruction files.
+    instructions: Box<instructions::Page>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1587,6 +1619,10 @@ pub struct AppState {
     peek_subagent_key: Option<RowKey>,
     /// The foreground reply the overlay sent: its submission id and row.
     fleet_fg_reply: Option<(String, RowKey)>,
+    /// The reads of costs for the overlay.
+    fleet_costs: Box<fleet_costs::FleetCosts>,
+    /// What the overlay's steer key learned, across openings.
+    fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
     fleet_fg_stop: Option<RowKey>,
     /// The fleet view's launch dialog and the launches it started.
@@ -1795,6 +1831,7 @@ impl AppState {
                 },
             ),
             attention_at: Instant::now(),
+            end_alerts: Box::default(),
             hub: AttentionHub::new(
                 FleetAttentionConfig {
                     bell: vec![
@@ -1932,6 +1969,7 @@ impl AppState {
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
             permission_rules: RulesState::default(),
+            instructions: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -1978,6 +2016,8 @@ impl AppState {
             peek_frame: None,
             peek_subagent_key: None,
             fleet_fg_reply: None,
+            fleet_costs: Box::default(),
+            fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
             review_service: None,
@@ -2081,6 +2121,7 @@ impl AppState {
                 .map(|_| self.memory.view(Instant::now())),
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
+            instructions: self.instructions.view(),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -2973,6 +3014,13 @@ pub enum AppMessage {
         ticket: OpTicket,
         events: Vec<Event>,
     },
+    /// Costs for the overlay, or the end of the wait before they are read.
+    FleetCosts(Option<Vec<ProfileCosts>>),
+    /// The answer to words that the overlay handed to the turn in front.
+    FleetSteered {
+        key: RowKey,
+        answer: Box<crate::peek::SteerAnswer>,
+    },
     /// The steer that carried a correction finished.
     CorrectionSteerDone {
         op: CorrectionOp,
@@ -3001,6 +3049,11 @@ pub enum AppMessage {
     SkillsLoaded {
         id: u64,
         result: Result<Value, talaria_core::commands::outcome::ErrorView>,
+    },
+    /// The folders that fit behind `/cd`, for one look.
+    FoldersListed {
+        request_id: u64,
+        listing: Box<talaria_core::commands::folders::FolderListing>,
     },
     /// The settings that the slash list searches. `None` when they could not be read.
     SettingsRead {
@@ -3417,6 +3470,13 @@ pub enum AppEffect {
     ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
+    /// Read the costs of these profiles for the overlay, or wait a moment for more of them.
+    FleetCosts(Option<BTreeSet<String>>),
+    /// Hand words of the overlay to the running turn of the session in front.
+    FleetSteer {
+        key: RowKey,
+        effect: Effect,
+    },
     /// An input for the overlay, known without a call.
     FleetInput(talaria_core::fleet_view::FleetViewInput),
     /// Answer the peek's card.
@@ -3595,6 +3655,8 @@ pub enum AppEffect {
         kind: talaria_core::memory::LearnedKind,
         text: talaria_core::memory::LearnedText,
     },
+    /// A request of the instruction files page.
+    Instructions(talaria_core::instructions::InstructionsEffect),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -3644,6 +3706,13 @@ pub enum AppEffect {
     },
     /// Drop the pending completion request.
     CancelCompletion,
+    /// Look on this computer's disk for the folders that fit behind `/cd`.
+    ListFolders(Box<crate::cd_folders::FolderLook>),
+    /// Put `to` into the composer while it still holds `from`.
+    CompleteDraft {
+        from: String,
+        to: String,
+    },
     /// Open the side connection and list the sessions.
     ListSessions {
         generation: u64,
@@ -5343,7 +5412,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    if let Some(text) = closed {
+    for text in closed.into_iter().chain(instructions::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -5986,6 +6055,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.fleet_snapshot = Some(Arc::clone(snapshot));
                 if state.fleet.is_some() {
                     effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
+                    effects.extend(fleet_costs::look(state));
                 }
             }
             // The hub reads the same notice for the counters, the alerts and the quiet
@@ -6406,6 +6476,9 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::FleetCosts(None) => fleet_costs::waited(state),
+        AppMessage::FleetCosts(Some(answers)) => fleet_costs::answered(state, answers),
+        AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
         AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
         AppMessage::CorrectionSubmitDone {
             op,
@@ -6699,6 +6772,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::SettingsRead { request, index } => {
             settings_search::arrived(state, request, index)
         }
+        AppMessage::FoldersListed {
+            request_id,
+            listing,
+        } => folders::arrived(state, request_id, *listing),
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::TurnReceipt {
             session_id,
@@ -7136,17 +7213,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.session_id.clone());
     if previous_session.as_ref().map(|(id, _)| id) != foreground.as_ref() {
+        effects.extend(work_ends::leave(state));
         effects.extend(mcp_input(
             state,
             talaria_core::mcp::McpInput::Foreground(foreground),
         ));
     }
+    effects.extend(work_ends::alerts(state));
     for activity in crate::comforts::activities_between(
         &snapshot,
         &attention_snapshot(state),
         restored,
         state.attention_at,
     ) {
+        let is_end = work_ends::is_turn_end(&activity);
         let out = state.attention.observe(activity);
         if let Some(pane) = out.pane {
             effects.push(AppEffect::ReportPane(pane));
@@ -7159,11 +7239,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         if let Some(alert) = out.alert
             // A foreground alert shares the gate with the background ones, so two
             // sources never ring twice in a burst.
-            && let Some(alert) = state.hub.on_foreground_alert(alert, state.attention_at)
+            && let Some(alert) = work_ends::of_activity(state, is_end, alert)
         {
-            state
-                .attention
-                .record_admitted(state.attention_at, alert.kind);
             effects.push(AppEffect::Alert(alert));
         }
     }
@@ -7241,6 +7318,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         redraw |= opened.state.queue.observe_time(state.now_ms);
     }
     effects.extend(reconcile_corrections(state));
+    effects.extend(fleet_steer::follow(state));
     // A prompt the queue handed back goes to an empty composer; the rest stay as notices.
     if let Some(text) = state
         .opened
@@ -7617,7 +7695,16 @@ fn commit_context_block(state: &mut AppState, block: ContextBlock) -> Vec<AppEff
 
 /// A local command's answer came back: the block waits for the turn to end.
 fn context_done(state: &mut AppState, block: ContextBlock) -> Vec<AppEffect> {
-    commit_context_block(state, block)
+    let has_files =
+        matches!(&block, ContextBlock::Breakdown { breakdown, .. } if !breakdown.files.is_empty());
+    let mut effects = commit_context_block(state, block);
+    // A block that waits for the end of a turn comes later than this line would.
+    if has_files && !effects.is_empty() {
+        effects.push(notice_lines(
+            "/instructions lists these files and opens one in your editor.",
+        ));
+    }
+    effects
 }
 
 /// A compaction call's answer came back.
@@ -9525,6 +9612,9 @@ fn local_effect(
     if action == LocalAction::Doctor {
         return open_doctor(state);
     }
+    if action == LocalAction::Instructions {
+        return instructions::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -9728,10 +9818,12 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
+    let wall_ms = state.wall_at(state.now_ms);
     let Some(opened) = state.opened.as_mut() else {
         refresh_fleet_warning_count(state);
         return effects;
     };
+    opened.state.observe_wall(wall_ms);
     let produced = talaria_core::session::update(&mut opened.state, event);
     effects.extend(route(state, produced, None));
     effects.extend(observed);
@@ -10690,6 +10782,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Configure(input) => configure_input(state, *input, None),
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
+        UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -11481,6 +11574,11 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::RequestFolders {
+                request_id,
+                typed,
+                after,
+            } => effects.extend(folders::look(state, request_id, &typed, after)),
             PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
@@ -11621,6 +11719,7 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::RequestFolders { .. }
             | PaletteEffect::ReadSettings
             | PaletteEffect::Redraw => {}
         }
@@ -16497,11 +16596,13 @@ fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec
         }
         Admit::Retained { connected } => {
             let owner = ticket.owner;
+            let wall_ms = state.wall_at(state.now_ms);
             let Some(retained) = state.retained_sessions.get_mut(&owner) else {
                 return Vec::new();
             };
             let mut produced = Vec::new();
             for event in events {
+                retained.state.observe_wall(wall_ms);
                 produced.extend(talaria_core::session::update(&mut retained.state, event));
             }
             if !connected || retained.state.reclaimed() {
@@ -16864,6 +16965,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 if hub_changed {
                     hub_effects.push(AppEffect::Redraw);
                 }
+                let wall_ms = state.wall_at(arrived_ms);
                 let session = inbound.raw.get("session_id").and_then(Value::as_str);
                 let (epoch, seq) = event_position(&inbound.raw);
                 if let Some(session_id) = session
@@ -16908,6 +17010,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                         inbound.frame,
                         inbound.raw,
                         (!replayed).then_some(arrived_ms),
+                        wall_ms.filter(|_| !replayed),
                     );
                     if points_to_learned {
                         point_to_learned(&mut opened.state, cells_before);
@@ -17049,6 +17152,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                     inbound.frame,
                     inbound.raw,
                     (!replayed).then_some(arrived_ms),
+                    wall_ms.filter(|_| !replayed),
                 );
                 if points_to_learned {
                     point_to_learned(&mut opened.state, cells_before);
@@ -17838,6 +17942,7 @@ fn opened_session(
             && old.stored_session_id == opened.stored_session_id
     }) {
         opened.carry_startup_viewed_from(old);
+        opened.state.carry_times_from(&old.state);
         let old = SessionId::new(old.session_id.clone());
         state
             .hivecode
@@ -17885,6 +17990,7 @@ fn opened_session(
             opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
+            opened.state.carry_times_from(&old.state);
         } else {
             old.state.dismiss_failure();
             state.list_title = None;
@@ -17914,6 +18020,7 @@ fn opened_session(
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
+        opened.state.carry_times_from(&old.state);
     }
     update_replayed_prompts(
         &mut state.replayed_prompts,
@@ -18961,7 +19068,7 @@ pub fn apply_inbound(
     frame: EventFrame,
     raw: Value,
 ) -> Vec<Effect> {
-    apply_inbound_at(state, session_id, frame, raw, None)
+    apply_inbound_at(state, session_id, frame, raw, None, None)
 }
 
 /// After a background review said what it kept, name the place to see and correct it.
@@ -18977,14 +19084,17 @@ fn point_to_learned(state: &mut SessionState, cells_before: usize) {
     }
 }
 
-/// Only a live delivery has an arrival time on this application's monotonic clock.
+/// Only a live delivery has an arrival time: `live_ms` on this application's monotonic clock and
+/// `wall_ms` on the wall clock.
 fn apply_inbound_at(
     state: &mut SessionState,
     session_id: &str,
     frame: EventFrame,
     raw: Value,
     live_ms: Option<u64>,
+    wall_ms: Option<i64>,
 ) -> Vec<Effect> {
+    state.observe_wall(wall_ms);
     let event = Event::Session {
         session_id: SessionId::new(session_id),
         frame,
@@ -20431,7 +20541,21 @@ async fn open_session(
     };
     let opened = confirm_in_tree(connection, &service, opened, tree).await?;
     // Said only now that the gateway has confirmed the folder.
-    let notice = crate::launch::worktree_notice(&tree.path, &tree.branch);
+    let mut notice = if crate::worktree::is_pull_request(&tree.base_ref) {
+        crate::launch::foreign_worktree_notice(&tree.path, &tree.branch, &tree.base_ref)
+    } else {
+        crate::launch::worktree_notice(&tree.path, &tree.branch)
+    };
+    let elsewhere = crate::worktree::place::warning(
+        opened.state.terminal_backend(),
+        connection.home.as_deref(),
+        &connection.profile_name,
+    )
+    .await;
+    if let Some(warning) = elsewhere {
+        notice.push(' ');
+        notice.push_str(&warning);
+    }
     Ok((service, opened, Some(notice)))
 }
 
@@ -20576,6 +20700,7 @@ struct Executor {
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
+    folder_looks: crate::cd_folders::FolderLooks,
 }
 
 enum ModelFileJob {
@@ -20712,6 +20837,7 @@ impl Executor {
             searches: find_words::Searches::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+            folder_looks: crate::cd_folders::FolderLooks::default(),
         }
     }
 
@@ -21850,6 +21976,7 @@ fn apply<S: Screen>(
         other => other,
     };
     state.attention_at = Instant::now();
+    state.hub.set_silent(screen.is_watched());
     let mut redraw = false;
     state.now_ms = executor.now_ms();
     state.wall_s = std::time::SystemTime::now()
@@ -23426,6 +23553,16 @@ fn apply<S: Screen>(
                     );
                 }
             }
+            AppEffect::CompleteDraft { from, to } => {
+                if let Some((text, caret)) = screen.complete_draft(&from, &to) {
+                    redraw |= apply(
+                        state,
+                        AppMessage::DraftSynced { text, caret },
+                        screen,
+                        executor,
+                    );
+                }
+            }
             AppEffect::ReconcileLater { ticket, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 AppMessage::QueueDone {
@@ -23471,6 +23608,20 @@ fn apply<S: Screen>(
                 };
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
+            }
+            AppEffect::FleetCosts(profiles) => fleet_costs::spawn(executor, state, profiles),
+            AppEffect::FleetSteer { key, effect } => {
+                let call = fleet_steer::call(state, &key, effect);
+                executor.send_later(async move {
+                    let answer = match call {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    AppMessage::FleetSteered {
+                        key,
+                        answer: Box::new(answer),
+                    }
+                });
             }
             AppEffect::CorrectionSteer { op, effect } => {
                 let client = state
@@ -23846,6 +23997,9 @@ fn apply<S: Screen>(
                         .send(AppMessage::User(UserAction::Memory(input)));
                 }
             }
+            AppEffect::Instructions(effect) => {
+                instructions::run(effect, state, executor, screen);
+            }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),
@@ -24047,6 +24201,7 @@ fn apply<S: Screen>(
             } => {
                 prompt_skills::spawn(executor, state, id, session_id, typed);
             }
+            AppEffect::ListFolders(look) => folders::spawn(executor, *look),
             AppEffect::ReadSettings {
                 request,
                 profile,
@@ -25251,6 +25406,7 @@ fn masked_summary(kind: crate::prompts::MaskedKind) -> talaria_core::attention::
 pub enum ForegroundJob {
     Reply { key: RowKey, text: String },
     Stop { key: RowKey },
+    Steer { key: RowKey, text: String },
 }
 
 /// One registry call of the peek, carried to the loop that owns the fleet service.
@@ -25398,6 +25554,8 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
             .as_ref()
             .map_or(0.0, |snapshot| snapshot.as_of);
         state.fleet = Some(FleetViewState::new(fleet_foreground_key(state), now));
+        fleet_steer::opened(state);
+        fleet_costs::restart(state);
     }
     let mut effects = match state.fleet_snapshot.clone() {
         Some(snapshot) => fleet_input(state, fleet_snapshot_input(&snapshot)),
@@ -25407,6 +25565,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         view.take_frame();
     }
     refresh_fleet_warning_count(state);
+    effects.extend(fleet_costs::look(state));
     effects.push(AppEffect::Redraw);
     effects
 }
@@ -25785,6 +25944,10 @@ pub(crate) fn fleet_effect(
             state.client_voice_inflight.insert(key.clone());
         }
     }
+    if let FleetViewEffect::SendSteer { key, .. } = &effect {
+        // Spoken words that go to the turn answer no card.
+        state.client_voice_drafts.remove(key);
+    }
     let foreground = fleet_foreground_key(state);
     let is_foreground = |key: &RowKey| foreground.as_ref() == Some(key);
     let peeking_foreground = state
@@ -25909,6 +26072,12 @@ pub(crate) fn fleet_effect(
                 text,
             })]
         }
+        FleetViewEffect::SendSteer { key, text } if is_foreground(&key) => {
+            vec![AppEffect::FleetForeground(ForegroundJob::Steer {
+                key,
+                text,
+            })]
+        }
         FleetViewEffect::Stop(key) if is_foreground(&key) => {
             vec![AppEffect::FleetForeground(ForegroundJob::Stop { key })]
         }
@@ -25978,6 +26147,8 @@ fn close_overlay(state: &mut AppState) -> Vec<AppEffect> {
     let Some(view) = state.fleet.take() else {
         return Vec::new();
     };
+    fleet_steer::closed(state, &view);
+    fleet_costs::restart(state);
     state.client_voice_drafts.clear();
     if let Some(pr) = state.review_pr.as_ref() {
         pr.want(crate::review::PrDemand::Fleet(false));
@@ -26023,6 +26194,10 @@ fn foreground_job(state: &mut AppState, job: ForegroundJob) -> Vec<AppEffect> {
             }
             effects
         }
+        ForegroundJob::Steer { key, text } => match fleet_steer::start(state, key, text) {
+            AppEffect::FleetInput(input) => fleet_input(state, input),
+            effect => vec![effect],
+        },
         ForegroundJob::Stop { key } => {
             if state.interrupting {
                 return fleet_input(
@@ -26100,6 +26275,27 @@ pub(crate) async fn run_foreground(
                 key,
                 outcome: crate::fleet_actions::reply_outcome(&outcome, status.as_deref()),
             }]
+        }
+        ForegroundJob::Steer { key, text } => {
+            let input = match fleet_steer::start(state, key, text) {
+                AppEffect::FleetInput(input) => input,
+                AppEffect::FleetSteer { key, effect } => {
+                    let answer = match fleet_steer::call(state, &key, effect) {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    let outcome = match state.opened.as_mut() {
+                        Some(opened) => answer.settle(&mut opened.state),
+                        None => answer.outcome(),
+                    };
+                    FleetViewInput::Steer(Box::new(talaria_core::fleet_view::SteerInput::Done {
+                        key,
+                        outcome,
+                    }))
+                }
+                _ => return Vec::new(),
+            };
+            vec![input]
         }
         ForegroundJob::Stop { key } => {
             let outcome = interrupt(state).await;
@@ -26314,6 +26510,7 @@ enum TreeCreate {
 struct TreeOpening {
     path: PathBuf,
     branch: String,
+    base_ref: String,
     create: tokio::sync::watch::Sender<TreeCreate>,
 }
 
@@ -26338,6 +26535,7 @@ impl LaunchTree {
         let opening = TreeOpening {
             path: record.path.clone(),
             branch: record.branch.clone(),
+            base_ref: record.base_ref.clone(),
             create,
         };
         let tree = Self {
@@ -27512,6 +27710,16 @@ const FLEET_NO_FOLDER: &str = "Talaria cannot find this session's folder.";
 const CHANGES_NO_FOLDER: &str = "Hermes did not report a folder for this session.";
 const CHANGES_NO_SESSION: &str = "No session in the foreground, so there is no folder to review.";
 
+/// What `/changes` says of a folder that it does not open.
+fn changes_outside_text(cwd: &str) -> String {
+    let shown = talaria_core::text::sanitize(cwd);
+    if Path::new(cwd).is_dir() {
+        format!("This session works in {shown}, which is outside the folders Talaria may review.")
+    } else {
+        format!("This session works in {shown}, which is not a folder on this computer.")
+    }
+}
+
 /// The pull-request status service, made on first use.
 fn review_pr(state: &mut AppState) -> Option<Arc<crate::review::PrStatusService>> {
     if state.review_pr.is_none() {
@@ -27884,10 +28092,11 @@ struct ReviewLocateJob {
 }
 
 fn review_locate_job(state: &AppState, row: RowKey, origin: ReviewOrigin) -> ReviewLocateJob {
-    let foreground_cwd = state
-        .opened
-        .as_ref()
-        .and_then(|opened| opened.info.cwd.clone());
+    // The folder follows `/cd`; the snapshot has the one from when the session was opened.
+    let foreground_cwd = state.folder.cwd.clone().or_else(|| {
+        let opened = state.opened.as_ref()?;
+        opened.info.cwd.clone()
+    });
     // Roots come from folders the operator already holds. The gateway cwd is a
     // candidate to check against those roots, never a root of its own.
     let folders = vec![state.launch_folder.clone()];
@@ -27920,6 +28129,7 @@ impl ReviewLocateJob {
         use crate::review::{LinkInfoSource, LocateContext, Located, SessionInfoSource};
         let git = crate::worktree::GitRunner::from_env();
         let known = review_roots(&self.roots, &self.folders);
+        let known = crate::review::locate::with_their_repositories(&git, &known).await;
         let source = LinkInfoSource::new(self.home, self.profile);
         let ctx = LocateContext {
             git: &git,
@@ -27934,7 +28144,10 @@ impl ReviewLocateJob {
         if self.origin == ReviewOrigin::Changes
             && matches!(&located, Located::NotFound(text) if text == FLEET_NO_FOLDER)
         {
-            located = Located::NotFound(CHANGES_NO_FOLDER.to_owned());
+            located = Located::NotFound(match self.foreground {
+                Some((_, Some(cwd))) if !cwd.is_empty() => changes_outside_text(&cwd),
+                _ => CHANGES_NO_FOLDER.to_owned(),
+            });
         }
         let info = match &located {
             Located::Found(target) => match &target.session {
@@ -27955,6 +28168,9 @@ impl ReviewLocateJob {
 }
 
 #[cfg(test)]
+mod review_folder_tests;
+
+#[cfg(test)]
 mod review_cwd_trust_tests {
     use super::*;
 
@@ -27965,7 +28181,12 @@ mod review_cwd_trust_tests {
         state
             .review_repos
             .push(PathBuf::from("/operator/known-root"));
-        state.opened = Some(OpenedSession {
+        state.opened = Some(opened_session(cwd));
+        state
+    }
+
+    pub(super) fn opened_session(cwd: &str) -> OpenedSession {
+        OpenedSession {
             state: SessionState::empty(SessionId::new("session")),
             session_id: "session".into(),
             stored_session_id: "session".into(),
@@ -27985,8 +28206,7 @@ mod review_cwd_trust_tests {
                 replay_epoch: "epoch".into(),
                 last_sequence: 0,
             },
-        });
-        state
+        }
     }
 
     #[test]

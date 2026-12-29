@@ -176,6 +176,8 @@ pub struct SessionState {
     pub(crate) cells: Vec<Cell>,
     /// Cells pruned from the transcript. Their ids stay allocated.
     pub(crate) removed_cells: u64,
+    /// When each prompt and each reply was said. In a box, like `side`.
+    pub(super) times: Box<super::MessageTimes>,
     pub(crate) final_prefix: usize,
     pub(crate) turn: TurnState,
     pub(crate) turn_start: usize,
@@ -196,6 +198,8 @@ pub struct SessionState {
     pub(crate) had_reasoning: bool,
     /// Folder reported by the snapshot or session.info for subsequent tool starts.
     pub(crate) tool_folder: Option<String>,
+    /// Where Hermes runs the commands of the session, as the snapshot named it.
+    pub(crate) terminal_backend: Option<String>,
     pub(crate) tools: HashMap<String, usize>,
     pub(crate) prompts: HashMap<PromptKey, usize>,
     /// Hermes's name for the latest turn, when it was seen to start.
@@ -293,6 +297,12 @@ impl SessionState {
         self.failed_turn.as_ref().map(|(_, turn)| turn)
     }
 
+    /// Where Hermes runs the commands of this session, such as `local` or `docker`. `None` from a
+    /// gateway that does not say.
+    pub fn terminal_backend(&self) -> Option<&str> {
+        self.terminal_backend.as_deref()
+    }
+
     pub fn failure_notice_id(&self) -> Option<CellId> {
         self.failed_turn.as_ref().map(|(id, _)| *id)
     }
@@ -333,6 +343,7 @@ impl SessionState {
             session_id,
             cells: Vec::new(),
             removed_cells: 0,
+            times: Box::default(),
             final_prefix: 0,
             turn: TurnState::Idle,
             turn_start: 0,
@@ -347,6 +358,7 @@ impl SessionState {
             reasoning: None,
             had_reasoning: false,
             tool_folder: None,
+            terminal_backend: None,
             tools: HashMap::new(),
             prompts: HashMap::new(),
             turn_id: None,
@@ -929,6 +941,7 @@ impl SessionState {
         self.interrupted = false;
         self.connection_card = None;
         self.queue.on_reclaimed();
+        crate::queue::handed::stopped(self);
         self.submissions.clear();
         for cell in &mut self.cells {
             if let Cell::Prompt(prompt) = cell
@@ -978,8 +991,10 @@ impl SessionState {
         text: String,
         expanded_paste: Option<std::sync::Arc<str>>,
     ) {
+        let id = self.next_id();
+        self.times.note_prompt(id);
         self.cells.push(Cell::User(UserCell {
-            id: self.next_id(),
+            id,
             text,
             expanded_paste,
         }));
@@ -1088,6 +1103,7 @@ impl SessionState {
     pub(crate) fn begin_turn(&mut self) {
         self.seal_read_run();
         self.dismiss_failure();
+        self.times.reply_over();
         self.turn_id = None;
         self.suggestion = None;
         self.turn_started_ms = None;

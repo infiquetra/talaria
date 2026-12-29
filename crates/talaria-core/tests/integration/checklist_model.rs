@@ -276,3 +276,27 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn progress_leaves_out_what_was_cancelled() {
+    let progress = |todos: Vec<Value>| {
+        let list = Checklist::from_state(&TodoState { revision: 1, todos });
+        list.progress().map(|at| {
+            let current = at.current.map(str::to_owned);
+            (at.done, at.total, current)
+        })
+    };
+    let step = |id: &str, status: &str| json!({"id": id, "content": format!("Step {id}"), "status": status});
+    assert_eq!(
+        progress(vec![
+            step("1", "completed"),
+            step("2", "cancelled"),
+            step("3", "in_progress"),
+            step("4", "pending"),
+        ]),
+        Some((1, 3, Some("Step 3".to_owned())))
+    );
+    assert_eq!(progress(vec![step("1", "completed")]), Some((1, 1, None)));
+    assert_eq!(progress(vec![step("1", "cancelled")]), None);
+    assert_eq!(progress(Vec::new()), None);
+}

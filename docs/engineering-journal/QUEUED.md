@@ -10,11 +10,9 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. Time of each message, one line for repeated tool calls, task lists in the background
+#### I-131. One line for repeated tool calls
 
-- **Time of a message** in the transcript view. Hermes sends `timestamp` with each stored message; Talaria drops it. M.
 - **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
-- **Task progress of a session in the fleet view's peek.** The data is there and nothing draws it. S.
 
 The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
@@ -29,18 +27,6 @@ After a restart Hermes first runs what was queued. If Talaria attaches in the sh
 stored its prompt, `session.resume` has the prompt only as a row of `pending` with the status `started`. The conversation then shows
 the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
 when no message has its `input_id`. S.
-
-#### I-029. Stage or discard one hunk in `/changes`
-
-Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
-
-#### I-143. Folder names after `/cd`
-
-Tab completes a folder. S to M.
-
-#### I-091. Open the instruction files of a session in your editor
-
-Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
 
 #### I-036. Mark what finished while Talaria was closed
 
@@ -58,20 +44,9 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-056. Cost of other sessions, steering from the fleet view, alerts for background work
+#### I-058. Open a session in a new Zellij pane
 
-- Cost of sessions that this Talaria did not open (`GET /api/sessions`). S.
-- Steer a running session from the fleet view. A reply only queues today. S.
-- An alert when a background process or a `/bg` task ends. The signal exists and is dropped. S.
-
-#### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
-
-Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
-
-#### I-151. Worktrees from another branch or a pull request
-
-`--base`, a notice when submodule folders are empty, and a warning when the terminal backend can't work in the worktree. S each.
-Isolation inside a remote backend [waits for Hermes](#i-151-a-worktree-inside-a-remote-backend).
+Off unless chosen. S.
 
 #### I-050. Zellij: an automatic test of the full-screen workspace
 
@@ -112,21 +87,12 @@ hooks. M.
 
 ### Workflows and swarms
 
-#### I-159. Post the findings of a review on its pull request
-
-One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
-
 #### The keys below the list of runs
 
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
 names the bound keys. S.
 
 ### Records and tests
-
-#### Record a `session.resume` fixture after the tool-diff turn
-
-I-106. No recording shows how Hermes answers `session.resume` after a turn that edited a file. The test uses a reply written by
-hand. Record it with a scripted model and compare it with `fixtures/frames/tool-diff.jsonl`. S.
 
 #### I-130. Comments that call finished code a stub
 

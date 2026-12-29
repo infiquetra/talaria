@@ -367,7 +367,8 @@ pub struct FleetRow {
     pub unlisted: bool,
     /// Activity text from an owner.
     pub activity: Option<String>,
-    /// Usage cost from an owner. List calls do not carry a cost.
+    /// What the session has cost, when Hermes knows it: from an owner or from the list of the
+    /// dashboard.
     pub cost_usd: Option<f64>,
     /// The backend that owns this row.
     pub backend: super::FleetBackend,
@@ -408,6 +409,8 @@ pub struct RowContext {
     /// last activity plus the configured wait. `None` when the last activity is unknown or the
     /// quiet mark is turned off.
     pub quiet_at: Option<f64>,
+    /// A plan pays for the session, so it has no number in `cost_usd`.
+    pub cost_included: bool,
 }
 
 /// A string field. Missing or null is empty; another type is malformed.

@@ -25,4 +25,5 @@ pub use request::{
 };
 pub use service::{
     Busy, CancelToken, LaunchFleet, LaunchNotice, LaunchService, Stage, compare_cwd, run_launch,
+    run_launch_from,
 };

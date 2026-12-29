@@ -1128,6 +1128,169 @@ fn recalled_draft_keeps_the_palette_closed_until_edited() {
     assert_eq!(state.draft, "/version");
 }
 
+fn folders(texts: &[&str]) -> talaria_core::commands::folders::FolderListing {
+    use talaria_core::commands::folders::{FolderListing, Offer};
+    let offers = texts.iter().map(|text| Offer::Text((*text).to_owned()));
+    FolderListing::new(offers.collect(), false)
+}
+
+/// The request for folders among these effects.
+fn folder_request(effects: &[PaletteEffect]) -> Option<(u64, String)> {
+    effects.iter().find_map(|effect| match effect {
+        PaletteEffect::RequestFolders {
+            request_id, typed, ..
+        } => Some((*request_id, typed.clone())),
+        _ => None,
+    })
+}
+
+/// Type `text` and answer its look with `texts`.
+fn list_folders(world: &World, state: &mut PaletteState, text: &str, texts: &[&str]) {
+    let effects = world.apply(state, draft(text, text.len()));
+    let (request_id, _) = folder_request(&effects).expect("a look for folders");
+    let listing = folders(texts);
+    let _ = world.apply(
+        state,
+        PaletteInput::FoldersArrived {
+            request_id,
+            listing,
+        },
+    );
+}
+
+fn folder_rows(state: &PaletteState) -> Vec<&str> {
+    let rows = state.rows.iter();
+    rows.filter(|row| row.kind == RowKind::Folder)
+        .map(|row| row.name.as_str())
+        .collect()
+}
+
+#[test]
+fn cd_asks_for_folders_and_no_other_command_does() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    for (text, typed) in [("/cd ", ""), ("/cd  my fo", "my fo"), ("/CD ~/", "~/")] {
+        let effects = world.apply(&mut state, draft(text, text.len()));
+        assert_eq!(folder_request(&effects).unwrap().1, typed);
+        let sent =
+            |effect: &PaletteEffect| matches!(effect, PaletteEffect::RequestCompletion { .. });
+        assert!(
+            !effects.iter().any(sent),
+            "Hermes is not asked: {effects:?}"
+        );
+    }
+    for text in ["/cd", "/copy ", "/plan docs", "cd docs", "/cd a\nb"] {
+        let effects = world.apply(&mut state, draft(text, text.len()));
+        assert_eq!(folder_request(&effects), None, "{text:?}");
+        assert_eq!(state.folders, None);
+    }
+}
+
+#[test]
+fn no_folder_is_marked_by_itself_and_enter_moves_to_what_is_typed() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    list_folders(&world, &mut state, "/cd do", &["docs/", "downloads/"]);
+    assert_eq!(folder_rows(&state), ["docs/", "downloads/"]);
+    assert!(state.selected_row().is_none());
+    let effects = world.apply(&mut state, PaletteInput::Enter);
+    assert!(effects.contains(&PaletteEffect::Run {
+        line: "/cd do".into()
+    }));
+}
+
+#[test]
+fn a_chosen_folder_fills_the_line_and_the_next_enter_moves() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    list_folders(&world, &mut state, "/cd ", &["docs/", "my folder/"]);
+    let _ = world.apply(&mut state, PaletteInput::Prev);
+    let filled = "/cd my folder/";
+    assert_eq!(
+        world.apply(&mut state, PaletteInput::Enter),
+        [PaletteEffect::ReplaceDraft {
+            text: filled.into()
+        }]
+    );
+    list_folders(&world, &mut state, filled, &["my folder/deep/"]);
+    let effects = world.apply(&mut state, PaletteInput::Enter);
+    assert!(effects.contains(&PaletteEffect::Run {
+        line: filled.into()
+    }));
+}
+
+#[test]
+fn tab_takes_one_match_whole_and_of_several_what_they_share() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    list_folders(&world, &mut state, "/cd d", &["docs/", "documents/"]);
+    let tab = |state: &mut PaletteState| world.apply(state, PaletteInput::Accept);
+    assert_eq!(
+        tab(&mut state),
+        [PaletteEffect::ReplaceDraft {
+            text: "/cd doc".into()
+        }]
+    );
+    list_folders(&world, &mut state, "/cd doc", &["docs/", "documents/"]);
+    assert_eq!(tab(&mut state), []);
+    list_folders(&world, &mut state, "/cd docs", &["docs/"]);
+    assert_eq!(
+        tab(&mut state),
+        [PaletteEffect::ReplaceDraft {
+            text: "/cd docs/".into()
+        }]
+    );
+}
+
+#[test]
+fn a_tab_before_the_answer_counts_when_the_answer_comes_for_the_same_line() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    let arrive = |state: &mut PaletteState, request_id| {
+        let listing = folders(&["docs/"]);
+        world.apply(
+            state,
+            PaletteInput::FoldersArrived {
+                request_id,
+                listing,
+            },
+        )
+    };
+    let effects = world.apply(&mut state, draft("/cd d", 5));
+    let (first, _) = folder_request(&effects).unwrap();
+    assert_eq!(world.apply(&mut state, PaletteInput::Accept), []);
+    assert_eq!(
+        arrive(&mut state, first),
+        [PaletteEffect::ReplaceDraft {
+            text: "/cd docs/".into()
+        }]
+    );
+
+    let effects = world.apply(&mut state, draft("/cd do", 6));
+    let (second, _) = folder_request(&effects).unwrap();
+    let _ = world.apply(&mut state, PaletteInput::Accept);
+    let effects = world.apply(&mut state, draft("/cd dow", 7));
+    let (third, _) = folder_request(&effects).unwrap();
+    assert_eq!(arrive(&mut state, second), [], "an answer that is too late");
+    assert_eq!(folder_rows(&state), Vec::<&str>::new());
+    assert_eq!(arrive(&mut state, third), [PaletteEffect::Redraw]);
+}
+
+#[test]
+fn a_late_answer_opens_no_list_again() {
+    let world = World::bare();
+    let mut state = PaletteState::closed();
+    let effects = world.apply(&mut state, draft("/cd d", 5));
+    let (request_id, _) = folder_request(&effects).unwrap();
+    let _ = world.apply(&mut state, PaletteInput::Escape);
+    let late = PaletteInput::FoldersArrived {
+        request_id,
+        listing: folders(&["docs/"]),
+    };
+    assert_eq!(world.apply(&mut state, late), []);
+    assert!(!state.open && state.rows.is_empty());
+}
+
 /// Some commands as Hermes v1.1.1 lists them: `slash_exec` says whether its gateway runs one.
 /// `/older` stands for a gateway that says nothing about it.
 fn gateway_catalog() -> CommandCatalog {

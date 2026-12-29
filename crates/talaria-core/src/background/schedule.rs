@@ -31,7 +31,7 @@ impl BackgroundWork {
         }
     }
 
-    fn poll_interval(&self) -> Option<u64> {
+    pub(super) fn poll_interval(&self) -> Option<u64> {
         if !self.foreground || matches!(self.list_state, ListState::Stopped { .. }) {
             return None;
         }

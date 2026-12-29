@@ -39,6 +39,280 @@ can be in two messages of one conversation, and then nothing would be found.
 
 **Revisit when.** The route names the folder, or says which rows are relaxed.
 
+### A steer is handed over until the turn takes a step, and unread words come back
+
+**Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more
+([measured](LEARNINGS.md#2026-12-29--hermes-answers-queued-to-a-steer-and-what-then-happens-to-it-depends-on-the-turn)). So Talaria says "handed over", keeps
+the words and watches the turn ([`handed.rs`](../../crates/talaria-core/src/queue/handed.rs)). One rule holds for the composer
+(Alt+K, `/steer`) and for the fleet view.
+
+- **Read** is what follows a new request: a text, a thought or the next tool call. A tool result or `agent.step` after the words
+  shows that request, and Hermes puts the words into it. The stored row of the steer with its `submission_id` says it too.
+- **A text without a new request is no step.** It answers a request that was on its way before the words. The very first request of
+  a turn doesn't count either: Hermes had built it before.
+- **Words for the last answer** go into one more request that Hermes adds. Talaria can't prevent that, and must not give them back,
+  or they would be sent twice.
+- **Unread** is everything else when the turn ends. The words come back: into the reply line, in front of what stands there, or
+  into an empty draft, with the full text in a notice. Enter sends them as a new prompt.
+
+**Talaria sends nothing by itself.** A prompt starts a turn and costs money, and after the end of a turn the words may no longer fit.
+
+**The remaining doubt goes to the person.** Between a tool result and the text that follows, a turn can end by a stop
+after the agent has read the words. They then come back although they were read. The other way round words would be lost. After a stop
+during a tool, Hermes keeps the words in the conversation, so with Enter the next request has them twice: once as a remark, once as the
+prompt. The person decides that; without Enter nothing would act on them.
+
+**Without an answer** the words stay in the line, and the same words can't be steered a second time.
+
+**The older rule of the composer stays**: a steer that Hermes refuses because the turn is over is queued as the next prompt, because
+the person pressed the key in the conversation where they see it run. The fleet view only leaves the words in the line.
+
+**Revisit when** Hermes says in an event that a steer was read or dropped.
+
+### A cost in the fleet is shown only when Hermes stands by it
+
+**Decision.** A session that Talaria has open reports its own cost. Every other row takes it from `GET /api/sessions` of the dashboard,
+because no form of `session.list` has it. [`cost.rs`](../../crates/talaria-core/src/fleet/cost.rs) holds the rules.
+
+- **A sum counts only with a status or a source**, as in Hermes itself. A route without prices has the sum `0.0` and no status,
+  and after a change from a priced to an unpriced model the sum lacks a part and the status is `unknown`. Both stay empty.
+- **`included` shows `incl.`**, or the sum when an earlier part of the session had a price.
+- **The number of the session itself wins** over a list that was asked for before it, and over a smaller one: a cost only grows.
+- **No timer.** The list is read when the view opens and one second after a turn in it has ended, so ends close together are one read.
+  No session is attached for a number.
+
+**A gateway without the route or the fields** shows the view as before, without a notice, and isn't asked again until the view opens anew.
+
+**Known gap.** The list has the 100 sessions that were active last. An older live session stays empty.
+
+**Revisit when** `session.list` or an event has the cost.
+
+### One end of background work gives one alert
+
+**Decision.** A process that ends is seen twice: in the list that Talaria reads every five seconds, and in the turn that Hermes starts
+to report it. The alert for the process wins, because it says what happened.
+[`ends.rs`](../../crates/talaria-core/src/background/ends.rs) holds the rules.
+
+- **List first.** The process alerts, and the end of the turn that names it does not.
+- **Turn first.** Its alert waits for the list. The process then alerts for both. If its end earns no alert, for example because
+  `failed` is in no list, the waiting one goes out.
+- **The turn asks something.** That always alerts.
+- **An alert that the shared limit drops** was no alert, so the turn still gives one.
+
+**What is news.** An end that is seen while the list is read, or one of the last minute after a gap. The first list of a session only
+says what was over before. A process that the person or anyone else stopped is never news.
+
+**The text** has the program and one plain word after it. A command line can hold keys, addresses and names, and a desktop notification
+is readable for everybody who sees the screen.
+
+**Known gap.** Hermes names the process in the turn, and the fleet doesn't see that text. Who leaves the session between the two can
+get both alerts.
+
+**Revisit when** Hermes sends the end of a process as an event.
+
+### Silence needs a report that the window is in front
+
+**Decision.** With `[notifications] when = "unfocused"` an alert is dropped only when the last thing that the terminal said is that its
+window is in front. Without a report, alerts come. A person who hears one too many has lost nothing; one who hears none can wait for hours.
+
+- **After Ctrl+Z, an editor or a stop** the last report no longer counts. An editor can have its own window, and nothing was
+  reported meanwhile.
+- **A dropped alert leaves the shared limit alone**, so it can't hold back the next one.
+- **The reports are on only with the setting.** They end before another program has the terminal, at the end and in the panic hook, so no
+  `[I` reaches a shell. A process that is killed with signal 9 can't clean up; this holds for every mode.
+
+**The risk stays with the person** and is in the description of the setting: a window can be in front of an empty chair.
+
+### A message shows a time that is true, or none
+
+Hermes stores a time with each message and sends none with a live event. Talaria dropped the stored one, and a stored time of the wrong
+type kept the whole session from opening.
+
+**Decision.** The transcript view shows a time beside each prompt and each reply. Which one depends on where Talaria knows it from:
+
+| When | A prompt | A reply |
+| --- | --- | --- |
+| Live | When it was sent. If it waited behind a turn, when its own turn began. | When its first words arrived. |
+| After a gap, a rewind, or a switch to another session and back | The same as before. | The same as before. |
+| After an opening | What Hermes stored: the beginning of the turn. | What Hermes stored: the end of the reply. |
+
+1. **A live time stays while this Talaria runs.** When a session is read again, each stored message is paired with the one that was shown:
+   first by the stored time that is known already, then by the text and the nearest time, then by the place in a turn of which the other
+   half is known. A pair keeps the live time. A message without a partner shows what Hermes stored.
+2. **None instead of a wrong one.** A message has no time if Hermes stored none, if the stored one is not a number, not after 1970, after
+   2100 or more than an hour ahead of this computer, if its event was replayed after a gap, or if the reply was already running when the
+   session was opened. The time of the opening is never used.
+3. **One bad row costs its own time only.** The generated type reads a time of the wrong type as absent
+   (`LENIENT_TIME_STRUCTS` in the generator).
+4. **The core has no clock.** The application gives it the time of arrival with each event, and it serves for that event only
+   ([`times.rs`](../../crates/talaria-core/src/session/times.rs)). The times are kept beside the messages and not in them, so nothing that
+   copies, exports, searches or prints a message can pick one up.
+5. **The time is painted over the row and is not part of the text.** At 75 columns and more the text gets seven columns less. Below that
+   the time stands in the row of the name, which has the room, so no text is laid out in fewer columns
+   ([`times.rs`](../../crates/talaria-tui/src/pager/times.rs) of the pager).
+6. **The zone is read from the system's own files**, each time the view opens ([`local_zone.rs`](../../crates/talaria-app/src/local_zone.rs)).
+   If it can't be read, no times are shown: a time in UTC would look like a local one.
+
+**Measured.** 4,000 stored messages, 400 keys and frames, an unoptimised build on a busy machine, medians of two rounds. A key took 0.49 and
+0.56 ms at 60 columns before and 0.63 and 0.64 ms with times; at 120 columns 0.58 and 0.73 before, 0.54 and 0.56 with times. The frame after it
+took 1.28 and 1.37 ms before and 1.46 and 1.49 with times at 60 columns, 1.76 and 2.09 before and 2.11 and 2.25 at 120. The `pager` benchmark
+has a row for it.
+
+**Rejected.** The time of the last word for a live reply, so that it is the same after an opening: it would change while the reply is
+written, and stand still at a wrong value when the link is lost. The time of arrival for what is replayed after a gap: it can be many
+minutes late. A crate for time zones: the rules that are needed are small, and the files are there.
+
+**Known limits.** A reply that began during a gap has no time until the session is opened anew. A look at another session from the fleet
+view shows no times.
+
+**Revisit when.** Hermes sends a time with its live events, or stores when a reply began.
+
+### Nothing is posted at GitHub without a typed yes, and a run is posted once
+
+**Decision.** `talaria workflow post-review` puts the findings of a review on its pull request as one review of the kind `COMMENT`
+([`post.rs`](../../crates/talaria-app/src/review/post.rs)). It shows the pull request, the account and the text, and asks for the word
+`yes` in a terminal. There is no option that skips the question, no key in the interface that posts, and no way for a workflow to post:
+models wrote the text after they had read foreign code, and other people get it by mail.
+
+**Which pull request.** The name of a branch is not enough, because a fork can have the same one. The reviewed commit has to be the newest
+one of exactly one open pull request, in the repository of the folder that the run was started in; `GH_REPO` does not count. This is
+asked again after the yes.
+
+**Once.** The note `posted-review.json` in the folder of the run says that the request goes, and it is on the disk before that. After an
+answer in the 400s it is taken back, since GitHub has refused. After every other end nobody knows, and Talaria does not send again: the
+next call looks for the id of the run, the account and the commit in the reviews of the pull request.
+
+**The words of models stand only in code.** GitHub calls people and links issues in ordinary text, and neither a backslash nor `&#64;`
+stops that. In a code span or block it does not. So a text of a model goes nowhere else, and the marks around it are longer than any in
+it. Hidden characters go first, then what looks like a key, then paths outside the repository.
+
+**Rejected.** `--yes`; posting after a review by itself; escaping each character, which is hard to read in the preview; `gh pr review`,
+which has no comments at lines.
+
+**Revisit when.** People want to choose single findings, or to edit the text before it goes.
+
+### A hunk is discarded only when every other byte of the file stays
+
+**Decision.** A discard of a hunk writes into the file itself, from the first byte that differs, after the file was compared with what the
+person saw. It is refused, with the reason, when
+
+- the file or the index differs from what was read, also when that happened while the question was open;
+- the bytes in the folder are not the bytes in Git: a filter, an encoding or `autocrlf` stands between them;
+- the file has a second name, is a link, or is reached through one.
+
+`git checkout -p` does all of these, and writes the whole file anew. There it takes other line ends, another mode and a broken hard
+link along. A discard cannot be taken back, so a doubt means: do nothing.
+
+**What is left.** Between the last comparison and the first byte written nothing else runs, but a program that writes the file in that
+moment is not seen. So the bytes from before are kept in the folder of Git while the file is written, and their place is named when
+the file is not what it should be afterwards.
+
+**The question takes no key in its first quarter of a second,** and a second X counts only when some time has passed since the key
+before it. A terminal sends a held key as many presses, so without this a held X asked and answered. This holds for whole files too.
+
+**Revisit when.** Talaria gets an undo for a discard.
+
+### A hunk is one of two diffs, and it is told apart by everything that was read
+
+**Decision.** The diff of a file with uncommitted changes is read as two: `HEAD` to index, and index to file
+([`hunks.rs`](../../crates/talaria-app/src/review/hunks.rs)). A key acts on "hunk number n of this side" together with both diffs as the
+person saw them. Before anything changes, both are read again, and any difference means: do nothing, say so, show the new diff. The
+names of the contents are in the diffs (`--full-index`), so equal diffs mean equal contents.
+
+**The new content is made in memory.** Nothing goes through `git apply`. All hunks of a side have to give exactly the bytes that Git has;
+otherwise no hunk is offered, and the whole file can still be staged. The bytes of the diff are never turned into text and back. The
+new index entry is written into Git's own `index.lock`, which Talaria holds from before the comparison, and takes effect by a rename.
+
+**Only a plain change of one regular file has hunks.** New, deleted, renamed, conflicted, binary and very long files, changed modes, links
+and submodules have the actions of the whole file, with one sentence why.
+
+**The list.** Space on a file that is staged in part stages the rest. It unstaged the file before, which threw the choice of hunks away
+without a word. An action on all files says how many such choices it ended.
+
+**Rejected.** One diff against `HEAD`: its hunks do not fit the index, and it cannot show both sides of one line. `git apply --cached`:
+it looks for a hunk that has moved, and the person's configuration changes what it does.
+
+**Revisit when.** Somebody wants to split a hunk or to choose single lines.
+
+### `/changes` follows the folder that the session works in, inside the repositories of the launch folder
+
+**Decision.** `/changes` opens the folder of the last `/cd`, and else the one that the session was opened with. A record of a worktree
+counts only while the session works in that worktree. The repositories that may be reviewed are those of the launch folder: its checkout
+and, when it is a linked worktree, the main checkout ([`locate.rs`](../../crates/talaria-app/src/review/locate.rs)).
+
+**Why the main checkout as well.** `talaria -w` starts in a worktree, so the launch folder and its checkout were not in the list of
+repositories, and nothing opened. Git has to name the two as each other's, so a `.git` file that points into a strange repository opens
+nothing. A folder that Hermes reports and that is in none of them stays closed, and `/changes` says which folder that is.
+
+**Rejected.** Trusting the folder that Hermes reports; it can be any folder, and Git runs what a repository's configuration names.
+
+**Revisit when.** A session can work in several repositories at once.
+
+### An instruction file opens without a question only when three sides agree
+
+**Decision.** `/instructions` opens a file at once only if Hermes named it for this session, its own name is one that Hermes gives to
+instruction files, and the disk shows a regular file, no link, in the project or directly in the folder of this Hermes profile
+([`instructions.rs`](../../crates/talaria-app/src/instructions.rs)). For everything else a question shows the whole path, for a link the
+path it leads to. A key file (`.env`, `auth.json`, `.ssh/…` and the others that Hermes keeps from its own tools) never opens, by its
+own name or behind a link.
+
+- The path comes from a program that reads other people's repositories. `AGENTS.md` can be a link to anything.
+- The project ends at the Git repository. If that holds the person's whole home, only the session's own folder counts.
+- The file is looked at again just before the editor starts, and it must be the same one. It is the last argument of the editor,
+  and no shell reads it.
+- A yes counts only while the whole path fits on the screen.
+- `AGENTS.md` is made by the editor, not by Talaria. A person who closes the editor without saving has no empty file.
+
+**What a recording keeps.** The label and the state of each file. The path is taken out of the answer of `session.context_breakdown`
+before it is recorded, and a frame with the question in it is withheld whole, as with approval rules. A stand-in in one part of a frame
+would need a second drawing of each frame.
+
+**Rejected.** An editor inside Talaria. Reading the file to show it: then its content would be on the screen and in a recording. Rows
+for the files in the block of `/context`: that block is part of the conversation and has no selection.
+
+**Revisit when** Hermes reads changed instruction files in a running session.
+
+### A worktree with a pull request gets nothing that belongs to the person
+
+**Decision.** `--base` names a branch of `origin` or a pull request, and nothing else
+([`base.rs`](../../crates/talaria-app/src/worktree/base.rs)). Every way to write a pull request (`#7`, `pull/7/head`,
+`refs/pull/7/head`, its address) becomes the same value, and a tree that starts there
+
+- gets nothing from `.worktreeinclude`: no copies of keys and no links into the own checkout,
+- is on a new `talaria/…` branch without an upstream, so a push can't go to the pull request by accident,
+- is made without Git hooks: a `post-checkout` hook that installs packages would run what that code says, and one that links keys
+  would bring them there,
+- says that the code is somebody else's and that its instruction files steer the agent.
+
+Any other text that begins with `refs/` is refused, so no second spelling gets round these rules. An address counts only when it is of
+the repository of `origin`.
+
+**Git's answer decides.** If `origin` answered and does not have the branch, the start fails, also when an old copy is here; the line
+names the copy. The copy is used only when `origin` could not be reached. A pull request has no copy, so then it is refused. All of
+this happens before a folder, a branch or a session is made.
+
+**Rejected.** `gh pr checkout`: it needs a sign-in, and it sets the upstream. A question before the start: a script can't answer it, and
+the person has just named the pull request. Fetching submodules: their addresses come from the code that was checked out.
+
+**Revisit when** Hermes can start a session that reads no instruction files of its folder.
+
+### A folder after `/cd` is completed only when it arrives unchanged
+
+**Decision.** The list after `/cd` reads the disk on a thread of its own. A new letter replaces the look that waits, at most 50,000 names
+or two seconds of a folder are read, and an answer counts only for the text it was asked for. Each name goes through the parser of
+`/cd` before it is listed. One that would come back as something else (`-`, `~x`, a space at the end, a control character) is
+left out. No row is marked by itself: Enter moves to what is typed, and a row that the arrow keys chose fills the line first.
+
+- A network folder can hang for minutes, and a system call can't be stopped. So a hanging look keeps its thread, and at most a few
+  threads can hang; typing never waits for one.
+- A Tab that was pressed before the answer counts when it comes, but only for the same line.
+- On a remote gateway nothing is read. This disk has other folders than that machine.
+
+**Rejected.** Quotes or backslashes in the completed line: `/cd` takes the text as it is, so they would become part of the name. The
+completion of Hermes (`complete.path`): it lists files too, and it answers for the folder of the gateway.
+
+**Revisit when** Hermes completes folders for a session on another machine.
+
 ### A prompt that waits for Hermes is sent at most once, and its id decides it
 
 A restart of Hermes takes 20 to 40 seconds. A prompt that was sent in that time came back as "Hermes refused the prompt
@@ -4526,7 +4800,7 @@ Soul writes require a fresh comparison; conflicting edits remain in memory for e
 
 ### The review is local git and gh, behind fixed names and guards
 
-**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
+**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file, and since 2026-12-29 on [one hunk](#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays), after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
 
 **Rationale.** Hermes has no git method and its Desktop does this work in the client. Draft-only, never-forced pushes and per-file discard keep every action recoverable or confirmed. Disabling filters would break Git LFS, and hooks and signing are the operator's own commit; a session's agent can write the repository's config, so that is recorded as an accepted risk, and the commit editor shows how many hooks are active.
 
@@ -5108,6 +5382,9 @@ and cannot tell a missing field from a zero reading.
 reads from raw JSON, or more than one session is driven at once (P3-01).
 
 ### The resume snapshot in the P1-05 tests is built from the contract, not from a recording
+
+> Since 2026-12-29 there is a recording as well, `fixtures/frames/edit-and-resume.jsonl`. The file described here stays for its approval
+> prompt, which the recording doesn't have.
 
 **Decision.** `crates/talaria-core/tests/data/resume_snapshot.jsonl` is a version 3 frame log whose
 `session.resume` result is a `CanonicalSnapshot` filled by hand. The rows are the wire example in

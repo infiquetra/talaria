@@ -6,15 +6,31 @@
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
-[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
-[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
+[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged), for
+[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
+for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
+[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
+[the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
-stand below the titles, each with the line that it was found in. The other parts of I-131 stay in
-[QUEUED.md](QUEUED.md#i-131-time-of-each-message-one-line-for-repeated-tool-calls-task-lists-in-the-background).
+stand below the titles, each with the line that it was found in. What is left of I-131 stays in [QUEUED.md](QUEUED.md#can-be-built-now).
+
+### I-029. Stage or discard one hunk in `/changes`
+
+A person [stages](../terminal-ui.md#stage-a-single-hunk) and [discards](../terminal-ui.md#discard-a-single-hunk) single hunks.
+DECISIONS.md has [how a hunk is told apart](DECISIONS.md#a-hunk-is-one-of-two-diffs-and-it-is-told-apart-by-everything-that-was-read)
+and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays). `/changes` also opens
+[the folder that the session works in](DECISIONS.md#changes-follows-the-folder-that-the-session-works-in-inside-the-repositories-of-the-launch-folder).
+
+### I-159. Post the findings of a review on its pull request
+
+[`talaria workflow post-review`](../workflows/builtins.md#post-the-findings-on-a-pull-request) shows the text and posts it as one comment
+review after a typed yes. DECISIONS.md has
+[the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
 
 ### I-149. A prompt typed while Hermes restarts
 
@@ -33,6 +49,17 @@ others. `/new` starts a new session as `/clear` does.
 [A queued prompt of another program names it](../terminal-ui.md). When it was queued still
 [waits for Hermes](QUEUED.md#i-152-when-a-row-was-queued).
 
+### I-131, a part. The time of each message
+
+[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. The other parts of
+I-131 stay in [QUEUED.md](QUEUED.md#can-be-built-now).
+
+### I-106. A recording of `session.resume` after a turn that edited a file
+
+`fixtures/frames/edit-and-resume.jsonl`, from stock Hermes v1.1.1 with a scripted model. The scenario `edit-and-resume` of
+`record-fixture` makes it again. `a_reopened_session_looks_like_the_live_one_except_for_these_differences` compares both views of the
+session and names what differs.
+
 ### A resize that comes together with a key
 
 The reader of keys compares the size itself, so a change is on the screen also when the event library did not report it.
@@ -42,6 +69,45 @@ The reader of keys compares the size itself, so a change is on the screen also w
 [Shift+X and Shift+A](../terminal-ui.md#end-or-archive-a-session) in `/resume` and `/fleet`, each after one question. The archived
 conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
 end while a turn runs, and the turn goes on. So Talaria stops the turn first.
+
+### Part of I-056. Steer a running session from the fleet view
+
+[Alt+K in the reply line](../terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). The entry did not know that Hermes also
+accepts words that a stopped turn never reads. They [come back now](DECISIONS.md#a-steer-is-handed-over-until-the-turn-takes-a-step-and-unread-words-come-back),
+also those of the composer's own steer.
+
+### The last point of I-131. Task progress of a session in the peek
+
+[One line under the title](../terminal-ui.md#how-far-a-session-is). It is drawn only when every other row of the peek has its place.
+
+### Part of I-056. Cost of sessions that this Talaria did not open
+
+[A column of the fleet view](../terminal-ui.md#what-the-sessions-have-cost), filled from
+[the list of the dashboard](DECISIONS.md#a-cost-in-the-fleet-is-shown-only-when-hermes-stands-by-it).
+
+### The rest of I-056. An alert when background work ends
+
+[By the lists of `[notifications]`](../configuration.md#notifications). The signal was there and nobody took it. The work was in
+[one alert for one end](DECISIONS.md#one-end-of-background-work-gives-one-alert).
+
+### Part of I-058. Alert only while the window is not in front
+
+[`[notifications] when = "unfocused"`](../configuration.md#notifications). Until the terminal says where its window is,
+[alerts come as before](DECISIONS.md#silence-needs-a-report-that-the-window-is-in-front).
+### I-143. Folder names after `/cd`
+
+[The folders that fit](../terminal-ui.md#folder-names-after-cd) stand in the list while you type. Tab completes one, Enter moves to
+what is typed. `/add-dir`, the other half of the entry, still waits for Hermes.
+
+### I-151. Worktrees from another branch or a pull request
+
+[`--base`](../guide.md#start-from-another-branch-or-a-pull-request) for `-w` and `--bg -w`, a notice for empty submodules, and a
+warning when the commands of the session can't reach the worktree. Isolation inside a remote backend still waits for Hermes.
+
+### I-091. Open the instruction files of a session in your editor
+
+[`/instructions`](../terminal-ui.md#instruction-files) lists them with what Hermes did with each, and Enter opens one. `/context` names the
+command. The entry said nothing about recordings: they held the full path of each file, and no longer do.
 
 ## Outcomes of 2026-12-28
 

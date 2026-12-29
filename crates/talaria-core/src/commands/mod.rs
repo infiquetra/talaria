@@ -4,6 +4,7 @@
 
 pub mod catalog;
 pub mod choice;
+pub mod folders;
 pub mod local;
 pub mod outcome;
 pub mod palette;

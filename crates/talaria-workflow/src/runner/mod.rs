@@ -6,6 +6,7 @@ pub mod control;
 pub mod evidence;
 pub mod execute;
 pub(crate) mod files;
+mod finished;
 mod joined_work;
 pub(crate) mod leftover;
 #[cfg(feature = "mock")]
@@ -37,6 +38,7 @@ pub use execute::{
 };
 #[cfg(feature = "mock")]
 pub use execute::{run_new_with_services, run_resume_with_services};
+pub use finished::{FinishedError, FinishedRun, finished_run};
 pub use joined_work::{FindFailing, JoinedWork, NotInIt, WorkCheck};
 pub use leftover::CallEnding;
 pub use notes::{Left, NoteError, Taken, leave_note, leave_note_in};

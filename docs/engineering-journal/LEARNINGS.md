@@ -31,6 +31,112 @@ of a token without the prefix that it is known by.
 **Generalizable rule.** Look for secrets in the text as it was before somebody added to it or cut it. Where that is gone, treat the ends as
 unknown.
 
+## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
+while the last answer was written got the same `{"status": "queued"}`, and 0.1 s after that answer Hermes made one more request with the
+words as a row of the user, inside the same turn. In a recording of the frames that request shows only as `message.interim` with an empty
+text and `agent.step` with `iteration: 1`; then a new segment of `message.delta` follows, and one `message.complete` for both answers. The
+first version of this feature gave the words back at that end, and Enter sent them a second time. A steer in a turn that was then stopped
+was in no request. `a_request_that_hermes_adds_behind_the_answer_has_the_words` in
+[`queue_handed.rs`](../../crates/talaria-core/tests/integration/queue_handed.rs) holds the recorded order.
+
+**Mechanism.** Hermes keeps a steer beside the running turn. It adds it behind the last tool result before the next request
+(`agent/turn_iteration_prep.py`), sends `agent.step` just before that, and makes what is left at the end its next turn
+(`_merge_leftover_steer` in `gateway/run_busy.py`), except after a stop by the person, when it drops it.
+
+**Generalizable rule.** An acknowledgement says who holds the message, not who has read it. Keep the words until something happens that
+is only possible after they were read, and record the real frames before deciding what that something is.
+
+## 2026-12-29 — A cost of `0.0` in the session list of Hermes can mean "no price known"
+
+**Evidence.** Stock Hermes v1.1.1, `GET /api/sessions?order=recent&limit=100`. A session on a route without prices has
+`estimated_cost_usd: 0.0` with `cost_status: null`. A session that went from a priced to an unpriced model has the sum of the first part
+with `cost_status: "unknown"`. A plan has `0.0`, `included` and the source `none`.
+`only_a_sum_with_a_status_or_a_source_is_a_number` in
+[`fleet_cost.rs`](../../crates/talaria-core/tests/integration/fleet_cost.rs) holds these cases.
+
+**Mechanism.** One row has one sum over all models and the status of the last one.
+
+**Generalizable rule.** Read a number together with the field that says how it came about. Without that field, a zero is not a
+measurement.
+
+## 2026-12-29 — The end of a process and the turn that reports it come in either order
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A process that ended was in `process.list` after 0.02 to 0.06 s. With
+`notify_on_complete`, a turn that reports it began about 3.3 s later. Talaria reads the list every 5 s, so it can see the whole turn before the end.
+A stopped process has `completion_reason: "killed"`, no turn, and no word of who stopped it. A `/bg` task that the provider refused
+comes back as an ordinary answer.
+`one_end_gives_one_alert_in_either_order` in
+[`background_ends.rs`](../../crates/talaria-core/tests/integration/background_ends.rs) and the tests of
+[`work_ends.rs`](../../crates/talaria-app/src/app/work_ends/tests.rs) hold both orders.
+
+**Generalizable rule.** When two sources tell of one event, decide which one speaks and let the other wait for it. Don't rely on
+the order that the clock usually gives.
+
+## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,
+Talaria showed 16:08 for both. After a restart of Hermes, and after a switch to another session and back, it still showed 16:08 for the reply.
+A new start of Talaria showed 16:08 for the prompt and 16:10 for the reply, which is what Hermes had stored.
+
+**Mechanism.** The row of a prompt is written when its turn begins, the row of a reply when the reply is complete. A live event carries no
+time at all. A client that takes over the stored times when it reads a session again moves each reply by the length of its turn, and one that
+takes the time of the reading moves everything to now.
+
+**Generalizable rule.** Before you show a time of another program, find out which moment it names, and keep the one that you saw yourself.
+
+## 2026-12-29 — A recording that asks in another way than the program shows another answer
+
+**Evidence.** The first recording of `session.resume` asked with the session id only. Its tool row had `tool_name` and no `name`, no arguments and
+no `display_messages`, so the reopened edit was drawn without a name and without its change. Talaria itself, against the same Hermes, drew
+it right. With `display_projection: true`, which Talaria always sends, the recorded row has `name`, `args`, `context` and `content`, and
+`a_reopened_session_looks_like_the_live_one_except_for_these_differences` finds the same change in both views.
+
+**Mechanism.** Hermes prepares rows for a screen only when the request asks for them. Without that it sends the rows of the model.
+
+**Generalizable rule.** Copy the parameters of a recorded request from the code that sends it, and not from the shortest call that works.
+
+## 2026-12-29 — `git apply -R` takes back an equal hunk elsewhere
+
+**Evidence.** A file with the same lines at two places, and the same change made at both. The first one is taken back by hand, and
+then `git apply -R` gets the patch of the first one. It answers 0 and has taken back the second one. The same call on a file with mode 0640
+leaves 0644, on a file with a second name breaks the link, and with a clean filter without a smudge filter it writes what the filter
+made. `a_hunk_that_is_gone_is_not_looked_for_elsewhere` and its neighbours in
+[`review_hunks.rs`](../../crates/talaria-app/tests/integration/review_hunks.rs) hold what Talaria does instead. Measured with Git 2.43.
+
+**Mechanism.** A patch says where a hunk was, and Git takes that as a hint: it searches up and down for lines that fit. For the file in the
+folder it makes the new content in memory and writes a new file.
+
+**Fix.** The place is exact, and the file is compared with what was read before one byte is written.
+
+**Generalizable rule.** Exit 0 of a patch tool says that it found a place, not that it found yours.
+
+## 2026-12-29 — A display that leaves a path out does not keep it out of the recording
+
+**Evidence.** The block of `/context` shows labels only, and its type says "without its gateway-side path". The recording of the same
+session had each full path in `events.jsonl`, in the answer of `session.context_breakdown`.
+`the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay` in
+[`redact.rs`](../../crates/hermes-client/src/redact.rs) fails without the change.
+
+**Mechanism.** The recorder sits at the wire, before any type drops a field. What the screen leaves out is still in the frame.
+
+**Generalizable rule.** When a field is too private to show, take it out where frames are recorded, and test the recording and not the
+screen.
+
+## 2026-12-29 — `git worktree add` runs the person's own hook on somebody else's code
+
+**Evidence.** Git 2.43.0, a `post-checkout` hook in the repository, and `git worktree add` of a branch with another version of the same
+hook, with `core.hooksPath` set to the relative `.githooks`. The version of the own checkout ran, in the new tree. The version of
+the branch did not. `no_hook_works_on_a_pull_request` in
+[`worktree_base.rs`](../../crates/talaria-app/tests/integration/worktree_base.rs) shows the hook at work for a branch and absent for a
+pull request.
+
+**Mechanism.** Git finds the hook from the folder where the command was started and runs it in the new one. The program is the person's
+own, but what it does there (`npm install`, a script of the project) is what the checked-out files say.
+
+**Generalizable rule.** "Our own hook" is no reason to trust a run. Ask which files it reads.
+
 ## 2026-12-29 — A prompt that Hermes took right before a stop still runs
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a second client that sends one prompt, and a stop 0 to 110 ms later: with SIGTERM to a cold

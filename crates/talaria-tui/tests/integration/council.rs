@@ -485,6 +485,7 @@ fn context<'a>(cells: &'a [Cell]) -> PagerContext<'a> {
         needs_answer: false,
         connection: ConnectionBanner::Connected,
         history_truncated: false,
+        times: None,
     }
 }
 
