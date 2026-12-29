@@ -929,6 +929,7 @@ impl SessionState {
         self.interrupted = false;
         self.connection_card = None;
         self.queue.on_reclaimed();
+        crate::queue::handed::stopped(self);
         self.submissions.clear();
         for cell in &mut self.cells {
             if let Cell::Prompt(prompt) = cell

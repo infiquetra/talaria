@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
+while the last answer was written got the same `{"status": "queued"}`, and 0.1 s after that answer Hermes made one more request with the
+words as a row of the user, inside the same turn. In a recording of the frames that request shows only as `message.interim` with an empty
+text and `agent.step` with `iteration: 1`; then a new segment of `message.delta` follows, and one `message.complete` for both answers. The
+first version of this feature gave the words back at that end, and Enter sent them a second time. A steer in a turn that was then stopped
+was in no request. `a_request_that_hermes_adds_behind_the_answer_has_the_words` in
+[`queue_handed.rs`](../../crates/talaria-core/tests/integration/queue_handed.rs) holds the recorded order.
+
+**Mechanism.** Hermes keeps a steer beside the running turn. It adds it behind the last tool result before the next request
+(`agent/turn_iteration_prep.py`), sends `agent.step` just before that, and makes what is left at the end its next turn
+(`_merge_leftover_steer` in `gateway/run_busy.py`), except after a stop by the person, when it drops it.
+
+**Generalizable rule.** An acknowledgement says who holds the message, not who has read it. Keep the words until something happens that
+is only possible after they were read, and record the real frames before deciding what that something is.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right

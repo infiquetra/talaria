@@ -4,6 +4,36 @@
 
 ## 2026-12-29
 
+### A steer is handed over until the turn takes a step, and unread words come back
+
+**Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more
+([measured](LEARNINGS.md#2026-12-29--hermes-answers-queued-to-a-steer-and-what-then-happens-to-it-depends-on-the-turn)). So Talaria says "handed over", keeps
+the words and watches the turn ([`handed.rs`](../../crates/talaria-core/src/queue/handed.rs)). One rule holds for the composer
+(Alt+K, `/steer`) and for the fleet view.
+
+- **Read** is what follows a new request: a text, a thought or the next tool call. A tool result or `agent.step` after the words
+  shows that request, and Hermes puts the words into it. The stored row of the steer with its `submission_id` says it too.
+- **A text without a new request is no step.** It answers a request that was on its way before the words. The very first request of
+  a turn doesn't count either: Hermes had built it before.
+- **Words for the last answer** go into one more request that Hermes adds. Talaria can't prevent that, and must not give them back,
+  or they would be sent twice.
+- **Unread** is everything else when the turn ends. The words come back: into the reply line, in front of what stands there, or
+  into an empty draft, with the full text in a notice. Enter sends them as a new prompt.
+
+**Talaria sends nothing by itself.** A prompt starts a turn and costs money, and after the end of a turn the words may no longer fit.
+
+**The remaining doubt goes to the person.** Between a tool result and the text that follows, a turn can end by a stop
+after the agent has read the words. They then come back although they were read. The other way round words would be lost. After a stop
+during a tool, Hermes keeps the words in the conversation, so with Enter the next request has them twice: once as a remark, once as the
+prompt. The person decides that; without Enter nothing would act on them.
+
+**Without an answer** the words stay in the line, and the same words can't be steered a second time.
+
+**The older rule of the composer stays**: a steer that Hermes refuses because the turn is over is queued as the next prompt, because
+the person pressed the key in the conversation where they see it run. The fleet view only leaves the words in the line.
+
+**Revisit when** Hermes says in an event that a steer was read or dropped.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first

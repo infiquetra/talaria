@@ -294,7 +294,7 @@ const BUILTIN: &[LocalCommand] = &[
     LocalCommand {
         name: "steer",
         aliases: &["s"],
-        summary: "Send a note the running turn reads after its next tool call or sooner",
+        summary: "Send a note the running turn reads after its next tool call",
         args_hint: "<text>",
         takes_argument: true,
         action: LocalAction::Steer,

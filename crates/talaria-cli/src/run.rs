@@ -1126,6 +1126,7 @@ fn fleet_action(action: Action) -> Option<FleetAction> {
         Action::FleetOpenInPane => FleetAction::OpenInPane,
         Action::FleetPeek => FleetAction::Peek,
         Action::FleetReply => FleetAction::Reply,
+        Action::FleetSteer => FleetAction::Steer,
         Action::FleetStop => FleetAction::Stop,
         Action::FleetEnd => FleetAction::End,
         Action::FleetArchive => FleetAction::Archive,
@@ -3472,6 +3473,11 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 if let Some(character) = typed_character(&key) {
                     return input(FleetViewInput::Text(character));
+                }
+                if fleet.focus() == &FleetFocus::Reply
+                    && self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetSteer)
+                {
+                    return input(FleetViewInput::Action(FleetAction::Steer));
                 }
                 match key.code {
                     KeyCode::Enter => input(FleetViewInput::Enter),
@@ -10992,6 +10998,34 @@ mod tests {
         fn assert_approval(actions: &[UserAction], n: i64) {
             assert_eq!(answers(actions), 1);
             assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn the_steer_key_of_the_reply_line_is_not_text_and_not_enter() {
+            for (chord, code, modifiers) in [
+                ("alt+k", KeyCode::Char('k'), KeyModifiers::ALT),
+                ("ctrl+s", KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ] {
+                let chosen = BTreeMap::from([("fleet_steer".to_owned(), vec![chord.to_owned()])]);
+                let (map, _) = KeyMap::from_entries(&chosen);
+                let mut cards = Cards::new(map);
+                cards.input(FleetViewInput::Action(FleetAction::Reply));
+                assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::Reply);
+                assert!(matches!(
+                    cards.event(KeyEvent::new(code, modifiers), 1).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Action(
+                        FleetAction::Steer
+                    ))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Char('k'), 2).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Text('k'))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Enter, 3).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Enter)]
+                ));
+            }
         }
 
         #[test]

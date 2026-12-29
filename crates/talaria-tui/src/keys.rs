@@ -1124,6 +1124,8 @@ pub enum Action {
     FleetPeek,
     /// Reply to the fleet row's session.
     FleetReply,
+    /// Hand the reply line to the running turn.
+    FleetSteer,
     /// Stop the fleet row's running turn, after a confirmation.
     FleetStop,
     /// End the fleet row's session, after a question.
@@ -1356,7 +1358,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 253] = [
+    pub const ALL: [Self; 254] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1497,6 +1499,7 @@ impl Action {
         Self::FleetOpenInPane,
         Self::FleetPeek,
         Self::FleetReply,
+        Self::FleetSteer,
         Self::FleetStop,
         Self::FleetEnd,
         Self::FleetArchive,
@@ -1758,6 +1761,7 @@ impl Action {
             Self::FleetOpenInPane => "fleet_open_in_pane",
             Self::FleetPeek => "fleet_peek",
             Self::FleetReply => "fleet_reply",
+            Self::FleetSteer => "fleet_steer",
             Self::FleetStop => "fleet_stop",
             Self::FleetEnd => "fleet_end",
             Self::FleetArchive => "fleet_archive",
@@ -2053,6 +2057,7 @@ impl Action {
             Self::FleetOpenInPane => "Open the selected session in another pane.",
             Self::FleetPeek => "Peek at the selected session.",
             Self::FleetReply => "Reply to the selected session.",
+            Self::FleetSteer => "In the reply line: hand the text to the running turn.",
             Self::FleetStop => "Request that the selected session stop.",
             Self::FleetEnd => "End the selected session, after a question.",
             Self::FleetArchive => "Archive the selected session, after a question.",
@@ -2346,6 +2351,7 @@ impl Action {
             | Self::FleetOpenInPane
             | Self::FleetPeek
             | Self::FleetReply
+            | Self::FleetSteer
             | Self::FleetStop
             | Self::FleetEnd
             | Self::FleetArchive
@@ -2615,6 +2621,7 @@ impl Action {
             Self::FleetOpenInPane => &["o"],
             Self::FleetPeek => &["space"],
             Self::FleetReply => &["r"],
+            Self::FleetSteer => &["alt+k"],
             Self::FleetStop => &["x"],
             Self::FleetEnd => &["shift+x"],
             Self::FleetArchive => &["shift+a"],
@@ -4104,7 +4111,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 253);
+        assert_eq!(Action::ALL.len(), 254);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4204,6 +4211,7 @@ mod tests {
                 | Action::FleetOpenInPane
                 | Action::FleetPeek
                 | Action::FleetReply
+                | Action::FleetSteer
                 | Action::FleetStop
                 | Action::FleetEnd
                 | Action::FleetArchive
@@ -4418,6 +4426,7 @@ mod tests {
                 | Action::FleetOpenInPane
                 | Action::FleetPeek
                 | Action::FleetReply
+                | Action::FleetSteer
                 | Action::FleetStop
                 | Action::FleetEnd
                 | Action::FleetArchive
@@ -4713,7 +4722,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (409, 409));
+        assert_eq!((listed.len(), distinct.len()), (410, 410));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4894,7 +4903,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 253);
+        assert_eq!(Action::ALL.len(), 254);
     }
 
     #[test]

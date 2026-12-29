@@ -124,6 +124,12 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
             ) {
                 return background_frame(state, name, &raw["payload"]);
             }
+            let unread = crate::queue::handed::observe(
+                state,
+                name,
+                &raw["payload"],
+                frame.execution_generation,
+            );
             session(
                 state,
                 name,
@@ -133,6 +139,7 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 matches!(frame.notification, Notification::Unknown(_)),
                 live_ms,
             );
+            crate::queue::handed::bring_back(state, unread);
             if name == "tool.complete" {
                 background_frame(state, name, &raw["payload"])
             } else {
@@ -535,13 +542,14 @@ fn session(
                 if payload["already_streamed"].as_bool() == Some(true) {
                     if let Some(index) = state.assistant.take() {
                         if let Cell::Assistant(cell) = &mut state.cells[index] {
-                            if cell.text.trim() != text.trim() {
+                            // An empty text ends the answer that was streamed.
+                            if !text.trim().is_empty() && cell.text.trim() != text.trim() {
                                 cell.text = text.to_owned();
                             }
                             cell.sealed = true;
                             cell.interim = true;
                         }
-                    } else {
+                    } else if !text.trim().is_empty() {
                         add_assistant(state, text.to_owned(), true, true, false);
                     }
                 } else {

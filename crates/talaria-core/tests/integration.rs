@@ -197,6 +197,8 @@ mod fleet_view_keys;
 mod fleet_view_pane;
 #[path = "integration/fleet_view_rows.rs"]
 mod fleet_view_rows;
+#[path = "integration/fleet_view_steer.rs"]
+mod fleet_view_steer;
 #[path = "integration/foreign_copy.rs"]
 mod foreign_copy;
 #[path = "integration/handoff.rs"]
@@ -317,6 +319,8 @@ mod providers_signin;
 mod providers_steps;
 #[path = "integration/put_away.rs"]
 mod put_away;
+#[path = "integration/queue_handed.rs"]
+mod queue_handed;
 #[path = "integration/queue_intents.rs"]
 mod queue_intents;
 #[path = "integration/queue_reorder.rs"]

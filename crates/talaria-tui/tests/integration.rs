@@ -122,6 +122,8 @@ mod fleet_pane_screens;
 mod fleet_pr_column;
 #[path = "integration/fleet_view_screens.rs"]
 mod fleet_view_screens;
+#[path = "integration/fleet_view_steer.rs"]
+mod fleet_view_steer;
 #[path = "integration/flight_recordings.rs"]
 mod flight_recordings;
 #[path = "integration/hc_envelope_input.rs"]

@@ -66,6 +66,11 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                 if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
                     if steer {
                         // A steer is a note to the agent, not something the person typed as a prompt.
+                        crate::queue::handed::stored(
+                            &mut state,
+                            &text,
+                            row.display_metadata.as_ref(),
+                        );
                         state.notice(
                             NoticeKind::System,
                             crate::queue::flow::history_steer(&text),

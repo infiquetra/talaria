@@ -7,6 +7,7 @@
 
 mod approval_news;
 pub mod choice;
+mod fleet_steer;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -1575,6 +1576,8 @@ pub struct AppState {
     peek_subagent_key: Option<RowKey>,
     /// The foreground reply the overlay sent: its submission id and row.
     fleet_fg_reply: Option<(String, RowKey)>,
+    /// What the overlay's steer key learned, across openings.
+    fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
     fleet_fg_stop: Option<RowKey>,
     /// The fleet view's launch dialog and the launches it started.
@@ -1965,6 +1968,7 @@ impl AppState {
             peek_frame: None,
             peek_subagent_key: None,
             fleet_fg_reply: None,
+            fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
             review_service: None,
@@ -2958,6 +2962,11 @@ pub enum AppMessage {
         ticket: OpTicket,
         events: Vec<Event>,
     },
+    /// The answer to words that the overlay handed to the turn in front.
+    FleetSteered {
+        key: RowKey,
+        answer: Box<crate::peek::SteerAnswer>,
+    },
     /// The steer that carried a correction finished.
     CorrectionSteerDone {
         op: CorrectionOp,
@@ -3402,6 +3411,11 @@ pub enum AppEffect {
     ),
     /// The foreground row's reply or stop, through the foreground's own paths.
     FleetForeground(ForegroundJob),
+    /// Hand words of the overlay to the running turn of the session in front.
+    FleetSteer {
+        key: RowKey,
+        effect: Effect,
+    },
     /// An input for the overlay, known without a call.
     FleetInput(talaria_core::fleet_view::FleetViewInput),
     /// Answer the peek's card.
@@ -6383,6 +6397,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
         AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
         AppMessage::CorrectionSubmitDone {
             op,
@@ -7218,6 +7233,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         redraw |= opened.state.queue.observe_time(state.now_ms);
     }
     effects.extend(reconcile_corrections(state));
+    effects.extend(fleet_steer::follow(state));
     // A prompt the queue handed back goes to an empty composer; the rest stay as notices.
     if let Some(text) = state
         .opened
@@ -23378,6 +23394,19 @@ fn apply<S: Screen>(
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
             }
+            AppEffect::FleetSteer { key, effect } => {
+                let call = fleet_steer::call(state, &key, effect);
+                executor.send_later(async move {
+                    let answer = match call {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    AppMessage::FleetSteered {
+                        key,
+                        answer: Box::new(answer),
+                    }
+                });
+            }
             AppEffect::CorrectionSteer { op, effect } => {
                 let client = state
                     .service
@@ -25156,6 +25185,7 @@ fn masked_summary(kind: crate::prompts::MaskedKind) -> talaria_core::attention::
 pub enum ForegroundJob {
     Reply { key: RowKey, text: String },
     Stop { key: RowKey },
+    Steer { key: RowKey, text: String },
 }
 
 /// One registry call of the peek, carried to the loop that owns the fleet service.
@@ -25303,6 +25333,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
             .as_ref()
             .map_or(0.0, |snapshot| snapshot.as_of);
         state.fleet = Some(FleetViewState::new(fleet_foreground_key(state), now));
+        fleet_steer::opened(state);
     }
     let mut effects = match state.fleet_snapshot.clone() {
         Some(snapshot) => fleet_input(state, fleet_snapshot_input(&snapshot)),
@@ -25690,6 +25721,10 @@ pub(crate) fn fleet_effect(
             state.client_voice_inflight.insert(key.clone());
         }
     }
+    if let FleetViewEffect::SendSteer { key, .. } = &effect {
+        // Spoken words that go to the turn answer no card.
+        state.client_voice_drafts.remove(key);
+    }
     let foreground = fleet_foreground_key(state);
     let is_foreground = |key: &RowKey| foreground.as_ref() == Some(key);
     let peeking_foreground = state
@@ -25814,6 +25849,12 @@ pub(crate) fn fleet_effect(
                 text,
             })]
         }
+        FleetViewEffect::SendSteer { key, text } if is_foreground(&key) => {
+            vec![AppEffect::FleetForeground(ForegroundJob::Steer {
+                key,
+                text,
+            })]
+        }
         FleetViewEffect::Stop(key) if is_foreground(&key) => {
             vec![AppEffect::FleetForeground(ForegroundJob::Stop { key })]
         }
@@ -25883,6 +25924,7 @@ fn close_overlay(state: &mut AppState) -> Vec<AppEffect> {
     let Some(view) = state.fleet.take() else {
         return Vec::new();
     };
+    fleet_steer::closed(state, &view);
     state.client_voice_drafts.clear();
     if let Some(pr) = state.review_pr.as_ref() {
         pr.want(crate::review::PrDemand::Fleet(false));
@@ -25923,6 +25965,10 @@ fn foreground_job(state: &mut AppState, job: ForegroundJob) -> Vec<AppEffect> {
             }
             effects
         }
+        ForegroundJob::Steer { key, text } => match fleet_steer::start(state, key, text) {
+            AppEffect::FleetInput(input) => fleet_input(state, input),
+            effect => vec![effect],
+        },
         ForegroundJob::Stop { key } => {
             if state.interrupting {
                 return fleet_input(
@@ -26000,6 +26046,27 @@ pub(crate) async fn run_foreground(
                 key,
                 outcome: crate::fleet_actions::reply_outcome(&outcome, status.as_deref()),
             }]
+        }
+        ForegroundJob::Steer { key, text } => {
+            let input = match fleet_steer::start(state, key, text) {
+                AppEffect::FleetInput(input) => input,
+                AppEffect::FleetSteer { key, effect } => {
+                    let answer = match fleet_steer::call(state, &key, effect) {
+                        Ok(call) => call.run().await,
+                        Err(answer) => answer,
+                    };
+                    let outcome = match state.opened.as_mut() {
+                        Some(opened) => answer.settle(&mut opened.state),
+                        None => answer.outcome(),
+                    };
+                    FleetViewInput::Steer(Box::new(talaria_core::fleet_view::SteerInput::Done {
+                        key,
+                        outcome,
+                    }))
+                }
+                _ => return Vec::new(),
+            };
+            vec![input]
         }
         ForegroundJob::Stop { key } => {
             let outcome = interrupt(state).await;

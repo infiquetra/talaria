@@ -134,7 +134,8 @@ using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, answer a
-request or attach to a Hermes session. X stops a running turn, Shift+X ends a
+request or attach to a Hermes session. R writes to one: Enter queues the text, and
+Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). X stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
 you to your draft.
 

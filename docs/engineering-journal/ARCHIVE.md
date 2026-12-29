@@ -13,6 +13,12 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
 end while a turn runs, and the turn goes on. So Talaria stops the turn first.
 
+### Part of I-056. Steer a running session from the fleet view
+
+[Alt+K in the reply line](../terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). The entry did not know that Hermes also
+accepts words that a stopped turn never reads. They [come back now](DECISIONS.md#a-steer-is-handed-over-until-the-turn-takes-a-step-and-unread-words-come-back),
+also those of the composer's own steer.
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the

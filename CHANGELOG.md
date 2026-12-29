@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Steer a session from the fleet view](docs/terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it): in the reply line, Alt+K hands your text to the turn that runs, and Enter queues it as before. If the turn ends before the agent has read it, the text comes back into the line and Enter sends it as a new prompt. The key is `fleet_steer` under `[keys]`.
 - [End a session, or archive a conversation](docs/terminal-ui.md#end-or-archive-a-session), from `/resume` and `/fleet`. Shift+X ends the selected session: a running turn is stopped, and the session stays in `/resume`. Shift+A archives it: it leaves both lists, `u` takes it back, and `a` in `/resume` shows all archived conversations, where Shift+A takes one back days later. Each asks once and names what would be lost. Talaria says "Ended" only when Hermes no longer lists the session, and it archives no session that works or waits for you. Nothing is deleted.
 - [See what Hermes has learned, and correct it](docs/terminal-ui.md#what-hermes-has-learned): the new tab "Learned" in `/memory-settings` lists the skills and memories that Hermes keeps, newest first. Enter shows one in full, `e` opens it in your editor, and `d` removes a memory or archives a skill after asking. If a background review changed the entry meanwhile, nothing is sent: you see both versions, or that the entry is gone, and your text is kept. No text of this tab is recorded. After a background review, a line in the chat names the tab.
 - Your own status command now gets [the cost of the last turn, your plan's allowance, the cache, the context and how long the model's calls take](docs/formats/status-line.md#what-the-command-receives). The cost says whether it is an estimate, and it is `null` when it is not known, never 0. The document has version 3. The older fields stay as they were, so a command that accepts "2 or higher" needs no change, and one that accepts only 2 has to accept 3. Talaria asks Hermes for the cost once after each turn, only while a status command is set, and nothing waits for the answer.
@@ -68,6 +69,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- What the agent had written no longer disappears from the conversation when you steer during its last answer.
+- Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
 - Two quick presses of `x` in `/fleet` no longer stop a session: the question before a stop takes a key only after a quarter of a second, and it is no longer cut off at the edge of the window.
 
 - `approvals: …` in the status line is true again within seconds when the mode of the profile is [changed somewhere else](docs/terminal-ui.md#when-approvals-change-somewhere-else): in another window, in Hermes Desktop, with `hermes config set` or by hand. Before, it could say `smart` or `manual` until the end of the next turn while Hermes no longer asked. A change to `off` from outside also gives one line in the conversation, and `/permissions log` names each such change.

@@ -37,8 +37,6 @@ const MIN_PANEL_ROWS: usize = 8;
 const TOO_SMALL: &str = "Window too small for the fleet view. Esc closes.";
 /// Shown before the first snapshot.
 const LOOKING: &str = "Looking for sessions\u{2026}";
-/// The footer of the reply editor.
-const FOOTER_REPLY: &str = "enter send \u{b7} esc keep draft";
 /// The footer of the filter line.
 const FOOTER_FILTER: &str = "type to filter \u{b7} enter keep \u{b7} esc clear";
 /// The footer of the answer focus when no card hint can be read.
@@ -202,6 +200,7 @@ pub struct FleetKeyLabels {
     pub open_in_pane: Option<String>,
     pub peek: Option<String>,
     pub reply: Option<String>,
+    pub steer: Option<String>,
     pub stop: Option<String>,
     pub answer: Option<String>,
     pub skip: Option<String>,
@@ -219,6 +218,7 @@ impl Default for FleetKeyLabels {
             open_in_pane: some("o"),
             peek: some("space"),
             reply: some("r"),
+            steer: some("alt+k"),
             stop: some("x"),
             answer: some("a"),
             skip: some("pagedown"),
@@ -240,6 +240,7 @@ impl FleetKeyLabels {
             open_in_pane: label(Action::FleetOpenInPane),
             peek: label(Action::FleetPeek),
             reply: label(Action::FleetReply),
+            steer: label(Action::FleetSteer),
             stop: label(Action::FleetStop),
             answer: label(Action::FleetAnswer),
             skip: label(Action::FleetPageDown),
@@ -546,7 +547,12 @@ impl FleetView {
             width,
             false,
         );
-        if let Some(v) = views {
+        if state.reply_says().is_some() {
+            draw_text(buf, area.x, footer_row, &footer, width, theme.notice);
+            if let Some(v) = views {
+                v.finish(area, buf, t::LIST_BACKGROUND, true);
+            }
+        } else if let Some(v) = views {
             let hints = crate::chrome::hints(v, &footer, t::FLEET_SECONDARY, theme.footer);
             buf.set_line(area.x, footer_row, &hints, area.width);
             v.finish(area, buf, t::LIST_BACKGROUND, true);
@@ -846,7 +852,7 @@ fn footer_text(
         );
     }
     match state.focus() {
-        Focus::Reply => FOOTER_REPLY.to_owned(),
+        Focus::Reply => reply_footer(state, &theme.keys),
         Focus::Filter => FOOTER_FILTER.to_owned(),
         Focus::Answer => {
             let hint = match panel {
@@ -893,6 +899,24 @@ fn footer_text(
             )
         }
     }
+}
+
+/// Below the reply line: what became of the words, else its keys. While a turn runs a reply
+/// waits for its end, and a second key hands the text to the turn itself.
+fn reply_footer(state: &FleetViewState, keys: &FleetKeyLabels) -> String {
+    if let Some(text) = state.reply_says() {
+        return crate::history::sanitize(text).into_owned();
+    }
+    let mut parts = Vec::new();
+    if state.waits_for_step() {
+        parts.push("handed over".to_owned());
+    }
+    match keys.steer.as_ref().filter(|_| state.offers_steer()) {
+        Some(steer) => parts.extend(["enter queue".to_owned(), format!("{steer} steer")]),
+        None => parts.push("enter send".to_owned()),
+    }
+    parts.push("esc keep draft".to_owned());
+    parts.join(" \u{b7} ")
 }
 
 fn list_footer(

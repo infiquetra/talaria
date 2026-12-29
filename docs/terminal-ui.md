@@ -101,6 +101,12 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
 
+The agent reads a steer with its next request, so after the tool that runs now. If it is already
+writing its last answer, Hermes adds one more request with your words behind that answer. A turn that
+you stop, or that ends in the moment before Hermes takes the words, makes no further request. Talaria
+notices this: the conversation says that the agent did not read them, and an empty draft has them
+back. Enter then sends them as a new prompt.
+
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press
 another key or paste again. Pause briefly and press Enter again to submit.
@@ -1296,6 +1302,25 @@ A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from 
 does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
 `x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
 does not know these calls gets one sentence that says so.
+
+## Reply to a session from the fleet, or steer it
+
+Press R in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
+
+- **Enter** queues the text. It becomes the next prompt, after the turn.
+- **Alt+K** (`fleet_steer`) hands it to the turn that runs. No new prompt is made. The agent reads it
+  with its next request. If it is writing its last answer, Hermes adds one more request behind it.
+
+"Handed over" does not mean "read". The line says "handed over" until the turn takes another step. If
+the turn ends first, for example because you stop it, your words come back into the line, in front of what you have typed since. Enter
+then sends them as a new prompt. Talaria never does that by itself. Your words also stay in the line when Hermes
+refuses them. If no answer comes, the agent may have them already: the line says so, and Alt+K does not
+send the same words again.
+
+When nothing runs, Alt+K sends nothing. When the session waits for an answer, a steer
+answers nothing and denies nothing: the agent reads it after you have answered. A slash command is
+plain text here. The key is not offered for [other vendors' agents](external-agents.md) and
+for a Hermes that cannot steer.
 
 ## Workflows in the fleet
 

@@ -62,10 +62,9 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-056. Cost of other sessions, steering from the fleet view, alerts for background work
+#### I-056. Cost of other sessions, alerts for background work
 
 - Cost of sessions that this Talaria did not open (`GET /api/sessions`). S.
-- Steer a running session from the fleet view. A reply only queues today. S.
 - An alert when a background process or a `/bg` task ends. The signal exists and is dropped. S.
 
 #### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane

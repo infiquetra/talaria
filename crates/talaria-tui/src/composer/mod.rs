@@ -1100,6 +1100,7 @@ impl Composer {
             | Action::FleetOpenInPane
             | Action::FleetPeek
             | Action::FleetReply
+            | Action::FleetSteer
             | Action::FleetStop
             | Action::FleetEnd
             | Action::FleetArchive

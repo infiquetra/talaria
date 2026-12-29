@@ -197,6 +197,9 @@ mod fleet_pane_flow;
 #[path = "integration/fleet_replay.rs"]
 mod fleet_replay;
 
+#[path = "integration/fleet_steer.rs"]
+mod fleet_steer;
+
 #[path = "integration/fleet_view_flow.rs"]
 mod fleet_view_flow;
 

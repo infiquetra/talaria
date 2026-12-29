@@ -405,6 +405,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("fleet_open_in_pane", &["o"][..]),
         ("fleet_peek", &["space"][..]),
         ("fleet_reply", &["r"][..]),
+        ("fleet_steer", &["alt+k"][..]),
         ("fleet_stop", &["x"][..]),
         ("fleet_end", &["shift+x"][..]),
         ("fleet_archive", &["shift+a"][..]),
