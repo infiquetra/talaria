@@ -172,8 +172,10 @@ holds for background and interactive sessions alike. Review changes before
 using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
-or enter `/fleet` to list live sessions. You can peek at a session, answer a
-request or attach to a Hermes session. X stops a running turn, Shift+X ends a
+or enter `/fleet` to list live sessions. You can peek at a session, see
+[how far its plan is](terminal-ui.md#how-far-a-session-is), answer a request or attach to a
+Hermes session. R writes to one: Enter queues the text, and
+Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). X stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
 you to your draft.
 
@@ -181,6 +183,10 @@ The list can also hold coding agents of other vendors, such as Codex or
 OpenCode. You can peek at them, reply, answer what they ask and stop them, but
 not attach to them. [Other vendors' agents](external-agents.md) has recipes
 and says what each does without asking you.
+
+When a background process or a `/bg` task ends, you get
+[an alert](configuration.md#notifications), as for the end of a turn. With
+`[notifications] when = "unfocused"` alerts come only while you look elsewhere.
 
 The status line counts requests that need you. Press Alt+A, shown beside the
 count when space allows, to visit waiting background requests oldest first.

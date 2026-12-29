@@ -120,8 +120,15 @@ mod fleet_notice_count;
 mod fleet_pane_screens;
 #[path = "integration/fleet_pr_column.rs"]
 mod fleet_pr_column;
+#[path = "integration/fleet_view_costs.rs"]
+mod fleet_view_costs;
+#[path = "integration/fleet_view_plan.rs"]
+mod fleet_view_plan;
+
 #[path = "integration/fleet_view_screens.rs"]
 mod fleet_view_screens;
+#[path = "integration/fleet_view_steer.rs"]
+mod fleet_view_steer;
 #[path = "integration/flight_recordings.rs"]
 mod flight_recordings;
 #[path = "integration/hc_envelope_input.rs"]
@@ -311,6 +318,8 @@ mod status_profile_segment;
 mod status_record;
 #[path = "integration/subagent_view.rs"]
 mod subagent_view;
+#[path = "integration/terminal_focus.rs"]
+mod terminal_focus;
 #[path = "integration/theme_builtin.rs"]
 mod theme_builtin;
 #[path = "integration/theme_color.rs"]

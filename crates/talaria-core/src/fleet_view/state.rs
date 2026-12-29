@@ -40,6 +40,8 @@ pub enum FleetAction {
     OpenInPane,
     Peek,
     Reply,
+    /// Hand the text of the reply line to the running turn.
+    Steer,
     Stop,
     /// End the session: it leaves the fleet and stays in `/resume`.
     End,
@@ -153,6 +155,8 @@ pub enum FleetViewInput {
         key: RowKey,
         outcome: StopOutcome,
     },
+    /// What became of words for a running turn.
+    Steer(Box<super::steer::SteerInput>),
     AnswerFocusEnded,
     /// A yes or a no, and what became of an end or an archive.
     PutAway(Box<put_away::Input>),
@@ -176,6 +180,10 @@ pub enum FleetViewEffect {
         text: String,
     },
     ResendReply(RowKey),
+    SendSteer {
+        key: RowKey,
+        text: String,
+    },
     Stop(RowKey),
     Acknowledge(RowKey),
     Open(RowKey),
@@ -277,26 +285,27 @@ pub struct FleetViewState {
     foreground: Option<RowKey>,
     now: f64,
     size: Option<(u16, u16)>,
-    focus: Focus,
+    pub(super) focus: Focus,
     triage: Option<TriagePass>,
     cursor: Option<RowKey>,
     filter: String,
     profile_filter: ProfileFilter,
-    peek: Option<(RowKey, PeekStatus)>,
+    pub(super) peek: Option<(RowKey, PeekStatus)>,
     external_peek: Option<(RowKey, String)>,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
     /// The row the reply editor or the stop confirmation is for.
-    target: Option<RowKey>,
-    drafts: HashMap<RowKey, String>,
-    caret: usize,
+    pub(super) target: Option<RowKey>,
+    pub(super) drafts: HashMap<RowKey, String>,
+    pub(super) caret: usize,
     last_sent: HashMap<RowKey, String>,
     in_flight: HashSet<RowKey>,
-    unconfirmed: HashMap<RowKey, String>,
+    pub(super) unconfirmed: HashMap<RowKey, String>,
     stopping: HashSet<RowKey>,
+    pub(super) steering: Box<super::steer::Steering>,
     put_away: Box<PutAway>,
     held_open_at: Option<RowKey>,
     titles: HashMap<RowKey, String>,
-    dirty: bool,
+    pub(super) dirty: bool,
     drawn_version: u64,
 }
 
@@ -332,6 +341,7 @@ impl FleetViewState {
             in_flight: HashSet::new(),
             unconfirmed: HashMap::new(),
             stopping: HashSet::new(),
+            steering: Box::default(),
             put_away: Box::new(PutAway::new(Place::Fleet)),
             held_open_at: None,
             titles: HashMap::new(),
@@ -851,7 +861,7 @@ impl FleetViewState {
         self.cursor = Some(key);
     }
 
-    fn row(&self, key: &RowKey) -> Option<&FleetRow> {
+    pub(super) fn row(&self, key: &RowKey) -> Option<&FleetRow> {
         self.rows.iter().find(|row| row.key == *key)
     }
 
@@ -893,7 +903,7 @@ impl FleetViewState {
     }
 
     /// The title a text names: `(untitled)` when empty, cut to 40 characters.
-    fn title_of(&self, key: &RowKey) -> String {
+    pub(super) fn title_of(&self, key: &RowKey) -> String {
         let title = self
             .row(key)
             .map(title_or_untitled)
@@ -961,7 +971,7 @@ impl FleetViewState {
         self.open_peek(key.clone())
     }
 
-    fn running(&self, key: &RowKey) -> bool {
+    pub(super) fn running(&self, key: &RowKey) -> bool {
         self.row(key)
             .is_some_and(|row| matches!(row.state, RowState::Working | RowState::NeedsYou))
     }
@@ -976,7 +986,7 @@ impl FleetViewState {
         ))
     }
 
-    fn refresh_reply_notice(&mut self) {
+    pub(super) fn refresh_reply_notice(&mut self) {
         self.notice = self.reply_prompt();
     }
 }
@@ -1228,6 +1238,11 @@ pub fn update(
             state.notice = Some(stop_text(&state.title_of(&key), &outcome));
             Vec::new()
         }
+        FleetViewInput::Steer(input) => {
+            state.dirty = true;
+            super::steer::settle(state, *input);
+            Vec::new()
+        }
         FleetViewInput::AnswerFocusEnded => {
             if state.triage.is_some() && state.focus == Focus::Answer {
                 return state.advance_triage(true);
@@ -1443,6 +1458,8 @@ fn list_key(
         FleetAction::Answer => return answer_start(state),
         // The app opens the launch dialog; the overlay itself does nothing.
         FleetAction::New | FleetAction::NewInWorktree => {}
+        // It belongs to the reply line.
+        FleetAction::Steer => {}
         // The app finds the row's folder and opens the review over the list.
         FleetAction::Review => {
             return state
@@ -1553,6 +1570,7 @@ fn reply_start(state: &mut FleetViewState) -> Vec<FleetViewEffect> {
     }
     let effects = state.ensure_peek(&key);
     state.caret = state.drafts.get(&key).map_or(0, String::len);
+    state.steering.opened(&key);
     state.target = Some(key);
     state.focus = Focus::Reply;
     state.refresh_reply_notice();
@@ -1564,6 +1582,9 @@ fn reply_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetView
         state.focus = Focus::List;
         return Vec::new();
     };
+    if input == FleetViewInput::Action(FleetAction::Steer) {
+        return super::steer::press(state, key);
+    }
     let mut draft = state.drafts.remove(&key).unwrap_or_default();
     let mut caret = state.caret.min(draft.len());
     let mut effects = Vec::new();
@@ -1634,6 +1655,7 @@ fn reply_key(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetView
         // Actions and other keys do nothing while the editor has the keys.
         _ => {}
     }
+    state.steering.edited(&key, draft.is_empty());
     if !draft.is_empty() {
         state.drafts.insert(key.clone(), draft);
     }

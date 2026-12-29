@@ -527,6 +527,21 @@ fn interim_text_is_authoritative_and_seals_the_segment() {
     assert!(cells[0].sealed);
     assert!(cells[0].interim);
 
+    // An empty text only ends the answer that was streamed.
+    let (ended, _) = run(vec![
+        start(),
+        ev(2, "message.delta", json!({"text": "draft"})),
+        ev(
+            3,
+            "message.interim",
+            json!({"text": "", "already_streamed": true}),
+        ),
+    ]);
+    let cells = assistants(&ended);
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].text, "draft");
+    assert!(cells[0].sealed);
+
     let (added, _) = run(vec![
         start(),
         ev(2, "message.delta", json!({"text": "draft"})),

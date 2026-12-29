@@ -1,7 +1,7 @@
 //! What an attached session's owner reports.
 
 use super::{NeedSlot, NeedSummary, Outcome};
-use crate::session::{PromptKind, TurnOutcome, TurnState, is_answerable};
+use crate::session::{PromptKind, TurnOutcome, TurnState, Usage, is_answerable};
 
 /// One need taken from attached session state.
 #[derive(Clone, Debug, PartialEq)]
@@ -114,9 +114,23 @@ impl SubscribedView {
             turn,
             needs,
             activity: state.activity().map(str::to_string),
-            cost_usd: state.usage().cost_usd,
+            cost_usd: reported_cost(state.usage()),
             model: state.usage().model.clone(),
             title: None,
         }
     }
+}
+
+/// The number that a session reports itself. Without a status a zero only means that Hermes has
+/// no price.
+fn reported_cost(usage: &Usage) -> Option<f64> {
+    let usd = usage
+        .cost_usd
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)?;
+    let known = match usage.cost_status.as_deref().map(str::trim) {
+        Some("actual" | "estimated") => true,
+        None | Some("") => usd > 0.0,
+        Some(_) => false,
+    };
+    known.then_some(usd)
 }

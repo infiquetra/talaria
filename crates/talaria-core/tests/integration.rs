@@ -51,6 +51,8 @@ mod automation_snapshot;
 mod background_bg;
 #[path = "integration/background_clock.rs"]
 mod background_clock;
+#[path = "integration/background_ends.rs"]
+mod background_ends;
 #[path = "integration/background_model.rs"]
 mod background_model;
 #[path = "integration/background_output.rs"]
@@ -179,6 +181,8 @@ mod effort_scale;
 mod failure_card;
 #[path = "integration/fleet_attention.rs"]
 mod fleet_attention;
+#[path = "integration/fleet_cost.rs"]
+mod fleet_cost;
 #[path = "integration/fleet_external_seam.rs"]
 mod fleet_external_seam;
 #[path = "integration/fleet_queue.rs"]
@@ -197,6 +201,8 @@ mod fleet_view_keys;
 mod fleet_view_pane;
 #[path = "integration/fleet_view_rows.rs"]
 mod fleet_view_rows;
+#[path = "integration/fleet_view_steer.rs"]
+mod fleet_view_steer;
 #[path = "integration/foreign_copy.rs"]
 mod foreign_copy;
 #[path = "integration/handoff.rs"]
@@ -319,6 +325,8 @@ mod providers_signin;
 mod providers_steps;
 #[path = "integration/put_away.rs"]
 mod put_away;
+#[path = "integration/queue_handed.rs"]
+mod queue_handed;
 #[path = "integration/queue_intents.rs"]
 mod queue_intents;
 #[path = "integration/queue_reorder.rs"]

@@ -64,6 +64,30 @@ The reader of keys compares the size itself, so a change is on the screen also w
 conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
 end while a turn runs, and the turn goes on. So Talaria stops the turn first.
 
+### Part of I-056. Steer a running session from the fleet view
+
+[Alt+K in the reply line](../terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). The entry did not know that Hermes also
+accepts words that a stopped turn never reads. They [come back now](DECISIONS.md#a-steer-is-handed-over-until-the-turn-takes-a-step-and-unread-words-come-back),
+also those of the composer's own steer.
+
+### The last point of I-131. Task progress of a session in the peek
+
+[One line under the title](../terminal-ui.md#how-far-a-session-is). It is drawn only when every other row of the peek has its place.
+
+### Part of I-056. Cost of sessions that this Talaria did not open
+
+[A column of the fleet view](../terminal-ui.md#what-the-sessions-have-cost), filled from
+[the list of the dashboard](DECISIONS.md#a-cost-in-the-fleet-is-shown-only-when-hermes-stands-by-it).
+
+### The rest of I-056. An alert when background work ends
+
+[By the lists of `[notifications]`](../configuration.md#notifications). The signal was there and nobody took it. The work was in
+[one alert for one end](DECISIONS.md#one-end-of-background-work-gives-one-alert).
+
+### Part of I-058. Alert only while the window is not in front
+
+[`[notifications] when = "unfocused"`](../configuration.md#notifications). Until the terminal says where its window is,
+[alerts come as before](DECISIONS.md#silence-needs-a-report-that-the-window-is-in-front).
 ### I-143. Folder names after `/cd`
 
 [The folders that fit](../terminal-ui.md#folder-names-after-cd) stand in the list while you type. Tab completes one, Enter moves to

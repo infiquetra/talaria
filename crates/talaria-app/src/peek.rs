@@ -25,7 +25,8 @@ use serde_json::{Value, json};
 use talaria_core::attention::NeedSummary;
 use talaria_core::directory::rows::RowKey;
 use talaria_core::fleet::SubscribedView;
-use talaria_core::fleet_view::{PeekStatus, ReplyOutcome, StopOutcome};
+use talaria_core::fleet_view::{PeekStatus, ReplyOutcome, SteerInput, StopOutcome};
+use talaria_core::queue::HandedOver;
 use talaria_core::session::{
     self, Effect, Event, PromptKey, PromptKind, SessionId, SessionState, TurnState,
 };
@@ -40,6 +41,10 @@ use crate::prompts::{
 use crate::sessions::{
     OpenedSession, bind_approval_cancelled_session, detach_params, resume_params_id,
 };
+
+mod steer;
+
+pub use steer::{SteerAnswer, SteerCall};
 
 /// Why a peek did not open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +218,12 @@ pub struct PeekService {
     session: Option<PeekSession>,
     /// Text and submission id of each reply whose outcome is unknown, by row.
     unconfirmed: HashMap<RowKey, (String, String)>,
+    /// Words handed over in sessions that are not attached now.
+    handed: HashMap<RowKey, HandedOver>,
+    /// How the words handed over in the attached session stood when last reported.
+    handed_seen: (bool, bool),
+    /// Changes of handed over words, for the overlay.
+    steers: Vec<SteerInput>,
     /// Notices of the last stop or answer, for the app to show.
     notices: Vec<PromptNotice>,
 }
@@ -235,6 +246,9 @@ impl PeekService {
             link: None,
             session: None,
             unconfirmed: HashMap::new(),
+            handed: HashMap::new(),
+            handed_seen: (false, false),
+            steers: Vec::new(),
             notices: Vec::new(),
         }
     }
@@ -354,7 +368,12 @@ impl PeekService {
         }
         let ids = Arc::clone(&self.next_submission_id);
         let mut prompts = PromptService::new(Box::new(move || next_id(&ids)));
-        let state = opened.state.clone();
+        let mut state = opened.state.clone();
+        self.handed_seen = (false, false);
+        if let Some(mut handed) = self.handed.remove(&key) {
+            self.handed_seen = (handed.is_waiting(), handed.is_open());
+            talaria_core::queue::carry_handed_over(&mut handed, &mut state);
+        }
         let open: Vec<PromptKey> = state
             .open_prompts()
             .map(|prompt| prompt.key.clone())
@@ -367,6 +386,7 @@ impl PeekService {
             prompts,
             last_view: None,
         });
+        self.note_handed();
         self.report();
     }
 
@@ -526,6 +546,15 @@ impl PeekService {
                     }
                 }
             }
+            // What happened in between is not known, and with it whether the agent read the words.
+            LinkEvent::Gap(gap) => {
+                self.lose_handed(&gap.session_id);
+                PeekUpdate::Unchanged
+            }
+            LinkEvent::SessionGone { session_id } => {
+                self.lose_handed(&session_id);
+                PeekUpdate::Unchanged
+            }
             LinkEvent::State(LinkState::Connected { generation }) => {
                 if let Some(session) = &mut self.session {
                     let _ = session.prompts.on_connection_replaced(generation);
@@ -537,6 +566,7 @@ impl PeekService {
     }
 
     fn changed(&mut self) -> PeekUpdate {
+        self.note_handed();
         self.report();
         match self.status() {
             Some(status) => PeekUpdate::Changed { status },
@@ -886,6 +916,10 @@ impl PeekService {
         let Some(mut session) = self.session.take() else {
             return;
         };
+        if session.state.queue.handed.is_open() {
+            let handed = std::mem::take(&mut *session.state.queue.handed);
+            self.handed.insert(session.key.clone(), handed);
+        }
         // Open masked requests are left for other viewers, never answered.
         let _ = session.prompts.on_connection_replaced(u64::MAX);
         if let Some(link) = &self.link {
@@ -926,6 +960,7 @@ impl PeekService {
     /// Forget every unconfirmed reply: the overlay that knew about them has closed.
     pub fn forget_unconfirmed(&mut self) {
         self.unconfirmed.clear();
+        self.handed.clear();
     }
 }
 

@@ -101,6 +101,11 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer. With Hermes 1.1 a
 steer also pauses a running goal; `/goal resume` continues it.
 
+The agent reads a steer with its next request, so after the tool that runs now. If it is already
+writing its last answer, Hermes adds one more request with your words behind that answer. A turn that
+you stop, or that ends in the moment before Hermes takes the words, makes no further request. Talaria
+notices this: the conversation says that the agent did not read them, and an empty draft has them
+back. Enter then sends them as a new prompt.
 Another program, or another Talaria window, can put a prompt into the same queue. Its row says
 who sent it: `check the build · from build-bot`. Another window of Talaria shows as
 `from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
@@ -285,6 +290,11 @@ never seen, keeps its row, named `talaria workflow run <script>` or `talaria wor
 <run>` instead of the first command of the shell line, and its last output line, when it is a
 JSON event, reads as the event and its label (`scheduler queued · fix-1`) instead of raw JSON.
 Every other background process row is unchanged.
+
+When a background process or a `/bg` task ends by itself, an alert tells you, by the
+[lists of `[notifications]`](configuration.md#notifications). It names the program, for example `cargo test ended with 1`,
+and nothing else of the command line. A process that you stopped gives none. If Hermes then starts a turn to report the
+end, that turn doesn't alert a second time.
 
 The model's thinking is drawn as one dim line per reasoning block. While a block streams, the
 line counts its lines in place, for example `∴ thinking… (+12 lines, Ctrl+O to view)`. When it
@@ -1424,6 +1434,46 @@ A [scheduled job](#scheduled-jobs) that runs is neither ended nor archived from 
 does not stop it that way: use `/cron`. Rows of [other vendors' agents](external-agents.md) have
 `x` only. `/resume` works in the same way on a [remote gateway](remote-gateways.md). A gateway that
 does not know these calls gets one sentence that says so.
+
+## Reply to a session from the fleet, or steer it
+
+Press R in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
+
+- **Enter** queues the text. It becomes the next prompt, after the turn.
+- **Alt+K** (`fleet_steer`) hands it to the turn that runs. No new prompt is made. The agent reads it
+  with its next request. If it is writing its last answer, Hermes adds one more request behind it.
+
+"Handed over" does not mean "read". The line says "handed over" until the turn takes another step. If
+the turn ends first, for example because you stop it, your words come back into the line, in front of what you have typed since. Enter
+then sends them as a new prompt. Talaria never does that by itself. Your words also stay in the line when Hermes
+refuses them. If no answer comes, the agent may have them already: the line says so, and Alt+K does not
+send the same words again.
+
+When nothing runs, Alt+K sends nothing. When the session waits for an answer, a steer
+answers nothing and denies nothing: the agent reads it after you have answered. A slash command is
+plain text here. The key is not offered for [other vendors' agents](external-agents.md) and
+for a Hermes that cannot steer.
+
+## How far a session is
+
+When a session keeps a task list, its peek in `/fleet` has one line under the title:
+
+```text
+Plan: 1 of 3 done · Write the tests
+```
+
+It has the finished tasks, all tasks and the one in progress. Cancelled tasks are left out of both numbers. The line changes while the session works. A session without a list has no line. When the window is low, this
+line is the first to go, so that a question keeps all its rows.
+
+## What the sessions have cost
+
+From 100 columns on, `/fleet` has a column with the cost of each session, also of those that another program opened. The
+numbers are estimates of Hermes. `incl.` means that a plan pays, so a request has no price of its own. Nothing in the column means that
+Hermes doesn't know the cost, for example because the last model of the session has no known price. It never
+means free.
+
+Talaria asks for the costs when you open the view, and again after a turn in it has ended: one request for each profile, about
+its 100 most recently active sessions. Nothing is asked while the view is closed.
 
 ## Workflows in the fleet
 

@@ -344,6 +344,7 @@ The question before a session [ends or is archived](terminal-ui.md#end-or-archiv
 | Fleet open in pane | O | Open the selected session in another pane. | `fleet_open_in_pane` |
 | Fleet peek | Space | Peek at the selected session. | `fleet_peek` |
 | Fleet reply | R | Reply to the selected session. | `fleet_reply` |
+| Fleet steer | Alt+K | In the reply line: hand the text to the running turn. | `fleet_steer` |
 | Fleet stop | X | Request that the selected session stop. | `fleet_stop` |
 | Fleet end | Shift+X | End the selected session, after a question. | `fleet_end` |
 | Fleet archive | Shift+A | Archive the selected session, after a question. | `fleet_archive` |

@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::{
-    AlertKind, ExternalSession, FleetBackend, FleetRow, LiveItem, LiveStatus, NeedDetail, NeedId,
-    NeedItem, NeedSlot, NeedSummary, Outcome, RosterRow, RowContext, RowKey, RowState,
-    SubagentRoster, SubscribedNeed, SubscribedTurn, SubscribedView, home_relative,
+    AlertKind, ExternalSession, FleetBackend, FleetRow, ListedCost, LiveItem, LiveStatus,
+    NeedDetail, NeedId, NeedItem, NeedSlot, NeedSummary, Outcome, RosterRow, RowContext, RowKey,
+    RowState, SubagentRoster, SubscribedNeed, SubscribedTurn, SubscribedView,
+    cost::{CostMemo, Dated},
+    home_relative,
 };
 
 /// `session.list` returns at most this many rows; a full page may hide more.
@@ -245,6 +247,15 @@ pub enum FleetInput {
         /// Row.
         key: RowKey,
     },
+    /// The list of the dashboard said what sessions cost.
+    Costs {
+        /// Profile the call named.
+        profile: String,
+        /// One entry for each id.
+        costs: Vec<(String, ListedCost)>,
+        /// Seconds since 1970 when Hermes was asked.
+        asked_at: f64,
+    },
     /// The link dropped.
     ConnectionLost {
         /// Seconds since 1970.
@@ -305,6 +316,7 @@ struct RowEntry {
     misses: u8,
     /// The latest roster's `running` flag.
     roster_running: bool,
+    cost: CostMemo,
 }
 
 impl RowEntry {
@@ -342,6 +354,7 @@ impl RowEntry {
             view_running: false,
             misses: 0,
             roster_running: false,
+            cost: CostMemo::default(),
         }
     }
 
@@ -546,6 +559,8 @@ pub struct FleetRegistry {
     /// Ended or archived here, and whether archived. A list that was on its way then still has
     /// them. An archived one stays out until a list came without it.
     put_away: HashMap<RowKey, bool>,
+    /// What the list of the dashboard said last, also for rows that are not here yet.
+    costs: HashMap<RowKey, Dated>,
 }
 
 impl FleetRegistry {
@@ -1168,6 +1183,11 @@ pub fn update(reg: &mut FleetRegistry, input: FleetInput) -> Vec<FleetEffect> {
         FleetInput::TakenBack { key } => {
             reg.put_away.remove(&key);
         }
+        FleetInput::Costs {
+            profile,
+            costs,
+            asked_at,
+        } => on_costs(reg, &profile, costs, asked_at, &mut dirty),
         FleetInput::ConnectionLost { at: _ } => on_connection_lost(reg, &mut dirty),
     }
     if dirty || reg.queue.changed || reg.profiles != profiles_before {
@@ -1290,6 +1310,7 @@ fn on_roster(
             queue,
             diagnostics,
             next_probe_id,
+            costs,
             ..
         } = reg;
         touch(rows, &key, dirty, |entry| {
@@ -1318,7 +1339,11 @@ fn on_roster(
                     .last_active_at
                     .zip(quiet_after)
                     .map(|(active, wait)| active + wait),
+                cost_included: entry.row.context.cost_included,
             };
+            if created && let Some(listed) = costs.get(&key) {
+                entry.cost.list(&mut entry.row, *listed, false);
+            }
             entry.row.unlisted = false;
             entry.row.gone = false;
             entry.row.stale = false;
@@ -2031,7 +2056,8 @@ fn on_subscribed(
         entry.row.subscribed = true;
         entry.probe = None;
         entry.row.activity = view.activity.clone();
-        entry.row.cost_usd = view.cost_usd;
+        let before = entry.view.as_ref().and_then(|view| view.cost_usd);
+        entry.cost.report(&mut entry.row, view.cost_usd, before, at);
         if let Some(model) = &view.model {
             entry.row.model = Some(model.clone());
         }
@@ -2094,6 +2120,37 @@ fn on_subscribed(
             }
         }
         entry.view = Some(view);
+    });
+}
+
+fn on_costs(
+    reg: &mut FleetRegistry,
+    profile: &str,
+    costs: Vec<(String, ListedCost)>,
+    asked_at: f64,
+    dirty: &mut bool,
+) {
+    let FleetRegistry {
+        rows, costs: known, ..
+    } = reg;
+    for (session_id, cost) in costs {
+        let key = RowKey {
+            profile: profile.to_owned(),
+            session_id,
+        };
+        let listed = Dated { cost, asked_at };
+        touch(rows, &key, dirty, |entry| {
+            let reports = entry
+                .view
+                .as_ref()
+                .is_some_and(|view| view.cost_usd.is_some());
+            entry.cost.list(&mut entry.row, listed, reports);
+        });
+        known.insert(key, listed);
+    }
+    // A row that comes with a later list still finds its number.
+    known.retain(|key, listed| {
+        key.profile != profile || listed.asked_at == asked_at || rows.contains_key(key)
     });
 }
 

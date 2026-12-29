@@ -4,6 +4,90 @@
 
 ## 2026-12-29
 
+### A steer is handed over until the turn takes a step, and unread words come back
+
+**Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more
+([measured](LEARNINGS.md#2026-12-29--hermes-answers-queued-to-a-steer-and-what-then-happens-to-it-depends-on-the-turn)). So Talaria says "handed over", keeps
+the words and watches the turn ([`handed.rs`](../../crates/talaria-core/src/queue/handed.rs)). One rule holds for the composer
+(Alt+K, `/steer`) and for the fleet view.
+
+- **Read** is what follows a new request: a text, a thought or the next tool call. A tool result or `agent.step` after the words
+  shows that request, and Hermes puts the words into it. The stored row of the steer with its `submission_id` says it too.
+- **A text without a new request is no step.** It answers a request that was on its way before the words. The very first request of
+  a turn doesn't count either: Hermes had built it before.
+- **Words for the last answer** go into one more request that Hermes adds. Talaria can't prevent that, and must not give them back,
+  or they would be sent twice.
+- **Unread** is everything else when the turn ends. The words come back: into the reply line, in front of what stands there, or
+  into an empty draft, with the full text in a notice. Enter sends them as a new prompt.
+
+**Talaria sends nothing by itself.** A prompt starts a turn and costs money, and after the end of a turn the words may no longer fit.
+
+**The remaining doubt goes to the person.** Between a tool result and the text that follows, a turn can end by a stop
+after the agent has read the words. They then come back although they were read. The other way round words would be lost. After a stop
+during a tool, Hermes keeps the words in the conversation, so with Enter the next request has them twice: once as a remark, once as the
+prompt. The person decides that; without Enter nothing would act on them.
+
+**Without an answer** the words stay in the line, and the same words can't be steered a second time.
+
+**The older rule of the composer stays**: a steer that Hermes refuses because the turn is over is queued as the next prompt, because
+the person pressed the key in the conversation where they see it run. The fleet view only leaves the words in the line.
+
+**Revisit when** Hermes says in an event that a steer was read or dropped.
+
+### A cost in the fleet is shown only when Hermes stands by it
+
+**Decision.** A session that Talaria has open reports its own cost. Every other row takes it from `GET /api/sessions` of the dashboard,
+because no form of `session.list` has it. [`cost.rs`](../../crates/talaria-core/src/fleet/cost.rs) holds the rules.
+
+- **A sum counts only with a status or a source**, as in Hermes itself. A route without prices has the sum `0.0` and no status,
+  and after a change from a priced to an unpriced model the sum lacks a part and the status is `unknown`. Both stay empty.
+- **`included` shows `incl.`**, or the sum when an earlier part of the session had a price.
+- **The number of the session itself wins** over a list that was asked for before it, and over a smaller one: a cost only grows.
+- **No timer.** The list is read when the view opens and one second after a turn in it has ended, so ends close together are one read.
+  No session is attached for a number.
+
+**A gateway without the route or the fields** shows the view as before, without a notice, and isn't asked again until the view opens anew.
+
+**Known gap.** The list has the 100 sessions that were active last. An older live session stays empty.
+
+**Revisit when** `session.list` or an event has the cost.
+
+### One end of background work gives one alert
+
+**Decision.** A process that ends is seen twice: in the list that Talaria reads every five seconds, and in the turn that Hermes starts
+to report it. The alert for the process wins, because it says what happened.
+[`ends.rs`](../../crates/talaria-core/src/background/ends.rs) holds the rules.
+
+- **List first.** The process alerts, and the end of the turn that names it does not.
+- **Turn first.** Its alert waits for the list. The process then alerts for both. If its end earns no alert, for example because
+  `failed` is in no list, the waiting one goes out.
+- **The turn asks something.** That always alerts.
+- **An alert that the shared limit drops** was no alert, so the turn still gives one.
+
+**What is news.** An end that is seen while the list is read, or one of the last minute after a gap. The first list of a session only
+says what was over before. A process that the person or anyone else stopped is never news.
+
+**The text** has the program and one plain word after it. A command line can hold keys, addresses and names, and a desktop notification
+is readable for everybody who sees the screen.
+
+**Known gap.** Hermes names the process in the turn, and the fleet doesn't see that text. Who leaves the session between the two can
+get both alerts.
+
+**Revisit when** Hermes sends the end of a process as an event.
+
+### Silence needs a report that the window is in front
+
+**Decision.** With `[notifications] when = "unfocused"` an alert is dropped only when the last thing that the terminal said is that its
+window is in front. Without a report, alerts come. A person who hears one too many has lost nothing; one who hears none can wait for hours.
+
+- **After Ctrl+Z, an editor or a stop** the last report no longer counts. An editor can have its own window, and nothing was
+  reported meanwhile.
+- **A dropped alert leaves the shared limit alone**, so it can't hold back the next one.
+- **The reports are on only with the setting.** They end before another program has the terminal, at the end and in the panic hook, so no
+  `[I` reaches a shell. A process that is killed with signal 9 can't clean up; this holds for every mode.
+
+**The risk stays with the person** and is in the description of the setting: a window can be in front of an empty chair.
+
 ### A message shows a time that is true, or none
 
 Hermes stores a time with each message and sends none with a live event. Talaria dropped the stored one, and a stored time of the wrong

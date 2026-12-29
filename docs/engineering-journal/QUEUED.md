@@ -10,12 +10,11 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### I-131. Search in the text of all sessions, one line for repeated tool calls, task lists in the background
+#### I-131. Search in the text of all sessions, one line for repeated tool calls
 
 - **Find a session by words in its messages**, from `/resume`. Hermes has `GET /api/sessions/search`; Talaria looks at titles
   and ids only. M.
 - **One receipt for several calls of one tool of a tool server**, with a count. Today only Hermes's own read-only tools fold. S to M.
-- **Task progress of a session in the fleet view's peek.** The data is there and nothing draws it. S.
 
 The model beside each reply and editing the task list [wait for Hermes](#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
@@ -47,15 +46,9 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-056. Cost of other sessions, steering from the fleet view, alerts for background work
+#### I-058. Open a session in a new Zellij pane
 
-- Cost of sessions that this Talaria did not open (`GET /api/sessions`). S.
-- Steer a running session from the fleet view. A reply only queues today. S.
-- An alert when a background process or a `/bg` task ends. The signal exists and is dropped. S.
-
-#### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
-
-Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
+Off unless chosen. S.
 
 #### I-050. Zellij: an automatic test of the full-screen workspace
 

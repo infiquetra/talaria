@@ -105,7 +105,7 @@ impl BackgroundWork {
             |task| matches!(&task.state, BgState::Running { task_id: id, .. } if id == &task_id),
         ) {
             let task = self.bg_tasks.remove(index);
-            self.result(task_id, text, Some(task.text), effects);
+            self.result(task_id, text, Some(task), effects);
         } else if self
             .bg_tasks
             .iter()
@@ -126,7 +126,7 @@ impl BackgroundWork {
             .position(|task| matches!(task.state, BgState::ReplyLost))
         {
             let task = self.bg_tasks.remove(index);
-            self.result(task_id, text, Some(task.text), effects);
+            self.result(task_id, text, Some(task), effects);
         } else {
             self.result(task_id, text, None, effects);
         }
@@ -149,7 +149,7 @@ impl BackgroundWork {
         &mut self,
         task_id: String,
         text: String,
-        prompt: Option<String>,
+        task: Option<BgTask>,
         effects: &mut Vec<BackgroundEffect>,
     ) {
         if !self.shown_task_ids.insert(task_id.clone()) {
@@ -160,15 +160,16 @@ impl BackgroundWork {
             None => BgResult::Answer(text),
         };
         let failed = matches!(result, BgResult::Failed(_));
+        self.note_task_end(&task_id, task.as_ref(), failed);
         effects.push(BackgroundEffect::InsertResult {
             cell: BackgroundCell {
                 task_id: task_id.clone(),
-                origin: if prompt.is_some() {
+                origin: if task.is_some() {
                     BgOrigin::Here
                 } else {
                     BgOrigin::Elsewhere
                 },
-                prompt,
+                prompt: task.map(|task| task.text),
                 result,
             },
         });

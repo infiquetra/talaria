@@ -55,6 +55,9 @@ const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 // Button/wheel events and extended coordinates. No pointer-motion reporting.
 const MOUSE_ON: &[u8] = b"\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF: &[u8] = b"\x1b[?1006l\x1b[?1000l";
+/// Report when the window comes to the front and when it leaves it.
+const FOCUS_ON: &[u8] = b"\x1b[?1004h";
+const FOCUS_OFF: &[u8] = b"\x1b[?1004l";
 const HIDE_CURSOR: &[u8] = b"\x1b[?25l";
 const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 /// Kitty keyboard protocol: push the disambiguate-escape-codes flag, and pop it.
@@ -892,6 +895,8 @@ struct SharedRestoreState {
     status_written: AtomicBool,
     /// Kept outside the mutex so a panic can clear `OSC 9;4` progress while that mutex is held.
     progress_written: AtomicBool,
+    /// Kept outside the mutex so a panic can end the focus reports while that mutex is held.
+    focus_reported: AtomicBool,
     /// Single unified atomic ownership word for `OSC 133` turn zones and restore claims:
     /// low 2 bits = visible open zone (`ZONE_NONE` / `ZONE_PROMPT_PENDING` / `ZONE_OUTPUT_OPEN`),
     /// bit 2 = `ZONE_IN_FLIGHT` (normal writer owns the active zone transition),
@@ -917,6 +922,15 @@ impl RestoreLink {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What ends the focus reports, when they are on.
+    fn focus_off(&self) -> &'static [u8] {
+        if self.shared.focus_reported.swap(false, Ordering::SeqCst) {
+            FOCUS_OFF
+        } else {
+            b""
+        }
     }
 
     fn is_restore_claimed(&self) -> bool {
@@ -1017,6 +1031,7 @@ impl RestoreLink {
         let Some((state, clear_status, clear_progress, open_zone)) = claimed else {
             return Ok(false);
         };
+        w.write_all(self.focus_off())?;
         w.write_all(&restore_sequence(
             &state,
             clear_status,
@@ -1054,7 +1069,7 @@ impl RestoreLink {
         let Some(bytes) = plan else {
             return false;
         };
-        if w.write_all(&bytes).is_ok() {
+        if w.write_all(&[self.focus_off(), &bytes].concat()).is_ok() {
             let _ = w.flush();
         }
         true
@@ -1313,6 +1328,8 @@ pub struct InlineTerminal<W: io::Write> {
     closed: bool,
     released: bool,
     mouse: bool,
+    /// Focus reports are wanted while this terminal is in use.
+    focus_reports: bool,
     held_alert: Option<(u8, Vec<u8>)>,
     /// True while `top` is the viewport's real first row. A resize ends that: the terminal moves
     /// the screen by rules of its own, so from then on rows are reached only from the cursor.
@@ -1386,6 +1403,7 @@ impl<W: io::Write> InlineTerminal<W> {
             closed: false,
             released: false,
             mouse: false,
+            focus_reports: false,
             held_alert: None,
             anchored: true,
             covered_resize: false,
@@ -1442,6 +1460,25 @@ impl<W: io::Write> InlineTerminal<W> {
     /// Enable or disable `OSC 7501` status records independently of `OSC 9;4` tab progress.
     pub fn set_status_reporting(&mut self, enabled: bool) {
         self.status_reporting = enabled;
+    }
+
+    /// Ask the terminal to say when its window comes to the front and when it leaves it. It is
+    /// asked to stop whenever another program gets the terminal, and at the end.
+    pub fn report_focus(&mut self) -> io::Result<()> {
+        self.focus_reports = true;
+        self.start_focus_reports()
+    }
+
+    fn start_focus_reports(&mut self) -> io::Result<()> {
+        if !self.focus_reports || self.closed || self.link.is_restore_claimed() {
+            return Ok(());
+        }
+        self.link
+            .shared
+            .focus_reported
+            .store(true, Ordering::SeqCst);
+        self.out.write_all(FOCUS_ON)?;
+        self.out.flush()
     }
 
     /// Remember the finished rows above the live region from now on, so that a recording can
@@ -3470,6 +3507,7 @@ impl<W: io::Write> InlineTerminal<W> {
                 self.jump(&mut batch, 0, self.top);
             }
         }
+        batch.put(self.link.focus_off());
         batch.put(PASTE_OFF);
         if self.caps.keyboard_enhancement {
             batch.put(FLAGS_POP);
@@ -3550,6 +3588,7 @@ impl<W: io::Write> InlineTerminal<W> {
             return Err(error);
         }
         self.released = false;
+        self.start_focus_reports()?;
         if let Some((_, bytes)) = self.held_alert.take() {
             self.out.write_all(&bytes)?;
             self.out.flush()?;
@@ -3659,6 +3698,9 @@ impl<W: io::Write> InlineTerminal<W> {
         self.out
             .write_all(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")?;
         self.out.write_all(PASTE_ON)?;
+        // Off and on again, so that the terminal says anew where it is.
+        self.out.write_all(self.link.focus_off())?;
+        self.start_focus_reports()?;
         if self.mouse {
             self.out.write_all(MOUSE_ON)?;
         }

@@ -108,5 +108,7 @@ mod rest_client;
 mod rest_fixtures;
 #[path = "integration/scan.rs"]
 mod scan;
+#[path = "integration/session_costs_api.rs"]
+mod session_costs_api;
 #[path = "integration/voice_api.rs"]
 mod voice_api;

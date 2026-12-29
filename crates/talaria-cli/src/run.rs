@@ -32,7 +32,7 @@ use talaria_app::appearance::{AppearanceView, ThemeFileSession};
 use talaria_app::attachments::{Action as AttachmentAction, LabelStyle};
 use talaria_app::bg::dialog::{DialogEvent, DialogStatus, LaunchSubmit};
 use talaria_app::comforts::{editor, prompt_history::PromptHistory, suspend};
-use talaria_app::config::{self, LoadedConfig};
+use talaria_app::config::{self, AlertWhen, LoadedConfig};
 use talaria_app::connection::OpenConnection;
 use talaria_app::context::ContextBlock;
 use talaria_app::failure::{self, LaunchFailure};
@@ -595,6 +595,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
     terminal_activity: Option<TerminalActivity>,
+    /// Whether the window is in front, as far as the terminal has said it.
+    in_front: Option<bool>,
     released: Arc<AtomicBool>,
     editor_failure: Option<Outcome>,
     /// The draft the external editor was given, to find words that arrived in the meantime.
@@ -1144,6 +1146,7 @@ fn fleet_action(action: Action) -> Option<FleetAction> {
         Action::FleetOpenInPane => FleetAction::OpenInPane,
         Action::FleetPeek => FleetAction::Peek,
         Action::FleetReply => FleetAction::Reply,
+        Action::FleetSteer => FleetAction::Steer,
         Action::FleetStop => FleetAction::Stop,
         Action::FleetEnd => FleetAction::End,
         Action::FleetArchive => FleetAction::Archive,
@@ -3513,6 +3516,11 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 if let Some(character) = typed_character(&key) {
                     return input(FleetViewInput::Text(character));
+                }
+                if fleet.focus() == &FleetFocus::Reply
+                    && self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetSteer)
+                {
+                    return input(FleetViewInput::Action(FleetAction::Steer));
                 }
                 match key.code {
                     KeyCode::Enter => input(FleetViewInput::Enter),
@@ -7697,6 +7705,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn is_watched(&self) -> bool {
+        self.config.notifications.when == AlertWhen::Unfocused && self.in_front == Some(true)
+    }
+
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         self.terminal_activity.take()
     }
@@ -7715,6 +7727,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ScreenInput::Continued | ScreenInput::Resumed(_) => Some(TerminalActivity::Resume),
             _ => None,
         };
+        match &input {
+            ScreenInput::Terminal(Event::FocusGained) => self.in_front = Some(true),
+            ScreenInput::Terminal(Event::FocusLost) => self.in_front = Some(false),
+            // What happened while Talaria was stopped is not known.
+            ScreenInput::Continued => self.in_front = None,
+            _ => {}
+        }
         let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
@@ -9885,6 +9904,8 @@ impl<W: io::Write> TuiScreen<W> {
             input.pause()?;
         }
         self.terminal.release()?;
+        // Another program has the window, and it can be left from there.
+        self.in_front = None;
         if let Some(guard) = &self.guard {
             guard.leave_raw()?;
         }
@@ -10610,6 +10631,9 @@ fn session(
     terminal.set_bracketed_paste_supported(startup_probe.bracketed_paste);
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
+    if config.notifications.when == AlertWhen::Unfocused {
+        terminal.report_focus().map_err(TerminalError::Io)?;
+    }
     terminal.set_inline_theme(inline_canvas, false);
     if config.flight.cast
         && writer
@@ -10696,6 +10720,7 @@ fn session(
         seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
         terminal_activity: None,
+        in_front: None,
         released: Arc::new(AtomicBool::new(false)),
         editor_failure: None,
         editor_draft: None,
@@ -11173,6 +11198,34 @@ mod tests {
         fn assert_approval(actions: &[UserAction], n: i64) {
             assert_eq!(answers(actions), 1);
             assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn the_steer_key_of_the_reply_line_is_not_text_and_not_enter() {
+            for (chord, code, modifiers) in [
+                ("alt+k", KeyCode::Char('k'), KeyModifiers::ALT),
+                ("ctrl+s", KeyCode::Char('s'), KeyModifiers::CONTROL),
+            ] {
+                let chosen = BTreeMap::from([("fleet_steer".to_owned(), vec![chord.to_owned()])]);
+                let (map, _) = KeyMap::from_entries(&chosen);
+                let mut cards = Cards::new(map);
+                cards.input(FleetViewInput::Action(FleetAction::Reply));
+                assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::Reply);
+                assert!(matches!(
+                    cards.event(KeyEvent::new(code, modifiers), 1).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Action(
+                        FleetAction::Steer
+                    ))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Char('k'), 2).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Text('k'))]
+                ));
+                assert!(matches!(
+                    cards.press(KeyCode::Enter, 3).as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Enter)]
+                ));
+            }
         }
 
         #[test]
@@ -17236,6 +17289,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,
@@ -17820,6 +17874,36 @@ mod tests {
             input(super::ScreenInput::Continued),
             Some(TerminalActivity::Resume)
         ));
+    }
+
+    #[test]
+    fn the_window_counts_as_watched_only_with_the_setting_and_a_report() {
+        use crossterm::event::Event;
+        use talaria_app::app::Screen;
+        use talaria_app::config::AlertWhen;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let state = AppState::new("focus");
+        let input = |screen: &mut TuiScreen<_>, event| {
+            let actions = screen.input(event, &state.view(), Instant::now());
+            assert!(actions.is_empty());
+            assert_eq!(screen.composer.text(), "");
+            screen.is_watched()
+        };
+        let gained = || super::ScreenInput::Terminal(Event::FocusGained);
+        let lost = || super::ScreenInput::Terminal(Event::FocusLost);
+        assert!(!input(&mut screen, gained()), "without the setting");
+        screen.config.notifications.when = AlertWhen::Unfocused;
+        screen.in_front = None;
+        assert!(!screen.is_watched(), "nothing was reported");
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, lost()));
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, super::ScreenInput::Continued));
+        assert!(input(&mut screen, gained()));
+        screen.release_terminal().unwrap();
+        assert!(!screen.is_watched(), "another program has the window");
     }
 
     #[test]
@@ -18653,6 +18737,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,

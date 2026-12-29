@@ -12,6 +12,12 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Steer a session from the fleet view](docs/terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it): in the reply line, Alt+K hands your text to the turn that runs, and Enter queues it as before. If the turn ends before the agent has read it, the text comes back into the line and Enter sends it as a new prompt. The key is `fleet_steer` under `[keys]`.
+- The peek of a session in `/fleet` says [how far its plan is](docs/terminal-ui.md#how-far-a-session-is): `Plan: 1 of 3 done · Write the tests`.
+- `/fleet` shows [what every session has cost](docs/terminal-ui.md#what-the-sessions-have-cost), also those that another program opened, as far as Hermes knows it. `incl.` stands for a plan, and nothing for a cost that is not known.
+- [An alert when background work ends](docs/configuration.md#notifications): a background process or a `/bg` task that ends well counts as `done`, one that fails as `failed`. The alert names the program and nothing else of the command line.
+- `[notifications] when = "unfocused"` keeps [alerts back while the window is in front](docs/configuration.md#notifications). It needs a terminal that reports its focus, and in tmux `focus-events on`.
+
 - [Post what a review found on its pull request](docs/workflows/builtins.md#post-the-findings-on-a-pull-request) with `talaria workflow post-review <run-id>`: one review that only comments, with comments at the lines of the diff. You see the pull request, the account and the whole text first, and nothing is posted before you type `yes`. A run is posted only once. A `@name` in the findings calls nobody, and keys and paths outside the repository are taken out.
 - [Discard a single hunk in `/changes`](docs/terminal-ui.md#discard-a-single-hunk) with X, after a question that names the file and the lines. Every other byte of the file stays. When Talaria can't promise that, for example because an agent wrote the file meanwhile, it discards nothing and says why. A key that is held down no longer answers the question, also for whole files.
 - [Stage a single hunk in `/changes`](docs/terminal-ui.md#stage-a-single-hunk): press Enter on a file, choose a hunk with the arrows and press Space. Each hunk says whether it is staged, a file that is staged in part has its own mark in the list, and Space there stages the rest. If the file changed since you read the diff, nothing is staged and you see the new diff.
@@ -78,6 +84,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Switch single tools of a tool server](docs/terminal-ui.md#switch-single-tools-of-a-server) on and off in `/mcp`. Enter opens a server with all its tools, also those that are off. Space switches one, Ctrl+A all of them, and Ctrl+S saves; before that nothing is sent. Patterns in the filter stay as they are, and when somebody else changed it meanwhile, you see how before anything is saved. A server that a plugin brought can be switched too, and so can its tools.
 
 ### Fixed
+
+- What the agent had written no longer disappears from the conversation when you steer during its last answer.
+- Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
 
 - `/changes` opens the worktree that the session works in: after `talaria -w`, where it said that Hermes had not reported a folder, and after a `/cd` into a worktree, where it showed the main checkout. When it may not open the folder, it now names it and says why.
 

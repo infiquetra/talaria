@@ -2,6 +2,49 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Hermes answers `queued` to a steer, and what then happens to it depends on the turn
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A steer during a tool call was in the next request of the same turn. A steer
+while the last answer was written got the same `{"status": "queued"}`, and 0.1 s after that answer Hermes made one more request with the
+words as a row of the user, inside the same turn. In a recording of the frames that request shows only as `message.interim` with an empty
+text and `agent.step` with `iteration: 1`; then a new segment of `message.delta` follows, and one `message.complete` for both answers. The
+first version of this feature gave the words back at that end, and Enter sent them a second time. A steer in a turn that was then stopped
+was in no request. `a_request_that_hermes_adds_behind_the_answer_has_the_words` in
+[`queue_handed.rs`](../../crates/talaria-core/tests/integration/queue_handed.rs) holds the recorded order.
+
+**Mechanism.** Hermes keeps a steer beside the running turn. It adds it behind the last tool result before the next request
+(`agent/turn_iteration_prep.py`), sends `agent.step` just before that, and makes what is left at the end its next turn
+(`_merge_leftover_steer` in `gateway/run_busy.py`), except after a stop by the person, when it drops it.
+
+**Generalizable rule.** An acknowledgement says who holds the message, not who has read it. Keep the words until something happens that
+is only possible after they were read, and record the real frames before deciding what that something is.
+
+## 2026-12-29 — A cost of `0.0` in the session list of Hermes can mean "no price known"
+
+**Evidence.** Stock Hermes v1.1.1, `GET /api/sessions?order=recent&limit=100`. A session on a route without prices has
+`estimated_cost_usd: 0.0` with `cost_status: null`. A session that went from a priced to an unpriced model has the sum of the first part
+with `cost_status: "unknown"`. A plan has `0.0`, `included` and the source `none`.
+`only_a_sum_with_a_status_or_a_source_is_a_number` in
+[`fleet_cost.rs`](../../crates/talaria-core/tests/integration/fleet_cost.rs) holds these cases.
+
+**Mechanism.** One row has one sum over all models and the status of the last one.
+
+**Generalizable rule.** Read a number together with the field that says how it came about. Without that field, a zero is not a
+measurement.
+
+## 2026-12-29 — The end of a process and the turn that reports it come in either order
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model. A process that ended was in `process.list` after 0.02 to 0.06 s. With
+`notify_on_complete`, a turn that reports it began about 3.3 s later. Talaria reads the list every 5 s, so it can see the whole turn before the end.
+A stopped process has `completion_reason: "killed"`, no turn, and no word of who stopped it. A `/bg` task that the provider refused
+comes back as an ordinary answer.
+`one_end_gives_one_alert_in_either_order` in
+[`background_ends.rs`](../../crates/talaria-core/tests/integration/background_ends.rs) and the tests of
+[`work_ends.rs`](../../crates/talaria-app/src/app/work_ends/tests.rs) hold both orders.
+
+**Generalizable rule.** When two sources tell of one event, decide which one speaks and let the other wait for it. Don't rely on
+the order that the clock usually gives.
+
 ## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,
