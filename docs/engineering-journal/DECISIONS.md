@@ -4,6 +4,35 @@
 
 ## 2026-12-29
 
+### Calls of a tool server share a receipt only when they are the same tool and all succeeded
+
+**Decision.** In `compact` and `full`, consecutive successful calls of one tool of a tool server or connector are one receipt with the
+name and the number. [`tool_runs.rs`](../../crates/talaria-core/src/session/tool_runs.rs) holds the rules, beside those for Hermes's own
+read-only tools, which stay as they were.
+
+- **The same tool** has the same `name`, `app` and `action` in its label. The words on the screen are the same for `lab_two` and
+  `lab-two`, and the name is the same for two accounts of a connector. The name of the call doesn't count, because a call through the
+  bridge is stored as `tool_call`. A call without a label, or with several, never joins.
+- **What ends a run:** a failure, a stop, a note about an approval, another tool, text, reasoning, a question, an approval, a lost
+  connection and the end of the turn.
+- **A stopped call is told apart by its result**, because Hermes reports it without an error
+  ([measured](LEARNINGS.md#2026-12-29--a-stopped-call-can-arrive-as-a-success)). Only the beginning of the result counts, so a tool that
+  quotes such a sentence isn't taken for stopped. After a stop from this window Talaria used to drop every event of the turn. It now takes
+  the end of a call of a tool server that is still shown as running, because such a call can have changed something. Without that event
+  the line says `not finished`, as before.
+- **The receipt never says "read" or "explored"**, and no failed or stopped call is inside its number. These tools can change things
+  outside, and Hermes doesn't say which of them only read.
+- **A note about an approval is the word of the tool.** It is shown as that and is not in the permissions log, or a server could write
+  there that the person had agreed.
+
+**The finished calls wait in the live region** until the run ends, so that scrollback gets the receipt once. With the setting off, and in
+`quiet` and `off`, nothing waits.
+
+**Rejected.** A list of what the calls were about, as in `Explored`: the arguments of a foreign tool have no field that is known to say it.
+One setting for both kinds: a person can want to see each call that may change something and still have reads as one line.
+
+**Revisit when** Hermes says of a call that it was stopped, or stores the outcome of a call.
+
 ### The page of a toolset says only what Hermes says
 
 **Decision.** [`toolset.rs`](../../crates/talaria-core/src/capabilities/toolset.rs) holds the answer of

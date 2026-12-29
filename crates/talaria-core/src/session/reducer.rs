@@ -492,6 +492,7 @@ fn session(
                 | "tool.progress"
                 | "tool.complete"
         )
+        && !(name == "tool.complete" && completes_server_tool(state, payload))
     {
         return;
     }
@@ -1253,6 +1254,21 @@ fn complete_text(state: &mut SessionState, payload: &Value) {
     };
     state.seal_assistant();
     add_assistant(state, addition, true, false, false);
+}
+
+/// Whether a completion belongs to a call of a tool server that is still shown as running. Such a
+/// call can have changed something outside, so its end is told after a stop too: it was stopped, it
+/// failed, or it came through.
+fn completes_server_tool(state: &SessionState, payload: &Value) -> bool {
+    payload["tool_id"]
+        .as_str()
+        .and_then(|id| state.tools.get(id))
+        .and_then(|index| state.cells.get(*index))
+        .is_some_and(|cell| {
+            matches!(cell, Cell::Tool(call)
+                if call.status == ToolStatus::Running
+                    && super::tool_runs::server_tool(call).is_some())
+        })
 }
 
 fn tool(state: &mut SessionState, name: &str, payload: &Value) {

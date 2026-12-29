@@ -2,6 +2,41 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A stopped call can arrive as a success
+
+**Evidence.** Stock Hermes v1.1.1, a scripted model, a real tool server (MCP) over standard input and output, and a plugin with a tool that
+only sleeps. A stop, from the same window and from a second one, gave three different ends:
+
+- A call that the server gave up came as `is_error: true` with `{"error": "MCP call interrupted: user sent a new message"}`. In the
+  stored rows Hermes had appended a remark behind some of these objects, so they were no longer one JSON value.
+- A call of a tool that doesn't react to a stop came as `is_error: false` with the text
+  `[Tool execution cancelled — … was abandoned: explicit stop requested]`.
+- A call that had not begun had no event at all, only a notice of the turn.
+
+`a_stopped_call_that_arrives_as_a_success_ends_the_run_and_says_that_it_was_stopped` in
+[`tool_runs.rs`](../../crates/talaria-core/tests/integration/tool_runs.rs) holds the shapes.
+
+**Mechanism.** Hermes marks a call as failed by the shape of its result. Its executor writes a sentence in place of a result that never
+came, and that sentence has no such shape (`agent/tool_executor.py`). The connection to a tool server writes an error of its own when it
+is cut off (`tools/mcp/handlers.py`). Hermes keeps the list of these shapes for itself in `session_rules/tool_outcomes.py`.
+
+**Generalizable rule.** Before you count a call as done, ask what the sender writes when it was stopped, and look for that too. A flag that
+says "no error" doesn't say "finished".
+
+## 2026-12-29 — A call through the bridge has another name in the stored conversation
+
+**Evidence.** The same laboratory. With a tool server connected, the request to the model had no tool of the server, only `tool_search`,
+`tool_describe` and `tool_call`. A call through `tool_call` came live as `mcp__lab__echo` and was stored as `tool_call`. The label was
+the same in both. After Hermes was killed in the middle of a turn and started again, Talaria compares what it has shown with what is
+stored. `a_call_shown_under_its_own_name_is_the_one_stored_under_the_name_of_the_bridge` in
+[`rebuild.rs`](../../crates/talaria-app/src/rebuild.rs) fails without the comparison of the labels: the call isn't recognized, and the
+conversation is shown a second time.
+
+**Mechanism.** Hermes unwraps the bridge for its events, and leaves the row as the model wrote it.
+
+**Generalizable rule.** Compare two views of one thing by the field that both sides fill from the same source, not by the name that each
+side gives it.
+
 ## 2026-12-29 — A new key of a tool counts at its next call, but a tool that was missing waits for a new conversation
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that searches, and a stand-in for the search service. In one open conversation,

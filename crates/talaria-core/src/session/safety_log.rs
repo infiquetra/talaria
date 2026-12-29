@@ -383,6 +383,12 @@ pub fn format_wire_provenance(raw: &str) -> Option<String> {
     Some(bound_chars(&cleaned, MAX_PROVENANCE_CHARS, overflowed))
 }
 
+/// A note that is not Hermes's own: made safe and cut, and never read as one of its phrases.
+pub(super) fn bounded_note(raw: &str) -> Option<String> {
+    let (cleaned, overflowed) = sanitize_for_parse(raw, PARSE_SCAN_CHARS);
+    (!cleaned.is_empty()).then(|| bound_chars(&cleaned, MAX_PROVENANCE_CHARS, overflowed))
+}
+
 fn match_known_hermes(cleaned: &str) -> Option<String> {
     let (body, interrupted) = strip_interrupted_suffix(cleaned);
     let body = body.trim_end_matches('.').trim();

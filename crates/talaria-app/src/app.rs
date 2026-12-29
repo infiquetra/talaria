@@ -940,6 +940,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn tool_verbosity(&self) -> talaria_core::layout::ToolVerbosity {
         talaria_core::layout::ToolVerbosity::default()
     }
+    /// Whether several calls of one tool of a tool server draw as one receipt.
+    fn fold_repeated_calls(&self) -> bool {
+        true
+    }
     /// Refresh the tool display settings before a scrollback commit that may precede a draw.
     fn sync_tool_display(&mut self, _view: &View<'_>) {}
     /// Identify the source before ordered commit effects reach the screen. The
@@ -18911,6 +18915,9 @@ fn commit_ready(state: &mut AppState) -> Vec<AppEffect> {
         return Vec::new();
     };
     let mut effects = Vec::new();
+    opened
+        .state
+        .hold_repeated_calls(state.layout.folds_repeated_calls());
     let ready = opened.state.final_prefix_len();
     // Compaction moves this cursor with the cells, so a newly final cell that
     // slid behind the old position is still committed.
@@ -27294,6 +27301,7 @@ async fn run_inner<S: Screen>(
     );
     state.layout.reasoning = screen.reasoning_display();
     state.layout.tool_verbosity = screen.tool_verbosity();
+    state.layout.repeated_calls_apart = !screen.fold_repeated_calls();
     state.layout.mouse = screen.mouse_navigation();
     sync_models(&mut state, screen);
     sync_picker(&state, screen);

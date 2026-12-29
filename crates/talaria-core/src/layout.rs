@@ -88,6 +88,9 @@ pub struct LayoutState {
     pub reasoning: ReasoningDisplay,
     /// How tools are drawn in this view; `/verbose` changes it without saving.
     pub tool_verbosity: ToolVerbosity,
+    /// Each call of a tool of a tool server keeps a receipt of its own, as `[ui]
+    /// fold_repeated_calls = false` asks for.
+    pub repeated_calls_apart: bool,
 }
 
 /// Pure column allocation. A later menu can use the separate row allocation.
@@ -99,6 +102,12 @@ pub struct LayoutPlan {
 }
 
 impl LayoutState {
+    /// Several calls of one tool of a tool server draw as one receipt in this view.
+    #[must_use]
+    pub fn folds_repeated_calls(&self) -> bool {
+        !self.repeated_calls_apart && self.tool_verbosity.shows_routine_receipts()
+    }
+
     /// Startup never covers a draft with a panel overlay.
     pub fn new(preferences: LayoutPreferences, columns: u16, rows: u16) -> Self {
         let mut state = Self {
@@ -110,6 +119,7 @@ impl LayoutState {
             menu_transient: false,
             reasoning: ReasoningDisplay::default(),
             tool_verbosity: ToolVerbosity::default(),
+            repeated_calls_apart: false,
         };
         state.resize(columns, rows);
         state

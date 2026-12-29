@@ -571,7 +571,7 @@ While the turn is still reading, the live region shows the run as one row, such 
 whole when something else happens: another tool, a failed call, reply text, reasoning, an
 approval or question, an interrupt, a reconnect or the end of the turn. Reads that started
 together with other calls still reach scrollback as one receipt once every read in the run has
-finished. A single read keeps its ordinary receipt. A failed call, a call Hermes labels (such as a connector or bridged tool) and
+finished. A single read keeps its ordinary receipt. A failed call, a call of a [tool server](#several-calls-of-one-tool-of-a-tool-server) and
 every shell, writing or image tool keep their own receipts and end the run. The transcript view
 (Ctrl+O) still lists every call with its arguments and output. Calls restored from a resumed
 session carry no success or failure from Hermes, so they keep one receipt each. Set
@@ -607,6 +607,31 @@ local session state only: it makes no gateway calls, changes no settings, is bou
 memory, and is never persisted to disk or carried across a session switch. Its header states
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
+
+### Several calls of one tool of a tool server
+
+In `compact` and `full`, two or more consecutive successful calls of the same tool of a tool server (MCP) or connector draw as
+one receipt with the name and the number of calls:
+
+```text
+ ✓ Lab · echo · 5 calls
+ ✗ Lab · echo  no room left · 0.3s
+ ✓ Lab · echo · 6 calls
+```
+
+While the turn runs, one line shows the run, such as `… Lab · echo · 5 calls`, and its number grows. It counts the call that is still
+running too. The receipt reaches scrollback once, when something else happens. A long name is cut, the number never.
+
+- **The same tool** means the same tool of the same server. Two accounts of one connector are two tools.
+- **These calls keep a line of their own** and end the run: a call that failed, one that was stopped, and one whose result carries a
+  note about an approval. Text, reasoning, a question, an approval, another tool, a stop and a lost connection end it too.
+- **A stopped call says `stopped`**, also when somebody stopped it from another window. It may still have had an effect.
+- **The receipt says nothing about what the tool did.** Such a tool can change things outside, so look at the calls themselves in the
+  transcript view (Ctrl+O). It lists every one with its arguments and output, and so do `/copy` and exports.
+
+A note about an approval in such a result is the word of the tool, so it reads `The tool says about its approval: …` and isn't in
+the permissions log. Calls restored from a resumed session keep one line each, because Hermes doesn't store whether they
+succeeded. Set `[ui] fold_repeated_calls = false` to keep one receipt per call; see [configuration](configuration.md#ui).
 
 ## When approvals change somewhere else
 

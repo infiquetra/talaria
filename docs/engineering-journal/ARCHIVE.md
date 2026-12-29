@@ -24,7 +24,7 @@ nowhere and does not choose the models of image tools.
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations
-stand below the titles, each with the line that it was found in. What is left of I-131 stays in [QUEUED.md](QUEUED.md#can-be-built-now).
+stand below the titles, each with the line that it was found in. What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-029. Stage or discard one hunk in `/changes`
 
@@ -38,6 +38,13 @@ and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every
 [`talaria workflow post-review`](../workflows/builtins.md#post-the-findings-on-a-pull-request) shows the text and posts it as one comment
 review after a typed yes. DECISIONS.md has
 [the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
+
+### I-131. One receipt for repeated calls of a tool server
+
+Consecutive successful calls of one tool of a tool server are
+[one receipt with their number](../terminal-ui.md#several-calls-of-one-tool-of-a-tool-server). DECISIONS.md has
+[what belongs together](DECISIONS.md#calls-of-a-tool-server-share-a-receipt-only-when-they-are-the-same-tool-and-all-succeeded).
+What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-149. A prompt typed while Hermes restarts
 
@@ -58,8 +65,8 @@ others. `/new` starts a new session as `/clear` does.
 
 ### I-131, a part. The time of each message
 
-[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. The other parts of
-I-131 stay in [QUEUED.md](QUEUED.md#can-be-built-now).
+[The transcript view shows it](../terminal-ui.md#when-each-message-was-written), with the date where the day changes. What is left of
+I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-reply-and-editing-the-task-list).
 
 ### I-106. A recording of `session.resume` after a turn that edited a file
 
