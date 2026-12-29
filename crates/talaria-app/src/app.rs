@@ -15,6 +15,7 @@ mod put_away;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
+pub(crate) mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -534,6 +535,10 @@ pub struct View<'a> {
     pub private_draft: bool,
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
+    /// This run of Talaria. Its prompts have ids that start with it.
+    pub launch_id: &'a str,
+    /// The prompts that wait for Hermes to come back.
+    pub waiting: talaria_core::queue::waiting::WaitingView,
     pub menu_fleet_enabled: bool,
     /// The remote Hermes that is the target, for the menu's reasons.
     pub menu_remote: Option<talaria_core::this_computer::Remote>,
@@ -986,6 +991,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn record_submit(&mut self, _text: &str, _has_session: bool) -> Option<String> {
         None
     }
+    /// Whether the prompt history keeps this text after Talaria ends.
+    fn keeps_prompt(&self, _text: &str) -> bool {
+        false
+    }
     /// Hand back a prompt that left the queue: it goes into the composer only when the composer
     /// is empty and no edit is open; the transcript already shows it (#232).
     fn offer_draft(&mut self, text: &str) {
@@ -1221,6 +1230,8 @@ pub struct AppState {
     first_replies: crate::first_reply::FirstReplies,
     /// Conversations of other programs that a person goes on with.
     old_conversations: Box<old_conversation::OldConversations>,
+    /// What the person typed while Hermes is away.
+    waiting: Box<waiting::Prompts>,
     /// The ends and archives that Hermes has not answered.
     put_away: Box<put_away::Running>,
     /// Host of that gateway, when it is not a loopback address.
@@ -1716,6 +1727,7 @@ impl AppState {
             local_door: crate::local_hermes::LocalDoor::new(&HostTarget::Local),
             first_replies: crate::first_reply::FirstReplies::default(),
             old_conversations: Box::default(),
+            waiting: Box::default(),
             put_away: Box::default(),
             bare_launch_uses_remote: false,
             remote_host: None,
@@ -2031,6 +2043,8 @@ impl AppState {
             first_reply: is_first_reply_waiting(self),
             private_draft: old_conversation::has_private_draft(self),
             corrections: correction_views(self),
+            launch_id: &self.launch_id,
+            waiting: waiting::view(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote: self.chosen_remote(),
             menu_remote_gateway: self.remote_gateway,
@@ -5345,6 +5359,12 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     old_conversation::look_at_draft(state);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, AppEffect::Quit))
+    {
+        effects.splice(0..0, waiting::record_all(state));
+    }
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
@@ -7281,6 +7301,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         state.hivecode.forget_model(&session);
     }
     effects.extend(connectors_effects);
+    effects.extend(waiting::look(state));
     effects.extend(commit_ready(state));
     if !turn_running(state) {
         for block in state.context_blocks.release() {
@@ -10080,6 +10101,7 @@ fn route(
                 let owner = session_owner_row(state, session_id.as_str());
                 let ticket = state.issue_ticket(owner, OpKind::Submit);
                 state.submissions.insert(submission_id.clone(), ticket);
+                waiting::goes_out(state, submission_id);
                 effects.push(AppEffect::Send(effect));
             }
             Effect::Interrupt { .. } => {
@@ -10863,6 +10885,11 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             if state.handoff.is_some() {
                 return crate::handoff::escape(state);
             }
+            if waiting::takes_esc(state)
+                && let Some(effects) = waiting::take_back(state)
+            {
+                return effects;
+            }
             if state.double_esc.press(wall_ms(), eligible) && state.opened.is_some() {
                 rewind_input(
                     state,
@@ -11038,6 +11065,13 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let voice_cutoff =
                 state.uses_client_voice() && state.client_voice.active() && state.opened.is_some();
             let mut effects = Vec::new();
+            // While Hermes is away no stop reaches the turn, and the key takes a prompt back.
+            if !voice_cutoff
+                && waiting::takes_esc(state)
+                && let Some(effects) = waiting::take_back(state)
+            {
+                return effects;
+            }
             if turn_running(state) && !state.interrupting && !voice_cutoff {
                 // Only the settle tick interrupts: a second press waits to see whether the key
                 // is held.
@@ -12186,6 +12220,11 @@ fn command_done(state: &mut AppState, typed: &str, outcome: CommandOutcome) -> V
     if let Some(input) = reread {
         effects.extend(permissions(state, input));
     }
+    if talaria_core::commands::hermes_was_away(&name, &outcome) && waiting::has_room(state) {
+        state.draft = typed.to_owned();
+        state.caret = typed.len();
+        effects.extend(load_returned_draft(state, typed.to_owned(), false));
+    }
     // The standing state hears about every presented command, whatever it did.
     if let Some(canonical) = canonical_name(typed, catalog.as_ref())
         && let Some(session_id) = state
@@ -12306,9 +12345,7 @@ fn run_command(state: &mut AppState, typed: String) -> Vec<AppEffect> {
         .map(|line| line.name)
         .unwrap_or_default();
     if state.link_failed {
-        return vec![notice_lines(&format!(
-            "Talaria is not connected to Hermes, so /{name} did not run."
-        ))];
+        return waiting::command_back(state, &typed);
     }
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(&name))];
@@ -13014,6 +13051,7 @@ fn of_host(host: u64, message: AppMessage) -> AppMessage {
 /// Session ids, profile names and gateway generations can coincide on unrelated machines.
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
+    waiting::leave_host(state);
     forget_profile_views(state);
     // Another machine's profile of the same name has an approval mode of its own.
     replace_permissions_for_profile(state, state.profile.clone());
@@ -14567,6 +14605,13 @@ fn session_model(state: &AppState) -> Option<(String, String)> {
         .zip(state.opened.as_ref().and_then(|o| o.info.provider.clone()))
 }
 
+/// The line that does the same in Talaria, for a command that this gateway refuses.
+fn done_here(state: &AppState, text: &str) -> Option<String> {
+    let line = parse_slash_line(text)?;
+    let here = state.commands.catalog.as_ref()?.done_here(&line.name)?;
+    Some(format!("/{here} {}", line.arg).trim_end().to_owned())
+}
+
 fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if text.trim().is_empty() {
         if let Some(session) = state
@@ -14582,6 +14627,11 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     }
     if let Some(refusal) = session_yes::hidden(&text) {
         return refusal;
+    }
+    let typed = text;
+    let text = done_here(state, &typed).unwrap_or_else(|| typed.clone());
+    if let Some(effects) = waiting::keeps_command(state, &typed, &text) {
+        return effects;
     }
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
@@ -15763,11 +15813,28 @@ mod correction_tests {
 
 /// Apply one queue intent to the open session; its calls go to the queue service (#232).
 fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect> {
+    // The prompts that wait for Hermes are newer than all that Hermes has.
+    if intent == QueueIntent::EnterSelection
+        && waiting::takes_select(state)
+        && let Some(effects) = waiting::take_back(state)
+    {
+        return effects;
+    }
     if let QueueIntent::SendDraftNow(text)
     | QueueIntent::SteerText(text)
     | QueueIntent::SaveEdit(text) = &intent
     {
         prompt_skills::note_sent(state, text);
+    }
+    // There is no turn to end while Hermes is away, so the prompt waits like any other.
+    if let QueueIntent::SendDraftNow(text) = &intent
+        && waiting::must_wait(state)
+    {
+        let mut effects = submit_prose_with_policy(state, text.clone(), state.draft_literal);
+        if state.draft.is_empty() {
+            effects.push(AppEffect::ClearSubmittedDraft(text.clone()));
+        }
+        return effects;
     }
     // A first message to a scheduled run waits for a yes, whichever key sent it.
     if let QueueIntent::SendDraftNow(text) | QueueIntent::SteerText(text) = &intent
@@ -16097,8 +16164,14 @@ fn clear_submitted_draft(state: &mut AppState) {
 }
 
 /// Send a prompt. One that names skills first gets their text, and later ones wait for it.
-fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+fn send_expanded(state: &mut AppState, mut payload: SubmittedAttachments) -> Vec<AppEffect> {
     let names = prompt_skills::names(state, &payload);
+    if waiting::must_wait(state) {
+        payload = match waiting::keep(state, payload, names.clone()) {
+            Ok(effects) => return effects,
+            Err(payload) => payload,
+        };
+    }
     if prompt_skills::waits(state, &names) {
         prompt_skills::submit(state, payload, names)
     } else {
@@ -16106,7 +16179,13 @@ fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<App
     }
 }
 
-fn send_payload(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+fn send_payload(state: &mut AppState, mut payload: SubmittedAttachments) -> Vec<AppEffect> {
+    if waiting::must_wait(state) {
+        payload = match waiting::keep(state, payload, Vec::new()) {
+            Ok(effects) => return effects,
+            Err(payload) => payload,
+        };
+    }
     let submission_id = state.next_submission_id();
     let expanded = payload.expanded.clone();
     let owner = foreground_row(state).unwrap_or_else(|| RowKey {
@@ -16328,7 +16407,7 @@ fn is_open_row(state: &AppState, owner: &RowKey) -> bool {
     foreground_row(state).as_ref() == Some(owner)
 }
 
-fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
+pub(crate) fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
     if let Some(row) = foreground_row(state).filter(|row| row.session_id == session_id) {
         return row;
     }
@@ -16594,6 +16673,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 .connection_generation
                 .max(state.background_generation_base.saturating_add(generation));
             state.link_state = LinkView::Connected;
+            waiting::connected(state, generation > 1);
             let mut effects = vec![AppEffect::ConnectionOpened(generation)];
             if let Some(text) = talaria_core::doctor::connect_notice(
                 state.gateway_version.as_deref(),
@@ -17253,6 +17333,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             {
                 opened.subscription_id = subscription_id;
             }
+            waiting::attached(state, &session_id);
             background_event(state, &session_id, BackgroundEvent::Attached { now_ms })
         }
         event @ LinkEvent::SessionGone { .. } => {
@@ -17261,6 +17342,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             };
             if !is_open_session(state, session_id) {
                 if let Some(key) = retained_key(state, session_id) {
+                    waiting::session_gone(state, &key);
                     state.retained_sessions.remove(&key);
                     state.pending_retained_session_sets.remove(&key);
                 }
@@ -18206,6 +18288,13 @@ fn opened_session(
             ));
         }
     }
+    if let Some(id) = state
+        .opened
+        .as_ref()
+        .map(|opened| opened.session_id.clone())
+    {
+        waiting::attached(state, &id);
+    }
     while let Some(text) = state.held.pop_front() {
         // The gateway's homes and the session workspace may have been unknown at submission.
         let held = state
@@ -18335,6 +18424,9 @@ fn finish_submission(
     outcome: ExecuteOutcome,
     kind: Option<ErrorKind>,
 ) -> Vec<AppEffect> {
+    if let Some(effects) = waiting::answered(state, &submission_id, &outcome) {
+        return effects;
+    }
     let mut effects = Vec::new();
     if matches!(outcome, ExecuteOutcome::Refused { .. }) {
         state.planner.refused(&submission_id);
@@ -19462,14 +19554,13 @@ mod attachment_tests {
             .into_iter()
             .flat_map(|message| update(&mut state, message))
             .collect();
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            AppEffect::FailureNotice {
-                kind: ErrorKind::SubmitNotSent,
-                ..
-            }
-        )));
-        assert!(effects.iter().any(|e| matches!(e,AppEffect::LoadDraft(text) | AppEffect::OfferDraft(text) if text == "keep me")));
+        // It never left, so nothing failed yet: it waits for the connection.
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::FailureNotice { .. }))
+        );
+        assert_eq!(state.view().waiting.rows[0].text, "keep me");
         let mut state = opened();
         let sent = update(
             &mut state,
@@ -21060,15 +21151,12 @@ fn interrupt_hint_wake(state: &AppState, executor: &Executor) -> Option<Instant>
 }
 
 fn queue_wake(state: &AppState, executor: &Executor) -> Option<Instant> {
-    if state.session_gone {
-        return None;
-    }
-    let due = state
+    let rows = state
         .opened
-        .as_ref()?
-        .state
-        .queue
-        .next_waiting_tick(executor.now_ms())?;
+        .as_ref()
+        .filter(|_| !state.session_gone)
+        .and_then(|opened| opened.state.queue.next_waiting_tick(executor.now_ms()));
+    let due = rows.into_iter().chain(waiting::next_due(state)).min()?;
     executor.started.checked_add(Duration::from_millis(due))
 }
 
@@ -25990,6 +26078,11 @@ fn foreground_job(state: &mut AppState, job: ForegroundJob) -> Vec<AppEffect> {
     use talaria_core::fleet_view::{FleetViewInput, ReplyOutcome, StopOutcome};
     match job {
         ForegroundJob::Reply { key, text } => {
+            // The reply line keeps its text and says that nothing was sent, so it does not wait.
+            if waiting::must_wait(state) {
+                let outcome = waiting::reply_outcome(state);
+                return fleet_input(state, FleetViewInput::ReplyDone { key, outcome });
+            }
             let effects = submit_prose(state, text);
             let sent = effects.iter().find_map(|effect| match effect {
                 AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
@@ -27470,6 +27563,11 @@ async fn run_inner<S: Screen>(
     }
     state.held.extend(prompt_skills::unsent(&state));
     outcome.stderr.push_str(&held_text(&state.held));
+    outcome
+        .stderr
+        .push_str(&waiting::last_words(&state, |text| {
+            screen.keeps_prompt(text)
+        }));
     outcome
         .stderr
         .push_str(&unsent_edits(state.memory.unsent()));

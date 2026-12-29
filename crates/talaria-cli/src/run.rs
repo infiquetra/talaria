@@ -117,7 +117,7 @@ use talaria_tui::prompts::{
 };
 use talaria_tui::put_away::PutAwayKeys;
 use talaria_tui::queue::{
-    QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys,
+    QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys, render_waiting,
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
 use talaria_tui::review_view::{draw_editable_review, draw_review_themed, review_editor_offset};
@@ -135,7 +135,7 @@ use talaria_tui::subagents::{
 };
 use talaria_tui::terminal::{
     InlineTerminal, InputThread, ScreenCast, ScrollbackZone, TerminalError, TerminalFeatures,
-    TerminalGuard, ZonedLines, probe_startup_full, spawn_input, terminal_size,
+    TerminalGuard, ZonedLines, probe_startup_full, spawn_input_at, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -2262,8 +2262,13 @@ fn preview_text(text: &str, limit: usize) -> Option<String> {
 
 /// What the queue section draws for the open session (#232).
 fn queue_view(view: &View<'_>) -> Option<QueueView> {
-    view.state
-        .map(|state| state.queue.view(view.turn_running()))
+    let mut queue = view.state?.queue.view(view.turn_running());
+    queue.leave_out_own(&talaria_app::sessions::submission_ids_of(view.launch_id));
+    // A prompt that waits for Hermes is not being sent, and its own row says so.
+    if !view.waiting.rows.is_empty() {
+        queue.sending = 0;
+    }
+    Some(queue)
 }
 
 /// A queued message is selected or being edited, so the queue takes its keys, Esc among them,
@@ -4267,6 +4272,9 @@ impl<W: io::Write> TuiScreen<W> {
                     && !self.mention_list_open()
                     && !self.composer.is_collecting_burst() =>
             {
+                if !view.waiting.rows.is_empty() {
+                    return Some(vec![UserAction::Queue(QueueIntent::EnterSelection)]);
+                }
                 handle_selection_key(raw, &queue, &self.keymap)?
             }
             Some(Action::ComposerSendNow | Action::ComposerSteer) => {
@@ -8648,19 +8656,24 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         };
         let composer_gets_keys = self.composer_gets_keys(view);
         let queue_keys = QueueKeyLabels::from_keymap(&self.keymap);
-        let queue = MarkdownTailSection::new(
-            queue_view(view)
-                .map(|queue| {
-                    render_preview_with_keys(
-                        &queue,
-                        width,
-                        composer_gets_keys,
-                        &self.theme.views,
-                        &queue_keys,
-                    )
-                })
-                .unwrap_or_default(),
-        );
+        let mut queue_lines = queue_view(view)
+            .map(|queue| {
+                render_preview_with_keys(
+                    &queue,
+                    width,
+                    composer_gets_keys,
+                    &self.theme.views,
+                    &queue_keys,
+                )
+            })
+            .unwrap_or_default();
+        queue_lines.extend(render_waiting(
+            &view.waiting,
+            width,
+            &queue_keys,
+            &self.theme.views,
+        ));
+        let queue = MarkdownTailSection::new(queue_lines);
         // Measured before the composer section borrows the composer.
         let interrupt_reaches_turn =
             view.link == LinkView::Connected && self.interrupt_reaches_turn(view);
@@ -9467,6 +9480,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn record_submit(&mut self, text: &str, has_session: bool) -> Option<String> {
         record_ran_line(&mut self.composer, &mut self.history, text, has_session)
+    }
+
+    fn keeps_prompt(&self, text: &str) -> bool {
+        self.history.keeps(text)
     }
 
     fn command_usage(&self) -> talaria_core::commands::state::CommandUsage {
@@ -10721,7 +10738,9 @@ fn session(
     )
     .map_err(TerminalError::Io)?;
     suspend::catch_interrupts_while_released().map_err(TerminalError::Io)?;
-    screen.input = spawn_input(move |event| sender.send(ScreenInput::Terminal(event)).is_ok());
+    screen.input = spawn_input_at(Some(size), move |event| {
+        sender.send(ScreenInput::Terminal(event)).is_ok()
+    });
     let outcome = runtime.block_on(app::run_with_remote_audio(
         launch,
         setup,

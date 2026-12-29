@@ -7,7 +7,10 @@ use crate::{
     support::{Launch, Terminal},
 };
 use serde_json::{Value, json};
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 const SESSION: &str = "local-5ee5a17000000000000000000000000000000000000000000000000000000000";
@@ -137,6 +140,25 @@ fn a_change_outside_shows_without_a_key() {
         assert_eq!(window.told(OUTSIDE), 1);
         window.gateway.assert_no_violations();
     }
+}
+
+/// Hermes sends an event whatever it still has to answer on the same connection.
+#[test]
+fn a_change_shows_while_another_read_waits() {
+    let mut window = Window::open(30, 120);
+    window.gateway.hold("config.get");
+    let before = window.gateway.requests("config.get").len();
+    window.terminal.type_line("/verbose full");
+    let asked = Instant::now();
+    while window.gateway.requests("config.get").len() == before {
+        assert!(asked.elapsed() < WAIT, "the display settings were not read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    window.moves("off");
+    window.wait("no mode", |screen| !screen.contains("approvals: "));
+    window.gateway.release("config.get");
+    window.shows("approvals: off");
+    window.shows(OUTSIDE);
 }
 
 #[test]

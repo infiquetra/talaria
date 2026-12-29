@@ -922,7 +922,7 @@ fn send_now_returns_a_refusal_only_to_the_submitting_profile() {
             notice: None,
         };
         update(&mut state, open());
-        let effects = update(&mut state, refused(id, "not_connected"));
+        let effects = update(&mut state, refused(id, "invalid_params"));
         assert!(state.draft.is_empty());
         assert!(
             !effects
@@ -938,6 +938,32 @@ fn send_now_returns_a_refusal_only_to_the_submitting_profile() {
             "stale={stale}: {restored:?}"
         );
     }
+}
+
+/// The connection did not take the prompt, so nobody refused it: it waits for its own profile.
+#[test]
+fn send_now_without_a_connection_waits_for_the_submitting_profile() {
+    let mut state = foreground(true);
+    let owner = state.profile.clone();
+    let id = send_now(&mut state);
+    state.profile = "other-profile".into();
+    let open = || AppMessage::Opened {
+        opened: snapshot(LIVE, false),
+        notice: None,
+    };
+    let is_sent = |effects: &[AppEffect]| {
+        effects.iter().any(|effect| {
+            matches!(effect, AppEffect::Send(Effect::SendPrompt { submission_id, text, .. })
+                if *submission_id == id && text == DRAFT)
+        })
+    };
+    let mut elsewhere = update(&mut state, open());
+    elsewhere.extend(update(&mut state, refused(id.clone(), "not_connected")));
+    assert!(!is_sent(&elsewhere));
+    assert!(state.draft.is_empty());
+    assert_eq!(state.view().waiting.elsewhere, 1);
+    state.profile = owner;
+    assert!(is_sent(&update(&mut state, open())));
 }
 
 #[test]

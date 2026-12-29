@@ -7,8 +7,31 @@
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
 [folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged), for
-[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person) and for
-[instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree).
+[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person),
+for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree), for
+[prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
+[the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-149. A prompt typed while Hermes restarts
+
+It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the
+connection broke before Hermes confirmed it. Esc takes it back. After two minutes, and at the end of Talaria, it goes back to the
+person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses is in
+[QUEUED.md](QUEUED.md#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
+
+### I-024. The commands that the shared gateway refuses
+
+[The slash list marks them from the start](../terminal-ui.md#commands-that-this-gateway-does-not-run) and shows them after the
+others. `/new` starts a new session as `/clear` does.
+
+### I-152, a part. Which program queued a row
+
+[A queued prompt of another program names it](../terminal-ui.md). When it was queued still
+[waits for Hermes](QUEUED.md#i-152-when-a-row-was-queued).
+
+### A resize that comes together with a key
+
+The reader of keys compares the size itself, so a change is on the screen also when the event library did not report it.
 
 ### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
 

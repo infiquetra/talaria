@@ -12,6 +12,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
+- The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
+- A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.
 - [End a session, or archive a conversation](docs/terminal-ui.md#end-or-archive-a-session), from `/resume` and `/fleet`. Shift+X ends the selected session: a running turn is stopped, and the session stays in `/resume`. Shift+A archives it: it leaves both lists, `u` takes it back, and `a` in `/resume` shows all archived conversations, where Shift+A takes one back days later. Each asks once and names what would be lost. Talaria says "Ended" only when Hermes no longer lists the session, and it archives no session that works or waits for you. Nothing is deleted.
 - [See what Hermes has learned, and correct it](docs/terminal-ui.md#what-hermes-has-learned): the new tab "Learned" in `/memory-settings` lists the skills and memories that Hermes keeps, newest first. Enter shows one in full, `e` opens it in your editor, and `d` removes a memory or archives a skill after asking. If a background review changed the entry meanwhile, nothing is sent: you see both versions, or that the entry is gone, and your text is kept. No text of this tab is recorded. After a background review, a line in the chat names the tab.
 - Your own status command now gets [the cost of the last turn, your plan's allowance, the cache, the context and how long the model's calls take](docs/formats/status-line.md#what-the-command-receives). The cost says whether it is an estimate, and it is `null` when it is not known, never 0. The document has version 3. The older fields stay as they were, so a command that accepts "2 or higher" needs no change, and one that accepts only 2 has to accept 3. Talaria asks Hermes for the cost once after each turn, only while a status command is set, and nothing waits for the answer.
@@ -72,6 +75,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Switch single tools of a tool server](docs/terminal-ui.md#switch-single-tools-of-a-server) on and off in `/mcp`. Enter opens a server with all its tools, also those that are off. Space switches one, Ctrl+A all of them, and Ctrl+S saves; before that nothing is sent. Patterns in the filter stay as they are, and when somebody else changed it meanwhile, you see how before anything is saved. A server that a plugin brought can be switched too, and so can its tools.
 
 ### Fixed
+
+- A change of the window's size that came together with a key press could stay unseen until the next key. The screen now always takes the new size.
+- A prompt sent while the connection to Hermes was gone no longer says that Hermes refused it. A slash command that did not run for that reason is back in the empty input box.
 
 - Two quick presses of `x` in `/fleet` no longer stop a session: the question before a stop takes a key only after a quarter of a second, and it is no longer cut off at the edge of the window.
 
