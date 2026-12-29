@@ -2,6 +2,18 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A display that leaves a path out does not keep it out of the recording
+
+**Evidence.** The block of `/context` shows labels only, and its type says "without its gateway-side path". The recording of the same
+session had each full path in `events.jsonl`, in the answer of `session.context_breakdown`.
+`the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay` in
+[`redact.rs`](../../crates/hermes-client/src/redact.rs) fails without the change.
+
+**Mechanism.** The recorder sits at the wire, before any type drops a field. What the screen leaves out is still in the frame.
+
+**Generalizable rule.** When a field is too private to show, take it out where frames are recorded, and test the recording and not the
+screen.
+
 ## 2026-12-29 — `git worktree add` runs the person's own hook on somebody else's code
 
 **Evidence.** Git 2.43.0, a `post-checkout` hook in the repository, and `git worktree add` of a branch with another version of the same

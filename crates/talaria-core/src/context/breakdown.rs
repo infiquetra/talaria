@@ -21,6 +21,8 @@ pub enum FileStatus {
     Empty,
     Unreadable,
     Suppressed,
+    /// It leads out of the project, or to a file that Hermes protects.
+    Skipped,
     Other(String),
 }
 
@@ -116,6 +118,7 @@ fn file_status(raw: &str) -> FileStatus {
         "empty" => FileStatus::Empty,
         "unreadable" => FileStatus::Unreadable,
         "suppressed" => FileStatus::Suppressed,
+        "skipped" => FileStatus::Skipped,
         other => FileStatus::Other(other.to_owned()),
     }
 }

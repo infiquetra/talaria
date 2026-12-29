@@ -33,10 +33,6 @@ Hermes says which ones in `slash_exec` of `commands.catalog`. Talaria does not r
 
 Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
 
-#### I-091. Open the instruction files of a session in your editor
-
-Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
-
 #### I-149. Send a prompt again when Hermes was restarting
 
 When Hermes refuses a prompt because it restarts (`runtime_draining`), keep it and send it once when Hermes is back. Such a prompt

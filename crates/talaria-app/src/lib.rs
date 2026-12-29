@@ -32,6 +32,7 @@ pub mod handoff;
 pub mod headless;
 pub mod herdr;
 pub mod hosts;
+pub mod instructions;
 pub mod kanban;
 pub mod launch;
 pub mod learned_editor;

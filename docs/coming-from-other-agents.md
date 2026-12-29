@@ -103,6 +103,7 @@ recorded.
 | Choose the reasoning level | `/effort` | `/model` | `/effort` |
 | Review changed files | `/diff` | `/diff` | `/changes`, on a local gateway |
 | Ask for a code review | `/review` | `/review` | `/second-opinion` asks other providers, on a local gateway. It shows the plan and cost first. |
+| See and edit the instruction files | `/memory` | your editor | [`/instructions`](terminal-ui.md#instruction-files) |
 | Manage approval rules | `/permissions` | `/permissions` | `/permissions` |
 | See usage and limits | `/usage` | `/usage` or `/status` | `/usage` |
 | Look at subagents | `/tasks` | `/subagents` | `/agents` or `/tasks` |
@@ -133,6 +134,9 @@ Hermes reads only one kind. If a project has both `AGENTS.md` and `CLAUDE.md`, H
 `AGENTS.md` and ignores `CLAUDE.md`. It reads `AGENTS.md` from the Git root down to the working
 folder, but `CLAUDE.md` only from the working folder itself. This order was read in the source of
 Hermes v1.0.0.
+
+Type [`/instructions`](terminal-ui.md#instruction-files) to see which files Hermes read in this session, and
+to open one in your editor.
 
 ## Scripts
 

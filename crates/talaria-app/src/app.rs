@@ -8,6 +8,7 @@
 mod approval_news;
 pub mod choice;
 mod folders;
+mod instructions;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -302,6 +303,8 @@ pub enum UserAction {
     Settings(talaria_core::settings::SettingsInput),
     /// A fixed key of the saved approval rules view.
     PermissionRules(RulesKey),
+    /// A key of the instruction files page, or an answer for it.
+    Instructions(talaria_core::instructions::InstructionsInput),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -556,6 +559,7 @@ pub struct View<'a> {
     pub connectors_filtering: bool,
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
+    pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -806,6 +810,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
         _op: u64,
         _kind: talaria_core::memory::LearnedKind,
         _text: talaria_core::memory::LearnedText,
+    ) -> Option<String> {
+        Some("The external editor is unavailable.".into())
+    }
+    /// Hand the terminal to the external editor for an instruction file, which it opens itself.
+    /// What came of it returns as an input; a reason why it did not open is returned at once.
+    fn edit_instructions(
+        &mut self,
+        _generation: u64,
+        _target: talaria_core::instructions::Target,
     ) -> Option<String> {
         Some("The external editor is unavailable.".into())
     }
@@ -1511,6 +1524,8 @@ pub struct AppState {
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
     permission_rules: RulesState,
+    /// The page of the instruction files.
+    instructions: Box<instructions::Page>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1924,6 +1939,7 @@ impl AppState {
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
             permission_rules: RulesState::default(),
+            instructions: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2071,6 +2087,7 @@ impl AppState {
                 .map(|_| self.memory.view(Instant::now())),
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
+            instructions: self.instructions.view(),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -3590,6 +3607,8 @@ pub enum AppEffect {
         kind: talaria_core::memory::LearnedKind,
         text: talaria_core::memory::LearnedText,
     },
+    /// A request of the instruction files page.
+    Instructions(talaria_core::instructions::InstructionsEffect),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -5337,7 +5356,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    if let Some(text) = closed {
+    for text in closed.into_iter().chain(instructions::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -7614,7 +7633,16 @@ fn commit_context_block(state: &mut AppState, block: ContextBlock) -> Vec<AppEff
 
 /// A local command's answer came back: the block waits for the turn to end.
 fn context_done(state: &mut AppState, block: ContextBlock) -> Vec<AppEffect> {
-    commit_context_block(state, block)
+    let has_files =
+        matches!(&block, ContextBlock::Breakdown { breakdown, .. } if !breakdown.files.is_empty());
+    let mut effects = commit_context_block(state, block);
+    // A block that waits for the end of a turn comes later than this line would.
+    if has_files && !effects.is_empty() {
+        effects.push(notice_lines(
+            "/instructions lists these files and opens one in your editor.",
+        ));
+    }
+    effects
 }
 
 /// A compaction call's answer came back.
@@ -9522,6 +9550,9 @@ fn local_effect(
     if action == LocalAction::Doctor {
         return open_doctor(state);
     }
+    if action == LocalAction::Instructions {
+        return instructions::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -10686,6 +10717,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Configure(input) => configure_input(state, *input, None),
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
+        UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -23804,6 +23836,9 @@ fn apply<S: Screen>(
                         .sender
                         .send(AppMessage::User(UserAction::Memory(input)));
                 }
+            }
+            AppEffect::Instructions(effect) => {
+                instructions::run(effect, state, executor, screen);
             }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {

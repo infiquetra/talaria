@@ -1180,7 +1180,8 @@ jobs screen and the Learned tab, so the two pages together cover all 409.
 | `command` | string | empty | see the section above | empty |
 | `open_command` | string | empty | editor command with file and optional line arguments | `code --wait {file}` |
 
-`open_command` applies only to **E** in the changes screen. Leave it empty
+`open_command` applies only to **E** in the changes screen and to
+[`/instructions`](terminal-ui.md#instruction-files). Leave it empty
 to use the same editor as Ctrl+G. For `vi`, `vim`, `nvim`, `nano`, `emacs`,
 `micro`, `hx` and `kak`, Talaria adds a line argument such as `+42` before
 the absolute file path. Other editors receive just the path after their

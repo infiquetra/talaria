@@ -4,6 +4,30 @@
 
 ## 2026-12-29
 
+### An instruction file opens without a question only when three sides agree
+
+**Decision.** `/instructions` opens a file at once only if Hermes named it for this session, its own name is one that Hermes gives to
+instruction files, and the disk shows a regular file, no link, in the project or directly in the folder of this Hermes profile
+([`instructions.rs`](../../crates/talaria-app/src/instructions.rs)). For everything else a question shows the whole path, for a link the
+path it leads to. A key file (`.env`, `auth.json`, `.ssh/…` and the others that Hermes keeps from its own tools) never opens, by its
+own name or behind a link.
+
+- The path comes from a program that reads other people's repositories. `AGENTS.md` can be a link to anything.
+- The project ends at the Git repository. If that holds the person's whole home, only the session's own folder counts.
+- The file is looked at again just before the editor starts, and it must be the same one. It is the last argument of the editor,
+  and no shell reads it.
+- A yes counts only while the whole path fits on the screen.
+- `AGENTS.md` is made by the editor, not by Talaria. A person who closes the editor without saving has no empty file.
+
+**What a recording keeps.** The label and the state of each file. The path is taken out of the answer of `session.context_breakdown`
+before it is recorded, and a frame with the question in it is withheld whole, as with approval rules. A stand-in in one part of a frame
+would need a second drawing of each frame.
+
+**Rejected.** An editor inside Talaria. Reading the file to show it: then its content would be on the screen and in a recording. Rows
+for the files in the block of `/context`: that block is part of the conversation and has no selection.
+
+**Revisit when** Hermes reads changed instruction files in a running session.
+
 ### A worktree with a pull request gets nothing that belongs to the person
 
 **Decision.** `--base` names a branch of `origin` or a pull request, and nothing else

@@ -385,6 +385,32 @@ of a very big one it shows the first 500 names and says that there are more. A n
 characters in it is shown and not completed. For a session on another machine there is no list,
 because Talaria reads only the disk of this computer.
 
+## Instruction files
+
+`/instructions` lists the files that steer this session, such as `AGENTS.md`, `CLAUDE.md`, `.hermes.md`
+and `SOUL.md`, and says what Hermes did with each: read it, cut it because it is long, or left it out, and
+why. **Enter** opens the chosen file in your [editor](configuration.md#editor), and Talaria comes back
+when you close it. **R** reads the list again, **Esc** closes it. `/context` shows the same files with
+their share of the context window.
+
+Hermes reads these files once, with the first message of a session. So after a change Talaria says: "This
+session keeps the text it started with. New sessions read the change." Before the first message the list
+shows what Talaria finds in the session's folder and above it up to the Git repository, and says that
+Hermes has not read them yet. If the session's folder and the folders above it have none, the last row
+offers to create `AGENTS.md`. Your editor makes that file when you save; Talaria writes nothing itself.
+
+The paths come from Hermes, so Talaria looks at a file before it opens it. It asks first, and shows the
+whole path, when the file
+
+- is a link; then the question shows where it leads,
+- is neither in the project nor directly in the folder of this Hermes profile,
+- has a name that Hermes does not give to instruction files, or a second name somewhere else on the disk,
+- was not read by Hermes yet, or does not exist yet.
+
+**Y** opens it, **N** or **Esc** goes back. Files with keys, such as `.env` and `auth.json`, never open
+from here. For a session on another machine you see the list, and nothing opens.
+[Privacy and data](privacy.md#instruction-files) says what a recording keeps.
+
 ## At session start
 
 When a session opens or resumes, the status bar shows a count such as

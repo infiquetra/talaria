@@ -6,8 +6,9 @@
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
 [ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
-[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged) and for
-[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person).
+[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged), for
+[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person) and for
+[instruction files](DECISIONS.md#an-instruction-file-opens-without-a-question-only-when-three-sides-agree).
 
 ### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
 
@@ -24,6 +25,11 @@ what is typed. `/add-dir`, the other half of the entry, still waits for Hermes.
 
 [`--base`](../guide.md#start-from-another-branch-or-a-pull-request) for `-w` and `--bg -w`, a notice for empty submodules, and a
 warning when the commands of the session can't reach the worktree. Isolation inside a remote backend still waits for Hermes.
+
+### I-091. Open the instruction files of a session in your editor
+
+[`/instructions`](../terminal-ui.md#instruction-files) lists them with what Hermes did with each, and Enter opens one. `/context` names the
+command. The entry said nothing about recordings: they held the full path of each file, and no longer do.
 
 ## Outcomes of 2026-12-28
 
