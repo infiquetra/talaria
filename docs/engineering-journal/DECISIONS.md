@@ -4,6 +4,37 @@
 
 ## 2026-12-28
 
+### An event about the approval mode is a reason to read it, and no answer
+
+This changes the entry of 2026-10-24, [The approvals segment shows only values Hermes confirmed](#2026-10-24--the-approvals-segment-shows-only-values-hermes-confirmed),
+whose "Revisit when" has come true for the profile's mode. Hermes v1.1.1 sends `session.info` with `approval_mode` to each
+open session when the mode has changed, whoever changed it. For the bypass of a session it still sends nothing.
+
+**Decision.** The segment still shows only what a read has confirmed. An event is a reason to read:
+
+1. Only a mode that differs from the last one known is news. Hermes puts the mode into every `session.info` with the facts of a
+   session, several in each turn, so the same mode asks for nothing. There is no timer.
+2. News takes the confirmed mode away at once. Between the event and the answer the segment is empty.
+3. An answer that was asked for before the news does not count, whether it is a value or an error. The mode is read once more, and never
+   with two reads on their way. The same holds when the answer to an own change and the last event name different modes.
+4. An own change is known by what this window asked for: with `/permissions`, `/approvals`, `/config` or `/configure`. The event and
+   the answer come 0 to 12 ms apart in either order, so neither order may decide whose change it is.
+5. A change to `off` from elsewhere gives one line. A read at the end of a turn can find it before the event does. If this gateway has
+   never named a mode in an event, the line waits for the first one that does, so an older gateway stays silent as before.
+6. A refusal that names `approvals.mode` puts the known mode in doubt too, and it is read once.
+
+The code is in [`permissions.rs`](../../crates/talaria-core/src/permissions.rs), and which event counts is in
+[`approval_news.rs`](../../crates/talaria-app/src/app/approval_news.rs).
+
+**Rejected.** Show the word of the event: it can be older than an answer that is already there, and a replay after a reconnect brings old
+ones. Keep the old mode with a mark until the read is done: a mark that is seen for 10 ms teaches nobody anything, and the old mode is
+the one thing that is certainly in doubt. A poll: it would ask for nothing nearly always.
+
+**Known limit.** An administrator can pin the mode while Hermes runs. Hermes sends no event then, so the segment is wrong until the next
+turn ends or somebody tries to change the mode.
+
+**Revisit when.** Hermes sends an event for the bypass of a session or for a pinned mode.
+
 ### An edit of a memory finds its own entry again, or none
 
 **Decision.** The tab [Learned](../terminal-ui.md#what-hermes-has-learned) changes an entry only while it has the text that the
@@ -8369,6 +8400,10 @@ setting that no longer holds. Polling: Hermes sends no change event, and reads a
 turn end and reconnect cover the changes Talaria can cause or observe.
 
 **Revisit when.** Hermes publishes an event when either setting changes.
+
+**Changed on 2026-12-28.** It does for the profile's mode, and
+[the event is a reason to read it](#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer). For the bypass this
+entry stands.
 
 ## 2026-10-24 — `/permissions`, not `/approvals`, and `/cd` refused while a turn runs
 

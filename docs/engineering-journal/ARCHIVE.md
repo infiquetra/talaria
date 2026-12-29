@@ -18,8 +18,15 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [recordings](DECISIONS.md#the-recording-goes-first-and-one-stop-follows-a-reconnect), for
 [old conversations](DECISIONS.md#an-old-conversation-goes-on-in-a-copy-and-one-yes-makes-one-copy), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
-[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person) and for
-[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none).
+[another model for a swarm](DECISIONS.md#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person), for
+[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none) and for
+[the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer).
+
+### I-071 and I-166. The approval mode changed somewhere else, and why it can't be changed
+
+The status line [follows a change that was made outside the window](../terminal-ui.md#when-approvals-change-somewhere-else) within
+seconds, and a change to `off` is said once in the conversation. A refusal names the administrator who manages the mode. Hermes reports
+neither a changed bypass nor a mode that is pinned while it runs: that is in [QUEUED.md](QUEUED.md#i-071-six-more).
 
 ### #854. See, correct and remove what Hermes has learned
 

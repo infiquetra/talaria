@@ -68,6 +68,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- `approvals: …` in the status line is true again within seconds when the mode of the profile is [changed somewhere else](docs/terminal-ui.md#when-approvals-change-somewhere-else): in another window, in Hermes Desktop, with `hermes config set` or by hand. Before, it could say `smart` or `manual` until the end of the next turn while Hermes no longer asked. A change to `off` from outside also gives one line in the conversation, and `/permissions log` names each such change.
+- When your administrator manages the approval mode, `/permissions` says so. Before, it said that the connection may not change settings.
 - A changed line that is longer than the window keeps every letter where it wraps in the chat. Before, the last letter of each full row was missing, in the short and in the full view of an edit. `/changes` was right.
 - A provider's error with several lines keeps them apart in its card, in place of a sign for each line break. A session title that is cut in a notice ends with `…`.
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
