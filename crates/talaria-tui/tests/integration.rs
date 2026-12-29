@@ -25,6 +25,8 @@ mod swarm_comb;
 mod swarm_lists;
 #[path = "integration/swarm_long_texts.rs"]
 mod swarm_long_texts;
+#[path = "integration/swarm_model.rs"]
+mod swarm_model;
 #[path = "integration/swarm_note.rs"]
 mod swarm_note;
 #[path = "integration/swarm_raise.rs"]

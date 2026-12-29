@@ -35,6 +35,7 @@ use crate::{
     },
     swarm::{
         SwarmOutcome,
+        added::Addition,
         charter::{self, file::CharterFile, rows::Setting},
         route::{Listed, Used, hermes_fallbacks, same_model},
     },
@@ -279,8 +280,11 @@ pub struct PreparedRun {
     restart_keys: Vec<String>,
     /// The token budget of a resume, when a charter had approved another number.
     other_budget: Option<u64>,
-    /// The raises that the budget was made with.
-    seen_raises: std::collections::BTreeSet<String>,
+    /// The raises and the models that this execution was made with.
+    seen_wishes: std::collections::BTreeSet<String>,
+    /// The models that the person added to the swarms of the run, also those that nobody has taken
+    /// yet.
+    added: Vec<(u32, Addition)>,
     /// Held from the moment a new run's folder exists until its journal is open, so the run
     /// lists as starting in between. A resumed run has none.
     start_lock: Option<StartLock>,
@@ -368,6 +372,14 @@ async fn preflight(
         }
     ));
     let config = warn_harmful_settings(services, profile, output).await;
+    if let Some(roles) = roles {
+        let mut known = Roster::clone(&roster);
+        if let Ok(config) = &config {
+            known = known.with_config(config);
+        }
+        let misfits = charter::misfits(roles, &known);
+        misfits.into_iter().for_each(|line| output.diagnostic(line));
+    }
     let snapshot = roster.snapshot_with(&table, &budget);
     Ok(Preflight {
         table,
@@ -858,7 +870,8 @@ async fn prepare(
         preflight,
         restart_keys: Vec::new(),
         other_budget: None,
-        seen_raises: Default::default(),
+        seen_wishes: Default::default(),
+        added: Vec::new(),
         start_lock,
     })
 }
@@ -1405,7 +1418,7 @@ async fn resume(
         // What a charter's run costs is said again, also when it was stopped before its swarm.
         let roles = match approved {
             None => None,
-            Some(_) => match crate::journal::last_swarm(dir.path(), &records) {
+            Some(_) => match crate::journal::last_swarm(dir.path(), &records, &given.added) {
                 Ok(Some((charter, _))) => Some(charter.routes()),
                 // One that cannot be read is reported below.
                 _ => {
@@ -1462,7 +1475,7 @@ async fn resume(
         // The start checks what a swarm needs before anything is paid for, and so does a resume.
         // The swarm that is open says what it needs. A swarm still to come is tried out, and one
         // that comes after another is checked when it opens.
-        let problems = match crate::journal::last_swarm(dir.path(), &records) {
+        let problems = match crate::journal::last_swarm(dir.path(), &records, &given.added) {
             Ok(None) => {
                 let args = &dir.manifest().args;
                 let mut problems =
@@ -1506,7 +1519,8 @@ async fn resume(
             preflight,
             restart_keys: pending_restarts.into_iter().collect(),
             other_budget,
-            seen_raises: given.seen,
+            seen_wishes: given.seen,
+            added: given.added,
             start_lock: None,
         }))
     }
@@ -1755,7 +1769,8 @@ pub async fn run_child_with_options(
             },
             restart_keys: Vec::new(),
             other_budget: None,
-            seen_raises: Default::default(),
+            seen_wishes: Default::default(),
+            added: Vec::new(),
             start_lock,
         })
     }
@@ -1928,13 +1943,14 @@ async fn execute_inner(
         preflight,
         restart_keys,
         other_budget,
-        seen_raises,
+        seen_wishes,
+        added,
         start_lock,
     } = prepared;
     let (journal, _, warnings) = RunJournal::open_with_budget(dir, &source, other_budget)
         .await
         .map_err(|e| e.to_string())?;
-    let _ = journal.seen_raises.set(seen_raises);
+    let _ = journal.seen_wishes.set(seen_wishes);
     // The journal's writer lock is held from here on, so the run lists as running.
     if let Some(lock) = start_lock {
         lock.release();
@@ -1963,6 +1979,7 @@ async fn execute_inner(
         files::consume_restarts(dir.path(), &restart_keys).map_err(|e| e.to_string())?;
     }
     let prices = PriceBook::from_snapshot(&dir.manifest().roster);
+    let prices = (added.iter()).fold(prices, |prices, (_, added)| prices.with(added));
     let has_token_budget = preflight.budget.tokens.is_some();
     let (scheduler, mut scheduler_events) = Scheduler::start(
         SchedulerConfig::from_table(

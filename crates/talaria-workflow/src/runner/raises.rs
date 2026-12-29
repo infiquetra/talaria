@@ -41,7 +41,7 @@ pub fn offer_raise(run_dir: &Path, to: Limits) -> Result<Offer, NoteError> {
         return Err(refused("The run is over.".into()));
     }
     let (records, _) = JournalReader::read_from(&dir.path().join("journal.jsonl"), 0)?;
-    let rules = journal::last_rules(dir.path(), &records)?;
+    let rules = journal::rules_to_be(dir.path(), &records)?;
     let Some((swarm, rules)) = rules.filter(|(number, _)| *number == board.number) else {
         return Err(refused("The run has no swarm.".into()));
     };
@@ -57,6 +57,7 @@ pub fn offer_raise(run_dir: &Path, to: Limits) -> Result<Offer, NoteError> {
         _ => 0,
     };
     let prices = PriceBook::from_snapshot(&dir.manifest().roster);
+    let prices = (rules.additions()).fold(prices, |prices, added| prices.with(added));
     Ok(Offer {
         swarm,
         now,

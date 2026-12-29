@@ -20,6 +20,7 @@ use talaria_workflow::{
     },
     swarm::{
         Asked, Decision, SwarmOutcome,
+        added::Addition,
         files::names,
         land::{Checked, End, Failure, Landed, Says},
         state::{PieceOutcome, Question},
@@ -336,22 +337,23 @@ fn needs_you(facts: &Facts<'_>, is_one: impl Fn(&Asked) -> bool, text: &mut Text
     let question = facts.board.question(facts.agents).filter(|_| is_asking);
     if let Some((ask, episode)) = question.filter(|(ask, _)| is_one(ask)) {
         text.section("Needs you");
-        asks(ask, text);
+        asks(facts, ask, text);
         text.quiet("Answer it in the fleet view, or with this command:");
         text.plain(&facts.state.resolve_command(&ask.key, episode));
     }
 }
 
 /// What the swarm wants the person to decide.
-pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
+pub(super) fn asks(facts: &Facts<'_>, ask: &Asked, text: &mut Text<'_>) {
     text.say(&capital(&ask.reason), text.paint.theme.warning);
     if !ask.held.is_empty() {
         text.plain(&format!("Waits to start: {}", ask.held.join(", ")));
     }
     if ask.cause == AttentionCause::NoRoute {
         text.plain(
-            "After you signed in, answer rerun. After you added credit, stop the run and resume it. For a model that the role does not list, start a new run.",
+            "After you signed in, answer rerun. After you added credit, stop the run and resume it. Or add a model, and the swarm goes on by itself. This command asks first:",
         );
+        text.plain(&facts.state.add_model_command());
     }
     if ask.cause == AttentionCause::NotMet {
         text.quiet("rerun lets it go on, accept takes the work as it is, fail ends it as not done, abort stops the run.");
@@ -362,6 +364,45 @@ pub(super) fn asks(ask: &Asked, text: &mut Text<'_>) {
         return;
     }
     text.quiet("rerun lets it go on, fail ends it with what it has, abort stops the run.");
+}
+
+/// What a person can do for a piece that failed because its only model is closed.
+pub(super) fn needs_a_model(facts: &Facts<'_>, piece: &str, text: &mut Text<'_>) {
+    if facts.state.failed_without_a_model(piece) {
+        text.quiet("Its only model is closed. This command adds another, and asks first:");
+        text.plain(&facts.state.add_model_command());
+    }
+}
+
+/// Which model somebody can use since the person added it.
+pub(super) fn added(facts: &Facts<'_>, addition: &Addition) -> String {
+    let charter = facts.board.charter.as_ref();
+    let whose = charter.map(|charter| addition.whose(charter));
+    let whose = whose.unwrap_or_else(|| addition.role.named().into());
+    format!("The {whose} can use {}", addition.route().named())
+}
+
+/// When the person said yes to a model, and what they saw of its price.
+pub(super) fn added_how(addition: &Addition) -> String {
+    let price = addition.price_words();
+    let price = price.map_or("no price was listed".into(), |price| match price.as_str() {
+        "free" => "it was listed as free".into(),
+        price => format!("it cost {price}"),
+    });
+    format!("You added it on {}, and {price}.", addition.when())
+}
+
+/// What the person added to the charter since it was approved.
+pub(super) fn additions(facts: &Facts<'_>, text: &mut Text<'_>) {
+    let taken = facts.board.additions.iter();
+    let mut taken = taken.filter(|(_, refused)| refused.is_none()).peekable();
+    if taken.peek().is_some() {
+        text.section("Added since the approval");
+    }
+    for (addition, _) in taken {
+        text.plain(&format!("{}.", added(facts, addition)));
+        text.quiet(&added_how(addition));
+    }
 }
 
 /// A note of the person, for whom it is and who has read it.

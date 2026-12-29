@@ -1,4 +1,5 @@
 //! Frozen staffing, provider rosters and deterministic launch resolution.
+mod fit;
 mod launch;
 mod price;
 mod report;

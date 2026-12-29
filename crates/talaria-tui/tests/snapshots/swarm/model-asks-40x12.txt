@@ -1,0 +1,12 @@
+┌ Swarm run · one-model ───────────────┐
+│┌ Add a model ───────────────────────┐│
+││ Let the workers use qwen4-coder    ││
+││ on nous, effort medium?            ││
+││ It gets work only while no model   ││
+││ before it is open:                 ││
+││ minimax-m3.1-flash on              ││
+││ ollama-cloud, effort medium (no    ││
+││ price is listed).                  ││
+││ 5 more lines: enlarge the window.  ││
+│└ y Add it · Esc Back ───────────────┘│
+└──────────────────────────────────────┘

@@ -836,7 +836,7 @@ impl SwarmView {
 /// line that opened the swarm and those about the verifier.
 fn about(post: &Post) -> Focus {
     match post {
-        Post::Opened { .. } | Post::Raise { .. } => Focus::Goal,
+        Post::Opened { .. } | Post::Raise { .. } | Post::Addition { .. } => Focus::Goal,
         Post::Verdict { .. } => Focus::Verifier,
         Post::Route {
             piece: Some(piece), ..

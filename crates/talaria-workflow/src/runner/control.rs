@@ -21,6 +21,7 @@ use crate::{
         Resolution, ResolvedLaunch, RunDir, SettledTurn, start_lock_held,
     },
     progress::{ControlOutcome, RunControl},
+    swarm::added::Addition,
 };
 
 use super::{
@@ -207,6 +208,9 @@ impl AdmissionGate for PausingGate {
     fn raise(&self, tokens: Option<u64>, usd: Option<f64>) {
         self.inner.raise(tokens, usd);
     }
+    fn add_model(&self, addition: &Addition) {
+        self.inner.add_model(addition);
+    }
     fn limited_until_ms(&self, launch: &ResolvedLaunch) -> Option<i64> {
         self.inner.limited_until_ms(launch)
     }
@@ -273,7 +277,11 @@ pub fn write_control(
             Err(io::Error::other(reason))
         }
         // A note is no request of this kind.
-        ControlOutcome::Removed | ControlOutcome::Left { .. } | ControlOutcome::Offered(_) => {
+        ControlOutcome::Removed
+        | ControlOutcome::Left { .. }
+        | ControlOutcome::Offered(_)
+        | ControlOutcome::Models(_)
+        | ControlOutcome::ModelOffered(_) => {
             Err(io::Error::other("control request was unexpectedly removed"))
         }
     }
