@@ -2,6 +2,50 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Zellij answers with exit code 0 also when nothing useful happened
+
+**Evidence.** Zellij 0.46.0 in private sessions, by hand. `action new-pane` with a program that does not exist: exit code 0, `terminal_N`, and a
+pane that says "exited". `action write-chars` into a pane that is gone: exit code 0. `--cwd` with a folder that is gone: exit code 0, and the
+pane starts in the folder of the caller. `--near-current-pane` without `--no-focus`: the focus stays where it was. What does fail says why:
+no room for a pane, an unknown option, and a session name that does not exist when it comes with `--session`. After a rename the panes still have the old name in
+`ZELLIJ_SESSION_NAME`. With that alone and a second session, every `action` waited for good (40 s, then ended by hand); with one session it worked. A
+server that is stopped is given up by the client itself after 5.2 s.
+
+**Mechanism.** The client hands the action to the server and prints the number that the pane will have. Whether the program starts is known
+only later, and only to the server.
+
+**Fix.** Talaria looks into `action list-panes --json` before it says that a pane is open, and moves the focus with `focus-pane-id`.
+
+**Generalizable rule.** An exit code of a client says that the server took the message. Ask the server for the thing itself before you
+tell a person that it is there.
+
+## 2026-12-29 — What Zellij answers to the start questions, and which keys it keeps
+
+**Evidence.** Zellij 0.46.0. `workspace_in_zellij_survives_resizes_and_returns_every_line_once` prints the answers: cursor, keyboard protocol, synchronized
+output, status and device attributes are answered within a few milliseconds. The mode report for bracketed paste is not answered, and the
+colours only when the terminal around Zellij told them. The last question is always answered, so an open one costs no time. The keys of
+[the guide](../terminal-ui.md#zellij) were sent one by one to a program that writes down what arrives.
+
+**Mechanism.** The preset `unlock-first` locks only the keys with Ctrl. Alt+P reached no program with it. After Alt+P the next keys were gone as
+well, until Esc. With `default_mode "locked"` everything but Ctrl+G arrived.
+
+**Fix.** The guide names the lock and own keys as the two ways out, and says that the preset is not one.
+
+**Generalizable rule.** Send each key to a program that prints it. The help page of a multiplexer lists what its keys do, not what happens
+to the keys after them.
+
+## 2026-12-29 — A Zellij session needs no terminal
+
+**Evidence.** `zellij attach --create-background NAME -- bash` starts a session of 50 columns by 50 rows without a client. Typing with `write-chars --pane-id`,
+reading with `dump-screen --pane-id --full`, a second pane that takes half of the width, and the alternate screen work as with one.
+
+**Mechanism.** The server draws the panes itself. A client only shows them.
+
+**Fix.** The test of the workspace uses this, with its own folders for configuration, cache and sockets. The path of a socket may have 107 bytes,
+so the test gives the socket folder relative to its working folder.
+
+**Generalizable rule.** Drive a multiplexer through its server. A terminal around it adds a second thing that can be slow.
+
 ## 2026-12-29 — A search answer does not say how it found a row
 
 **Evidence.** A stock Hermes v1.1.1 in the lab with 155 conversations, asked through `/resume`. "quagga zebra", two words that no message

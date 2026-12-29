@@ -554,10 +554,19 @@ come as with `"always"`; the same holds after Ctrl+Z or an editor. Many terminal
 alerts always come. With it, the pane counts: in front means that Talaria's pane is the active one in the window in front.
 
 `[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
-or `off`; auto prefers Herdr. `direction` is `auto`, `right`, or `down`; auto splits right
+`zellij` or `off`. `auto` takes the first of Herdr, tmux and Zellij that Talaria runs inside. Talaria can't see
+which one is inside the other, so if you run Zellij inside tmux or Herdr, set `multiplexer = "zellij"`.
+`direction` is `auto`, `right`, or `down`; auto splits right
 when the pane is at least 120 columns and twice as wide as it is tall, otherwise down.
 `focus = false` keeps focus in the current pane. The new pane runs this Talaria binary's
 `attach` command in a shell, so an error stays visible. A subagent must have a session id.
+
+The pane starts in the folder of its session, and that of a subagent in the folder of the session it works for. If that folder is
+gone or not known, it is the folder that Talaria was started in. A session on a remote gateway is opened with `--remote`, and no folder
+is set. Closing the pane doesn't end the session. If no pane could be opened, Talaria says why and shows the whole command, in as many
+rows as it needs. A row that ends with `\` goes on in the next one: copy all of them, and the shell takes them as one command.
+Zellij has to be 0.46 or newer. More about it is in [Talaria inside Zellij](terminal-ui.md#zellij).
+
 These actions are `fleet_open_in_pane` and `agents_open_in_pane` and can be rebound or unbound.
 
 `talaria attach [--profile <name>] [--no-ensure] [--record <path>] [--] <SESSION>` resumes by
@@ -1385,7 +1394,7 @@ For `talaria fleet list`, see [exit codes](formats/exit-codes.md).
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
-| `multiplexer` | string | auto | auto, herdr, tmux, off | auto |
+| `multiplexer` | string | auto | auto, herdr, tmux, zellij, off | auto |
 | `direction` | string | auto | auto, right, down | auto |
 | `focus` | boolean | false | true or false | false |
 

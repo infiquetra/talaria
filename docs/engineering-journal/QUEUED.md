@@ -44,20 +44,6 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-058. Open a session in a new Zellij pane
-
-Off unless chosen. S.
-
-#### I-050. Zellij: an automatic test of the full-screen workspace
-
-The inline mode was used by a person in Zellij 0.46.2 with v0.9.9-rc.3. The workspace was never opened there. After the test, one
-look by a person. S to M.
-
-#### Add Zellij pane-attention reporting alongside Herdr (`#213` / `#228`)
-
-Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
-Watch it once in a real pane, together with I-050, then close this entry.
-
 ### Hermes group chats
 
 #### Read the group chats of Hermes, then post in them (`#885`)
@@ -92,13 +78,13 @@ hooks. M.
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
 names the bound keys. S.
 
-### Records and tests
-
-#### I-130. Comments that call finished code a stub
-
-Five of them. With the next change beside each. S.
-
 ## Waits for the owner
+
+### Talaria in a Zellij that a person uses
+
+A machine tried it in private sessions of Zellij 0.46.0: the workspace, O, and the states of the pane. Nobody has looked at it in a Zellij
+of their own, with their keys, theme and layout. Look at the workspace, press O on a session, and leave an approval open to see how
+Zellij shows it. S.
 
 ### Dashboard pages for a remote Hermes
 

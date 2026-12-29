@@ -20,6 +20,7 @@ use ratatui::{
 };
 use std::{borrow::Cow, cell::Cell};
 use talaria_app::subagents::{ControlOutcome, SubagentAction, outcome_text};
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::subagents::transcript::{RowKind, StoredTranscriptRow, Transcript};
 use talaria_core::{
     directory::rows::RowKey,
@@ -57,6 +58,8 @@ pub struct AgentsPanel {
     follow: bool,
     draft: String,
     flash: Option<String>,
+    /// The last flash that is shown whole. It counts while `flash` still says it.
+    command: Option<CommandNotice>,
     pending: Option<SubagentAction>,
     close: bool,
     keys: KeyMap,
@@ -90,6 +93,7 @@ impl AgentsPanel {
             follow: true,
             draft: String::new(),
             flash: None,
+            command: None,
             pending: None,
             close: false,
             keys: KeyMap::defaults(),
@@ -223,6 +227,24 @@ impl AgentsPanel {
     }
     pub fn set_flash(&mut self, text: String) {
         self.flash = Some(literal(&text));
+    }
+    /// A flash that is shown whole, however many rows it takes.
+    pub fn set_command_flash(&mut self, notice: &CommandNotice) {
+        self.set_flash(notice.line());
+        self.command = Some(notice.clone());
+    }
+    fn flash_rows(&self, width: u16, most: usize) -> Vec<String> {
+        let Some(flash) = &self.flash else {
+            return Vec::new();
+        };
+        let mut rows = match &self.command {
+            Some(notice) if *flash == literal(&notice.line()) => {
+                notice.rows(usize::from(width), most)
+            }
+            _ => vec![flash.clone()],
+        };
+        rows.truncate(most);
+        rows.iter().map(|row| literal(row)).collect()
     }
     pub fn clear_flash(&mut self) {
         self.flash = None;
@@ -578,7 +600,14 @@ impl AgentsPanel {
                 lines.push(Line::styled(list.column_header(), style.hint));
             }
         }
-        let mut budget = usize::from(height).saturating_sub(lines.len() + 2);
+        // The footer and one row of the list stay.
+        let room = usize::from(height).saturating_sub(lines.len() + 2);
+        let flash_rows = match self.mode {
+            PanelMode::Steer | PanelMode::ConfirmPause => Vec::new(),
+            _ => self.flash_rows(width, room.max(1)),
+        };
+        let mut budget =
+            usize::from(height).saturating_sub(lines.len() + 1 + flash_rows.len().max(1));
         self.viewport.set(budget);
         let mut selected = None;
         let mut body = match mode {
@@ -678,10 +707,10 @@ impl AgentsPanel {
                 &format!("Steer \"{goal}\": {}", literal(&self.draft)),
                 width.saturating_sub(1),
             );
-            Some(Line::from(vec![
+            vec![Line::from(vec![
                 Span::styled(prefix, views.inline(t::AGENTS_INPUT, Style::new())),
                 Span::styled(" ", Style::new().reversed()),
-            ]))
+            ])]
         } else if self.mode == PanelMode::ConfirmPause {
             let count = self
                 .running
@@ -689,18 +718,18 @@ impl AgentsPanel {
                 .filter(|_| !matches!(header.spawning, Spawning::Unknown))
                 .map(|n| format!(" {n} running now will continue."))
                 .unwrap_or_default();
-            Some(Line::styled(
+            vec![Line::styled(
                 format!("Pause new subagents for every session on this Hermes gateway?{count} y/n"),
                 views.inline(t::DIALOG_WARNING, Style::new()),
-            ))
+            )]
         } else {
-            self.flash
-                .as_ref()
-                .map(|s| Line::styled(s.clone(), views.inline(t::AGENTS_HELP, Style::new())))
+            let style = views.inline(t::AGENTS_HELP, Style::new());
+            flash_rows
+                .into_iter()
+                .map(|row| Line::styled(row, style))
+                .collect()
         };
-        if let Some(flash) = flash {
-            lines.push(flash);
-        }
+        lines.extend(flash);
         lines.truncate(usize::from(height.saturating_sub(1)));
         lines.push(chrome::hints(
             views,

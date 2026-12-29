@@ -4,7 +4,7 @@ A seat is one Talaria session running in a Herdr terminal. Herdr is a terminal m
 
 ## What a seat reports
 
-Talaria writes a status record into the terminal. It does not call `hc` to report. A status record is one Operating System Command 7501 (OSC 7501). Talaria writes one only when the terminal answered its startup question. No answer means no record is ever written, including inside tmux and in a plain terminal. There is no environment variable and no setting that forces reporting on.
+Talaria writes a status record into the terminal. It does not call `hc` to report. A status record is one Operating System Command 7501 (OSC 7501). Talaria writes one only when the terminal answered its startup question. Zellij 0.46 and newer answers it too, so a Zellij pane shows the same states without any setup. No answer means no record is ever written, including inside tmux and in a plain terminal. There is no environment variable and no setting that forces reporting on.
 
 `[herdr] report_state` is a boolean and defaults to true. It switches both the `OSC 7501` status record and the private seat sidecar file. Set it to false and Talaria writes neither. The five states go to a terminal that answered the startup question. See [herdr settings](configuration.md#herdr) and the [version 1 seat sidecar format](formats/herdr-seat-v1.md).
 
