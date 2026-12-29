@@ -56,6 +56,18 @@ impl MessageTimes {
         self.said.is_empty()
     }
 
+    /// Take in the times of other messages of the same session.
+    pub(super) fn take_all(&mut self, other: Self) {
+        self.said.extend(other.said);
+    }
+
+    /// Give the message `to` the time that `from` has in `other`, if it has one.
+    pub(super) fn follow(&mut self, other: &Self, from: CellId, to: CellId) {
+        if let Some(said) = other.said.get(&from) {
+            self.said.insert(to, *said);
+        }
+    }
+
     /// Hermes stored `seconds` for the message that is added next.
     pub(super) fn stored(&mut self, seconds: Option<f64>) {
         self.clock = seconds

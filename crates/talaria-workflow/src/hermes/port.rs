@@ -533,7 +533,8 @@ impl HermesPort {
             .call(
                 &wire,
                 "session.resume",
-                json!({"session_id":session_id})
+                // Nothing here reads the messages, and together they can be too large for one answer.
+                json!({"session_id":session_id,"omit_messages":true})
                     .as_object()
                     .cloned()
                     .unwrap_or_default(),

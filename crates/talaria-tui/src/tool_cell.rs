@@ -12,9 +12,8 @@ use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
 use talaria_core::diff::{DiffModel, DiffStats, RowKind};
 use talaria_core::layout::ToolVerbosity;
-use talaria_core::session::tool_view::{
-    ExploredView, ToolTrace, inline_receipt, read_runs, tool_trace,
-};
+use talaria_core::session::tool_runs::{Folding, RunKind, draws_as_one, finished_runs, run_kind};
+use talaria_core::session::tool_view::{ExploredView, ToolTrace, inline_receipt, tool_trace};
 use talaria_core::session::{
     ApprovalsOffSource, AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView,
     shorten_middle, tool_view,
@@ -25,6 +24,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::diff_view::{DiffRenderOptions, diff_lines};
 use crate::history::{CellLines, sanitize, sanitize_line, word_wrapped};
 use crate::live::LiveSection;
+
+mod repeated;
 
 /// Compact scrollback, or the full form the transcript can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -650,6 +651,14 @@ fn header<'a>(
             Vec::new(),
             false,
         ),
+        OutcomeView::Stopped => (
+            theme.glyph_muted,
+            Some(('\u{25cc}', theme.glyph_muted)),
+            Some(("stopped".to_owned(), theme.meta)),
+            None,
+            duration.into_iter().collect(),
+            false,
+        ),
         OutcomeView::Unknown => (theme.glyph_muted, None, None, stat, Vec::new(), true),
     };
     Header {
@@ -1138,7 +1147,7 @@ fn compact_body(
     let theme = ctx.theme;
     let shell = is_shell(cell);
     match &view.outcome {
-        OutcomeView::Running => {}
+        OutcomeView::Running | OutcomeView::Stopped => {}
         // The inline receipt has already checked the result for failures,
         // including completions that carried no error flag.
         OutcomeView::Succeeded { .. } if shell && verbosity != ToolVerbosity::Full => {}
@@ -1830,6 +1839,41 @@ impl LiveSection for DraftingLine<'_> {
 }
 
 impl ToolCellLines {
+    /// The columns a receipt may fill, and the columns before it.
+    fn receipt_columns(&self, width: u16) -> (usize, usize) {
+        let indent = usize::from(self.conversation && width >= 12);
+        (usize::from(width).saturating_sub(indent).max(1), indent)
+    }
+
+    /// Keep every row of a receipt in its columns, and drop the colours where there are none.
+    fn finish_receipt(
+        &self,
+        mut lines: Vec<Line<'static>>,
+        width: usize,
+        indent: usize,
+    ) -> Vec<Line<'static>> {
+        for line in &mut lines {
+            clamp_line(line, width);
+            if indent > 0 && !line.spans.is_empty() {
+                line.spans.insert(0, Span::raw(" "));
+            }
+            if !self.options.color {
+                plain_line(line);
+            }
+        }
+        lines
+    }
+
+    /// The one receipt that stands for a run, by the kind of its calls. While the run is `open`
+    /// it is one row that says so.
+    #[must_use]
+    pub fn run_lines(&self, calls: &[&ToolCell], width: u16, open: bool) -> Vec<Line<'static>> {
+        match calls.first().and_then(|call| run_kind(call)) {
+            Some(RunKind::Repeated(_)) => self.repeated_lines(calls, width, open),
+            _ => self.explored_lines(calls, width, open),
+        }
+    }
+
     /// The one receipt that stands for a run of read-only calls, such as
     /// `✓ Explored · Read lib.rs, main.rs · Search "fn parse"`.
     ///
@@ -1845,8 +1889,7 @@ impl ToolCellLines {
         open: bool,
     ) -> Vec<Line<'static>> {
         let theme = &self.options.theme;
-        let indent = usize::from(self.conversation && width >= 12);
-        let width = usize::from(width).saturating_sub(indent).max(1);
+        let (width, indent) = self.receipt_columns(width);
         let view = ExploredView::of(calls);
         let (mark, glyph, verb) = if open {
             ('\u{2026}', theme.glyph_running, "Exploring")
@@ -1867,7 +1910,7 @@ impl ToolCellLines {
         let lead_width: usize = lead.iter().map(|span| text_width(&span.content)).sum();
         let room = width.saturating_sub(lead_width);
         let tallies: Vec<String> = view.tallies().iter().map(|tally| clean(tally)).collect();
-        let mut lines = if open {
+        let lines = if open {
             let mut row = lead;
             // The preview is one row: when the counts by tool do not fit, the total does, so no
             // count is cut.
@@ -1887,20 +1930,11 @@ impl ToolCellLines {
         } else {
             explored_counts(lead, &tallies, room, width, theme.meta)
         };
-        for line in &mut lines {
-            clamp_line(line, width);
-            if indent > 0 && !line.spans.is_empty() {
-                line.spans.insert(0, Span::raw(" "));
-            }
-            if !self.options.color {
-                plain_line(line);
-            }
-        }
-        lines
+        self.finish_receipt(lines, width, indent)
     }
 }
 
-/// Between the verb and what follows, and between the groups of an explored receipt.
+/// Between the parts of a receipt that stands for several calls.
 const EXPLORED_SEPARATOR: &str = " \u{b7} ";
 
 /// The receipt that names every thing a run acted on, when it fits in `room` columns after the
@@ -1980,10 +2014,10 @@ fn explored_counts(
     lines
 }
 
-/// Which tool cells of a slice of the transcript draw as one explored receipt.
+/// Which tool cells of a slice of the transcript draw as one receipt.
 ///
-/// Each run of two or more read-only calls that [`talaria_core::session::tool_view::read_runs`]
-/// finds draws as one receipt on its first call; its other calls draw nothing. An open run
+/// Each run of two or more calls that [`talaria_core::session::tool_runs::finished_runs`] finds
+/// draws as one receipt on its first call; its other calls draw nothing. An open run
 /// draws its one-row preview the same way, and a single call keeps its own receipt.
 #[derive(Default)]
 pub struct FoldPlan<'a> {
@@ -2004,15 +2038,11 @@ impl<'a> FoldPlan<'a> {
     pub fn for_display(
         cells: &'a [Cell],
         open: impl IntoIterator<Item = std::ops::Range<usize>>,
-        fold: bool,
+        folding: impl Into<Folding>,
         tools: &ToolCellLines,
     ) -> Self {
         if !tools.summarizes() {
-            return if fold {
-                Self::of(cells, open)
-            } else {
-                Self::none()
-            };
+            return Self::with(cells, open, folding.into());
         }
         let rows = tools.summaries(cells.iter().map(|cell| match cell {
             Cell::Tool(tool) => tool_trace(tool),
@@ -2028,9 +2058,19 @@ impl<'a> FoldPlan<'a> {
     }
 
     /// The finished runs among `cells`, and `open`, the ranges of `cells` that still wait, such
-    /// as [`talaria_core::session::SessionState::waiting_read_runs`] gives.
+    /// as [`talaria_core::session::SessionState::waiting_runs`] gives.
     #[must_use]
     pub fn of(cells: &'a [Cell], open: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+        Self::with(cells, open, true.into())
+    }
+
+    /// As [`Self::of`], with only the kinds of runs in `folding`.
+    #[must_use]
+    pub fn with(
+        cells: &'a [Cell],
+        open: impl IntoIterator<Item = std::ops::Range<usize>>,
+        folding: Folding,
+    ) -> Self {
         let mut plan = Self::default();
         let mut open: Vec<std::ops::Range<usize>> = open
             .into_iter()
@@ -2042,18 +2082,18 @@ impl<'a> FoldPlan<'a> {
             if range.start < from {
                 continue;
             }
-            plan.add_finished(&cells[from..range.start]);
-            if range.len() >= 2 {
+            plan.add_finished(&cells[from..range.start], folding);
+            if range.len() >= 2 && draws_as_one(&cells[range.start], folding) {
                 plan.add(&cells[range.clone()], true);
             }
             from = range.end;
         }
-        plan.add_finished(&cells[from..]);
+        plan.add_finished(&cells[from..], folding);
         plan
     }
 
-    fn add_finished(&mut self, cells: &'a [Cell]) {
-        for run in read_runs(cells) {
+    fn add_finished(&mut self, cells: &'a [Cell], folding: Folding) {
+        for run in finished_runs(cells, folding) {
             self.add(&cells[run], false);
         }
     }
@@ -2095,13 +2135,13 @@ impl<'a> FoldPlan<'a> {
             return Some(tools.summary_lines(summary, width));
         }
         if let Some((calls, open)) = self.leads.get(&tool.id) {
-            return Some(tools.explored_lines(calls, width, *open));
+            return Some(tools.run_lines(calls, width, *open));
         }
         self.folded.contains(&tool.id).then(Vec::new)
     }
 }
 
-/// A cell renderer that draws each run of read-only calls in a [`FoldPlan`] as one receipt and
+/// A cell renderer that draws each run of calls in a [`FoldPlan`] as one receipt and
 /// every other cell as `inner` does.
 pub struct FoldedCells<'a> {
     inner: &'a dyn CellLines,

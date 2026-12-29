@@ -86,10 +86,12 @@ fn transcript_rows_read_archived_truncated_as_a_boolean_or_absent() {
         let mut row = serde_json::json!({"role": "user", "text": "hello"});
         if let Some(flag) = &flag {
             row["archived_truncated"] = flag.clone();
+            row["archived"] = flag.clone();
         }
         let message: TranscriptMessage =
             serde_json::from_value(row.clone()).expect("transcript row decodes");
         assert_eq!(message.archived_truncated, expected, "{flag:?}");
+        assert_eq!(message.archived, expected, "{flag:?}");
         assert_eq!(
             transcript_archived_truncated(&message),
             expected,

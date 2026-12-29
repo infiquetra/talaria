@@ -1,8 +1,9 @@
 mod render;
+mod setup;
 
 #[doc(hidden)]
 pub use render::skill_preview_render_count;
-pub use render::{draw_capabilities, draw_capabilities_with_theme};
+pub use render::{draw_capabilities, draw_capabilities_with_secret, draw_capabilities_with_theme};
 
 use crate::keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap};
 pub use talaria_core::capabilities::{CapInput, CapTab, CapView, KeyAction};
@@ -59,6 +60,10 @@ pub fn route_capabilities_in_area(
 pub fn route_capabilities(view: &CapView, map: &KeyMap, key: &Key) -> Option<CapInput> {
     if key.kind == KeyKind::Release {
         return None;
+    }
+    if view.secret.is_some() {
+        // The characters of a key stay with the terminal. Here only the way out counts.
+        return (key.code == KeyCode::Esc).then_some(CapInput::Key(KeyAction::Cancel));
     }
     if view.text_focus {
         if key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other {

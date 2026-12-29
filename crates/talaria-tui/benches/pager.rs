@@ -9,7 +9,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
 use talaria_core::local_zone::LocalZone;
-use talaria_core::session::ToolStatus;
+use talaria_core::session::{OlderHistory, ToolStatus};
 use talaria_tui::history::PlainCellLines;
 use talaria_tui::pager::{
     Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerTimes, SearchIndex, SearchInput,
@@ -44,6 +44,14 @@ fn main() {
     let wide = document(true);
     let stored = stored_document();
     let zone = LocalZone::from_rule("EST5EDT,M3.2.0,M11.1.0").expect("a rule");
+    let older = older_history(&stored);
+    let with_older = context(stored.cells())
+        .with_times(Some(PagerTimes {
+            times: stored.times(),
+            zone: &zone,
+        }))
+        .with_older(Some(&older));
+    assert_eq!(with_older.all().len(), stored.cells().len() + OLDER_ROWS);
     let rows = vec![
         open_row("open plus first frame", &cells, OPEN_MAX),
         open_row(
@@ -66,6 +74,8 @@ fn main() {
                 zone: &zone,
             })),
         ),
+        move_row("the same moves below 20000 older messages", &with_older),
+        climb_row("page after page up through them", &with_older),
         search_row(&cells),
         idle_row(&cells),
     ];
@@ -152,6 +162,82 @@ fn stored_document() -> talaria_core::session::SessionState {
         })
         .collect();
     support::stored_session(&rows)
+}
+
+/// As much older history as the application keeps, page by page as Hermes gives it.
+const OLDER_ROWS: usize = talaria_core::session::older::MOST_ROWS;
+
+fn older_history(session: &talaria_core::session::SessionState) -> OlderHistory {
+    let text = "The handler returns the earlier error. ".repeat(20);
+    let row = |number: usize, text: &str| {
+        let role = if number.is_multiple_of(2) {
+            "user"
+        } else {
+            "assistant"
+        };
+        let at = 1_797_000_000.0 - (OLDER_ROWS - number) as f64 * 60.0;
+        serde_json::json!({"row_kind": "message", "role": role, "text": text, "timestamp": at})
+    };
+    let mut rows: Vec<_> = (0..OLDER_ROWS).map(|number| row(number, &text)).collect();
+    // The newest page ends with the first messages of the session.
+    rows.extend(session.cells().iter().take(500).map(|cell| {
+        let (role, text) = match cell {
+            talaria_core::session::Cell::User(cell) => ("user", &cell.text),
+            talaria_core::session::Cell::Assistant(cell) => ("assistant", &cell.text),
+            other => unreachable!("a stored message, not {other:?}"),
+        };
+        let ms = cell
+            .id()
+            .and_then(|id| session.times().at(id))
+            .expect("a time");
+        serde_json::json!({
+            "row_kind": "message", "role": role, "text": text, "timestamp": ms as f64 / 1000.0,
+        })
+    }));
+    let mut older = OlderHistory::new(session).expect("stored rows");
+    older.set_supported(true);
+    let mut end = rows.len();
+    let mut slowest = Duration::ZERO;
+    let mut ask = older.step(1);
+    while let Some(params) = ask {
+        let start = end.saturating_sub(usize::try_from(params.limit).unwrap_or(500));
+        let page = serde_json::from_value(serde_json::json!({
+            "session_id": "stored", "rows": rows[start..end], "reset": false,
+            "next_cursor": (start > 0).then(|| start.to_string()),
+        }))
+        .expect("a page");
+        end = start;
+        let started = Instant::now();
+        ask = older
+            .page(1, page, session, i64::MAX, 1)
+            .or_else(|| older.step(1));
+        slowest = slowest.max(started.elapsed());
+    }
+    println!(
+        "the slowest page of older history was put in place in {:.3} ms",
+        ms(slowest)
+    );
+    older
+}
+
+/// Every page from the end of the session to its beginning.
+fn climb_row(name: &'static str, ctx: &PagerContext<'_>) -> Row {
+    let mut index = SearchIndex::new();
+    let mut pager = Pager::open(ctx, COLS, ROWS, &mut index);
+    let mut samples = Vec::new();
+    for _ in 0..3000 {
+        let started = Instant::now();
+        let _ = pager.handle_action(PagerAction::PageUp, ctx, &mut index);
+        draw(&mut pager, ctx);
+        samples.push(started.elapsed());
+    }
+    finish(
+        name,
+        &samples,
+        MOVE_P95,
+        MOVE_MAX,
+        "p95 <= 16 ms, max <= 33 ms",
+    )
 }
 
 fn template(turn: usize) -> String {

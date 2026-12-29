@@ -1649,3 +1649,149 @@ async fn peek_attaches_subagent_counts_for_unopened_session() {
         "closing the peek must detach the non-foreground sub-agent tracker"
     );
 }
+
+/// The snapshot of a session whose history alone is more than one message may have.
+fn too_large(id: &str, running: bool, approval: bool) -> Value {
+    let mut large = snapshot(id, running, approval);
+    let text = "a long answer ".repeat(80_000);
+    large["messages"] = (0..9)
+        .map(|n| json!({"role": "assistant", "text": text, "timestamp": 1_792_700_000 + n}))
+        .collect();
+    large
+}
+
+fn newest_page(id: &str) -> Value {
+    let row = |role: &str, text: &str, at: i64| json!({"row_kind": "message", "role": role, "text": text, "timestamp": at});
+    json!({
+        "session_id": id, "reset": true, "next_cursor": "older",
+        "rows": [
+            row("user", "fix the parser", 1_792_700_000),
+            row("assistant", "The parser is fixed.", 1_792_700_009),
+        ],
+    })
+}
+
+fn shown(peek: &PeekService) -> Vec<String> {
+    use talaria_core::session::Cell;
+    let (_, state) = peek.state().expect("an open peek");
+    let text = |cell: &Cell| match cell {
+        Cell::User(cell) => Some(cell.text.clone()),
+        Cell::Assistant(cell) => Some(cell.text.clone()),
+        Cell::Notice(cell) => Some(cell.text.clone()),
+        _ => None,
+    };
+    state.cells().iter().filter_map(text).collect()
+}
+
+#[tokio::test]
+async fn a_session_too_large_to_peek_at_shows_its_last_page_and_takes_answers() {
+    let (home, gateway) = home_and_gateway();
+    seed(&gateway, "small", false, false);
+    gateway.add_session_snapshot(too_large("large", true, true));
+    let (mut peek, _) = service(home.path());
+    // The app reads the events of a link, so later the loss has no reason any more.
+    peek.open(key("fixture", "small")).await.expect("a peek");
+    let _events = peek.take_events().expect("the events");
+    gateway.push_method_result("session.transcript", newest_page("large"));
+    let opened = peek.open(key("fixture", "large")).await;
+    assert_eq!(opened, Ok(()));
+    assert_eq!(shown(&peek), ["fix the parser", "The parser is fixed."]);
+    assert_eq!(
+        peek.status(),
+        Some(fleet_view::PeekStatus::Open {
+            has_open_prompt: true,
+            running: true
+        })
+    );
+    let resumes = gateway.requests("session.resume");
+    let omits: Vec<_> = resumes
+        .iter()
+        .map(|resume| resume.params.get("omit_messages") == Some(&json!(true)))
+        .collect();
+    assert_eq!(omits, [false, false, true]);
+    let pages = gateway.requests("session.transcript");
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].params["order"], "latest");
+
+    let prompt = {
+        let (_, state) = peek.state().expect("an open peek");
+        state
+            .open_prompts()
+            .next()
+            .expect("the approval")
+            .key
+            .clone()
+    };
+    let notices = peek
+        .answer(CardAnswer::Approve {
+            key: prompt,
+            choice: "once".to_owned(),
+            note: None,
+        })
+        .await;
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(gateway.requests("approval.respond").len(), 1);
+    assert_eq!(peek.reply("go on".to_owned()).await, ReplyOutcome::Sent);
+    assert_eq!(peek.stop().await, StopOutcome::Stopping);
+    assert_eq!(gateway.requests("session.interrupt").len(), 1);
+
+    // A lost connection does not end in the same answer again.
+    gateway.kill_connection().await;
+    let mut asked = gateway.requests("session.resume");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while asked.len() < 4 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        asked = gateway.requests("session.resume");
+    }
+    assert_eq!(asked[3].params["omit_messages"], json!(true));
+}
+
+#[tokio::test]
+async fn a_peek_without_text_says_so_and_still_takes_the_answer() {
+    let (home, gateway) = home_and_gateway();
+    for has_no_read in [true, false] {
+        gateway.add_session_snapshot(too_large("large", false, false));
+        if has_no_read {
+            gateway.script_error("session.transcript", None, -32601, "unknown_method");
+        } else {
+            let mut empty = newest_page("large");
+            empty["rows"] = json!([]);
+            gateway.push_method_result("session.transcript", empty);
+        }
+        let (mut peek, _) = service(home.path());
+        assert_eq!(peek.open(key("fixture", "large")).await, Ok(()));
+        let shown = shown(&peek);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("You can still answer it."), "{shown:?}");
+        assert_eq!(peek.reply("go on".to_owned()).await, ReplyOutcome::Sent);
+        peek.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_that_always_sends_the_history_is_named_as_the_reason() {
+    let (home, gateway) = home_and_gateway();
+    gateway.add_session_snapshot(too_large("large", false, false));
+    gateway.push_method_result("session.resume", too_large("large", false, false));
+    gateway.push_method_result("session.resume", too_large("large", false, false));
+    let (mut peek, _) = service(home.path());
+    assert_eq!(
+        peek.open(key("fixture", "large")).await,
+        Err(PeekError::TooLarge)
+    );
+}
+
+#[tokio::test]
+async fn rows_that_nobody_asked_for_are_shown() {
+    let (home, gateway) = home_and_gateway();
+    gateway.add_session_snapshot(too_large("large", false, false));
+    gateway.push_method_result("session.resume", too_large("large", false, false));
+    let mut small = snapshot("large", false, false);
+    small["messages"] = json!([{"role": "assistant", "text": "a short answer"}]);
+    small["display_messages"] = Value::Null;
+    gateway.push_method_result("session.resume", small);
+    let (mut peek, _) = service(home.path());
+    assert_eq!(peek.open(key("fixture", "large")).await, Ok(()));
+    assert_eq!(shown(&peek), ["a short answer"]);
+    assert!(gateway.requests("session.transcript").is_empty());
+}

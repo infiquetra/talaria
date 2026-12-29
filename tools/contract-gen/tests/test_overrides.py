@@ -1,4 +1,4 @@
-"""The archived_truncated field is added to TranscriptMessage, and no builders are generated."""
+"""The archived flags are added to TranscriptMessage, and no builders are generated."""
 
 from __future__ import annotations
 
@@ -22,17 +22,20 @@ class ArchivedTruncatedTests(unittest.TestCase):
         self.assertEqual(text.count("pub archived_truncated: ::std::option::Option<bool>,"), 1)
         self.assertEqual(text.count("crate::overrides::deserialize_archived_truncated"), 1)
         self.assertLess(text.index("pub archived_truncated"), text.index("pub role"))
+        self.assertEqual(text.count("pub archived: ::std::option::Option<bool>,"), 1)
+        self.assertEqual(text.count('"crate::overrides::deserialize_archived"'), 1)
 
     def test_output_without_the_struct_is_unchanged(self) -> None:
         self.assertEqual(contract_gen.postprocess_schemas_rs("// typify\n"), "// typify\n")
 
     def test_a_schema_that_declares_the_field_is_fatal(self) -> None:
-        declared = TYPIFY_SHAPE.replace(
-            "    pub role:", "    pub archived_truncated: ::std::option::Option<bool>,\n    pub role:", 1
-        )
-        with self.assertRaises(contract_gen.ContractError) as caught:
-            contract_gen.postprocess_schemas_rs(declared)
-        self.assertIn("remove the override", str(caught.exception))
+        for field in ("archived_truncated", "archived"):
+            declared = TYPIFY_SHAPE.replace(
+                "    pub role:", "    pub " + field + ": ::std::option::Option<bool>,\n    pub role:", 1
+            )
+            with self.subTest(field=field), self.assertRaises(contract_gen.ContractError) as caught:
+                contract_gen.postprocess_schemas_rs(declared)
+            self.assertIn(field + "; remove the override", str(caught.exception))
 
 
 class RowTimeTests(unittest.TestCase):

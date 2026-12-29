@@ -408,6 +408,125 @@ fn memory_secret_editor_paste_records_character_count_without_text() {
     assert_text_absent(&dir, "pasted-private-µ");
 }
 
+/// Every file below the folder, also those that the recording has packed.
+fn files_with(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(files_with(&path, needle));
+        } else if entry.file_type().unwrap().is_file() {
+            let mut bytes = fs::read(&path).unwrap();
+            if path.extension().is_some_and(|kind| kind == "gz") {
+                let mut plain = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut flate2::read::GzDecoder::new(&bytes[..]),
+                    &mut plain,
+                )
+                .unwrap();
+                bytes = plain;
+            }
+            if String::from_utf8_lossy(&bytes).contains(needle) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_key_of_a_toolset_reaches_hermes_and_no_file_or_screen() {
+    const KEY: &str = "tvly-invented-0123456789abcdef";
+    let (home, gateway, mut terminal) = interactive(&[]);
+    gateway.configure_rest_route("GET", "/api/tools/toolsets?profile=fixture", |_| {
+        (
+            200,
+            json!([{"name":"web","label":"Web Search","description":"Search the web",
+                "platform":"cli","platform_label":"Terminal","enabled":true,"configured":false,"tools":["web_search"]}]),
+        )
+    });
+    gateway.configure_rest_route(
+        "GET",
+        "/api/tools/toolsets/web/config?profile=fixture",
+        |_| {
+            (
+                200,
+                json!({"name":"web","has_category":true,"active_provider":"Fixture search",
+                    "active_search_backend":"fixture","active_extract_backend":"fixture",
+                    "providers":[{"name":"Fixture search","badge":"paid","tag":"Billed.",
+                        "status":"needs_keys","is_active":true,"web_backend":"fixture",
+                        "capabilities":["search","extract"],
+                        "env_vars":[{"key":"FIXTURE_API_KEY","is_set":false}]}]}),
+            )
+        },
+    );
+    let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let seen = bodies.clone();
+    gateway.configure_rest_route("PUT", "/api/tools/toolsets/web/env", move |request| {
+        seen.lock()
+            .unwrap()
+            .push(serde_json::from_slice(&request.body).unwrap());
+        (
+            409,
+            json!({"detail":format!("Cannot set FIXTURE_API_KEY to {KEY}: it is managed.")}),
+        )
+    });
+    terminal.type_line("/capabilities toolsets");
+    assert!(
+        terminal.wait_for_text("Search the web", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\r");
+    assert!(
+        terminal.wait_for_text("key missing", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\r");
+    assert!(terminal.wait_for_text("Enter FIXTURE_API_KEY", WAIT));
+    terminal.type_keys("\x1b[F\r");
+    assert!(
+        terminal.wait_for_text("FIXTURE_API_KEY: ▏", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
+    for ch in KEY.chars() {
+        terminal.type_keys(&ch.to_string());
+    }
+    let dots = "•".repeat(KEY.len());
+    assert!(terminal.wait_for_text(&dots, WAIT));
+    assert!(!terminal.screen_text().contains("tvly"));
+    terminal.type_keys("\r");
+    assert!(
+        terminal.wait_for_text("it is managed", WAIT),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(!terminal.screen_text().contains("tvly"));
+    assert_eq!(
+        *bodies.lock().unwrap(),
+        [json!({"env":{"FIXTURE_API_KEY":KEY},"profile":"fixture"})]
+    );
+    // Talaria ends while the field still has a key.
+    terminal.type_keys("\r");
+    assert!(terminal.wait_for_text("FIXTURE_API_KEY: ▏", WAIT));
+    terminal.type_keys(&format!("\x1b[200~{KEY}\x1b[201~"));
+    assert!(terminal.wait_for_text(&dots, WAIT));
+    end(terminal);
+    let dir = flight(home.path());
+    let masked = events(&dir, "input.masked");
+    // Each character, the Enter that sent them, and the paste.
+    assert_eq!(masked.len(), KEY.len() + 2);
+    assert!(
+        masked
+            .iter()
+            .all(|row| row["attrs"]["surface"] == "capabilities")
+    );
+    assert!(events(&dir, "input.paste").is_empty());
+    assert_eq!(files_with(home.path(), "tvly"), Vec::<PathBuf>::new());
+}
+
 #[test]
 fn leading_space_composer_draft_suppresses_keystroke_and_keyframe_text() {
     let (home, _gateway, mut terminal) = interactive(&[]);

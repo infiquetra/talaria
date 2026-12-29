@@ -20,7 +20,9 @@ use hermes_client::liveness::{LinkEvent, LinkState};
 use hermes_client::record::FlightRole;
 use hermes_client::{CallError, CallOptions, Client, Inbound};
 use hermes_contract::events::Notification;
-use hermes_contract::schemas::CanonicalSnapshot;
+use hermes_contract::schemas::{
+    CanonicalSnapshot, Order, StoredTranscriptParams, StoredTranscriptResult,
+};
 use serde_json::{Value, json};
 use talaria_core::attention::NeedSummary;
 use talaria_core::directory::rows::RowKey;
@@ -33,6 +35,7 @@ use talaria_core::session::{
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
+use crate::app::older::read_page;
 use crate::connection::{ConnectionService, OpenConnection};
 use crate::launch::Launch;
 use crate::prompts::{
@@ -40,11 +43,18 @@ use crate::prompts::{
 };
 use crate::sessions::{
     OpenedSession, bind_approval_cancelled_session, detach_params, resume_params_id,
+    without_history,
 };
 
 mod steer;
 
 pub use steer::{SteerAnswer, SteerCall};
+
+/// Stands in the panel in place of the messages.
+const NO_TEXT: &str = "The messages of this session can't be shown here: together they are larger than Talaria accepts, and Hermes gave no part of them. You can still answer it.";
+
+/// The most rows that Hermes gives in one page.
+const PAGE_ROWS: i64 = 500;
 
 /// Why a peek did not open.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,27 +301,92 @@ impl PeekService {
         {
             self.close_link().await;
         }
+        self.connect(&key.profile).await?;
+        let lost = |error: &PeekError| matches!(error, PeekError::TooLarge | PeekError::Dropped);
+        let error = match self.resume(&key.session_id).await {
+            Ok(opened) => {
+                self.adopt(key, opened, false);
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        if !lost(&error) {
+            return Err(error);
+        }
+        // A link that failed its read is not reused. Once the app reads the events of a link,
+        // an answer that is too large looks like any other lost connection.
+        self.close_link().await;
+        self.connect(&key.profile).await?;
+        match self.resume_without_history(&key.session_id).await {
+            Ok((opened, late)) => {
+                self.adopt(key, opened, true);
+                for event in late {
+                    let _ = self.on_link_event(event);
+                }
+                Ok(())
+            }
+            Err(second) if lost(&second) => {
+                self.close_link().await;
+                Err(if error == PeekError::TooLarge {
+                    error
+                } else {
+                    second
+                })
+            }
+            Err(second) => Err(second),
+        }
+    }
+
+    async fn connect(&mut self, profile: &str) -> Result<(), PeekError> {
         if self.link.is_none() {
             let mut launch = self.launch.clone();
-            launch.profile = key.profile.clone();
+            launch.profile = profile.to_owned();
             let home = self.home.clone();
             self.link = Some(connect(launch, home, self.timeouts.resume).await?);
         }
-        let opened = match self.resume(&key.session_id).await {
-            Ok(opened) => opened,
-            Err(error) => {
-                // A link that failed its read is not reused.
-                if matches!(error, PeekError::TooLarge | PeekError::Dropped) {
-                    self.close_link().await;
-                }
-                return Err(error);
-            }
-        };
-        self.adopt(key, opened);
         Ok(())
     }
 
+    /// Attach a session whose history is too large for one message, and read its newest page.
+    /// The events that came meanwhile are returned.
+    async fn resume_without_history(
+        &mut self,
+        session_id: &str,
+    ) -> Result<(OpenedSession, Vec<LinkEvent>), PeekError> {
+        let mut late = Vec::new();
+        let mut tries = 3;
+        loop {
+            tries -= 1;
+            let params = without_history(resume_params_id(session_id));
+            let snapshot = self.attach(session_id, params).await?;
+            if !snapshot.messages.is_empty() {
+                return Ok((OpenedSession::from_snapshot(snapshot), late));
+            }
+            let link = self.link.as_mut().ok_or(PeekError::Dropped)?;
+            let page = newest_page(link.client.clone(), session_id).await;
+            let mut is_behind = false;
+            while let Ok(event) = link.connection.inbound.try_recv() {
+                is_behind |= is_message_after(&event, &snapshot);
+                late.push(event);
+            }
+            // A message that was stored between the two reads would be shown twice.
+            if !is_behind || tries == 0 {
+                return Ok((OpenedSession::without_history(snapshot, page), late));
+            }
+        }
+    }
+
     async fn resume(&mut self, session_id: &str) -> Result<OpenedSession, PeekError> {
+        self.attach(session_id, resume_params_id(session_id))
+            .await
+            .map(OpenedSession::from_snapshot)
+    }
+
+    async fn attach(
+        &mut self,
+        session_id: &str,
+        params: Value,
+    ) -> Result<CanonicalSnapshot, PeekError> {
         let Some(link) = &mut self.link else {
             return Err(PeekError::Dropped);
         };
@@ -319,7 +394,7 @@ impl PeekService {
             .client
             .call_raw(
                 "session.resume",
-                resume_params_id(session_id),
+                params,
                 CallOptions {
                     timeout: Some(self.timeouts.resume),
                 },
@@ -333,7 +408,7 @@ impl PeekService {
                         &snapshot.session_id,
                     ) =>
                 {
-                    Ok(OpenedSession::from_snapshot(snapshot))
+                    Ok(snapshot)
                 }
                 Ok(_) => Err(PeekError::Refused {
                     reason: crate::sessions::DIFFERENT_SESSION.to_owned(),
@@ -360,11 +435,16 @@ impl PeekService {
         }
     }
 
-    fn adopt(&mut self, key: RowKey, opened: OpenedSession) {
-        if let Some(link) = &self.link {
-            link.connection
-                .link
-                .track(&opened.session_id, opened.cursor.clone());
+    fn adopt(&mut self, key: RowKey, opened: OpenedSession, is_large: bool) {
+        if let Some(PeekLink { connection, .. }) = &self.link {
+            let cursor = opened.cursor.clone();
+            if is_large {
+                connection
+                    .link
+                    .track_without_history(&opened.session_id, cursor);
+            } else {
+                connection.link.track(&opened.session_id, cursor);
+            }
         }
         let ids = Arc::clone(&self.next_submission_id);
         let mut prompts = PromptService::new(Box::new(move || next_id(&ids)));
@@ -399,7 +479,7 @@ impl PeekService {
                 reason: "the session reply did not decode".to_owned(),
             })?;
         self.session = None;
-        self.adopt(key, opened);
+        self.adopt(key, opened, false);
         Ok(())
     }
 
@@ -1002,6 +1082,40 @@ fn run_ready<F: Future>(future: F) -> bool {
     let mut future = pin!(future);
     let mut context = Context::from_waker(Waker::noop());
     matches!(future.as_mut().poll(&mut context), Poll::Ready(_))
+}
+
+async fn newest_page(client: Client, session_id: &str) -> Result<StoredTranscriptResult, String> {
+    let params = StoredTranscriptParams {
+        cursor: None,
+        inline_images: false,
+        limit: PAGE_ROWS,
+        order: Order::Latest,
+        profile: None,
+        session_id: session_id.to_owned(),
+        subagent_id: None,
+    };
+    match read_page(&client, params).await {
+        Ok(page) if page.session_id == session_id && !page.rows.is_empty() => Ok(page),
+        _ => Err(NO_TEXT.to_owned()),
+    }
+}
+
+/// Whether an event tells of a message that `snapshot` is too old for.
+fn is_message_after(event: &LinkEvent, snapshot: &CanonicalSnapshot) -> bool {
+    let LinkEvent::Inbound {
+        item: Inbound::Event(event),
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let raw = &event.raw;
+    raw["session_id"] == snapshot.session_id.as_str()
+        && raw["seq"].as_i64() > Some(snapshot.last_sequence)
+        && matches!(
+            raw["type"].as_str(),
+            Some("message.start" | "message.complete" | "tool.complete")
+        )
 }
 
 /// True when the link reports an unreadable read soon after a call was lost.

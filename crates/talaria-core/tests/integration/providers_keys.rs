@@ -4,10 +4,10 @@ use crate::providers_support as support;
 
 use std::time::Instant;
 
-use support::{catalogue, env, has, joined, keys_tab, open, provider, screen, step};
+use support::{account, catalogue, env, has, joined, keys_tab, open, provider, screen, step};
 use talaria_core::providers::{
-    ApiKeyChange, Failure, KeyCheck, OpenTarget, ProvidersAction, ProvidersEffect, ProvidersInput,
-    ProvidersKey, ProvidersTab,
+    AccountStatus, ApiKeyChange, Failure, KeyCheck, OpenTarget, ProvidersAction, ProvidersEffect,
+    ProvidersInput, ProvidersKey, ProvidersTab,
 };
 
 fn load_env(
@@ -1103,4 +1103,60 @@ fn notices_banner_and_reloads() {
         "{text}"
     );
     assert!(text.contains("ctrl+r tries again."), "{text}");
+}
+
+fn type_filter(state: &mut talaria_core::providers::ProvidersState, text: &str) {
+    for c in text.chars() {
+        step(state, ProvidersInput::Key(ProvidersKey::Char(c)));
+    }
+}
+
+#[test]
+fn enter_opens_the_marked_key_also_if_the_filter_was_typed_before_the_keys_came() {
+    let rows = || {
+        vec![
+            env("ALPHA_API_KEY", "alpha", "Alpha", false),
+            env("BETA_API_KEY", "beta", "Beta", false),
+            env("GAMMA_API_KEY", "gamma", "Gamma", false),
+        ]
+    };
+    let (mut state, _) = open(keys_tab(), true);
+    type_filter(&mut state, "gamma");
+    load_env(&mut state, rows());
+    step(&mut state, ProvidersInput::Key(ProvidersKey::Enter));
+    let card = screen(&state).card.expect("the card of the only row shown");
+    assert!(
+        card.lines.join("\n").contains("GAMMA_API_KEY") || card.lines.join("\n").contains("Gamma"),
+        "{card:?}"
+    );
+}
+
+#[test]
+fn a_list_of_another_tab_does_not_move_the_marked_key() {
+    let (mut state, _) = open(keys_tab(), true);
+    load_env(
+        &mut state,
+        vec![
+            env("ALPHA_API_KEY", "alpha", "Alpha", false),
+            env("BETA_API_KEY", "beta", "Beta", false),
+            env("GAMMA_API_KEY", "gamma", "Gamma", false),
+        ],
+    );
+    type_filter(&mut state, "gamma");
+    // A connection that comes up loads every tab.
+    step(
+        &mut state,
+        ProvidersInput::OauthLoaded(Ok(vec![account(
+            "one",
+            "One",
+            true,
+            AccountStatus::NotSignedIn,
+        )])),
+    );
+    step(&mut state, ProvidersInput::Key(ProvidersKey::Enter));
+    let card = screen(&state).card.expect("the card of the marked row");
+    assert!(
+        card.lines.join("\n").contains("GAMMA_API_KEY") || card.lines.join("\n").contains("Gamma"),
+        "{card:?}"
+    );
 }

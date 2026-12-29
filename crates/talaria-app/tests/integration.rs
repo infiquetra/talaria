@@ -118,6 +118,8 @@ mod capabilities_replay;
 
 #[path = "integration/capabilities_service.rs"]
 mod capabilities_service;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 
 #[path = "integration/cd_folders.rs"]
 mod cd_folders;

@@ -574,6 +574,11 @@ anything, and only Y says yes.
 While a question is open, the arrow and page keys scroll it when it is longer than the screen. Any other key keeps
 everything as it is.
 
+In the [providers of a toolset](terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), the browse keys
+work as in the lists: `Up` and `Down` choose, `Enter` opens a provider or does what the row says, `R` reads again.
+While the field for a key is open, every character goes into it. There `Enter` sends it, `Ctrl+U` clears it and `Esc`
+leaves it. These are fixed.
+
 ### Scheduled jobs
 
 These keys work in the list of `/cron` and in the details of a job. Tab in the list switches to the

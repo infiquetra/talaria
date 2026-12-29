@@ -67,10 +67,11 @@ use talaria_core::providers::{ProvidersEffect, ProvidersView};
 use talaria_core::put_away::{Input as PutAwayInput, Place};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
+use talaria_core::session::tool_runs::{Folding, finished_runs};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
-    TurnState as SessionTurn, copy_below,
+    TurnState as SessionTurn,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
 use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle, SessionActivity};
@@ -202,6 +203,8 @@ pub enum ScreenInput {
     Resumed(suspend::SuspendResult),
     Continued,
     ComfortNotice(String),
+    /// The transcript view goes up where older history is missing.
+    OlderHistory,
 }
 
 /// The overlay the terminal shows, if any. The model picker and the session picker share
@@ -386,6 +389,7 @@ enum MaskedSurface {
     Configure,
     Peek,
     Provider,
+    Capability,
     Mcp(talaria_core::mcp::SecretSlot),
     Connector,
     Memory(talaria_core::memory::SecretEditorView),
@@ -400,6 +404,7 @@ impl MaskedSurface {
             Self::Configure => "configure_prompts",
             Self::Peek => "peek_prompts",
             Self::Provider => "providers",
+            Self::Capability => "capabilities",
             Self::Mcp(_) => "mcp",
             Self::Connector => "connectors",
             Self::Memory(_) => "memory",
@@ -575,6 +580,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     workspace_committed_cells: usize,
     workspace_renderer: talaria_tui::workspace::Workspace,
     providers: crate::providers_wiring::ProvidersWiring,
+    capability_keys: crate::capabilities_wiring::CapabilitiesWiring,
     providers_view: Option<ProvidersView>,
     /// Where the text of a learned entry stands while the editor has it.
     learned_folder: Option<talaria_app::learned_editor::EditFolder>,
@@ -1980,7 +1986,7 @@ struct Transcript {
 /// the callback sequence, rather than a cell index, determines its position.
 enum WorkspaceCommit {
     /// A finished cell, with how long it streamed when it is a reasoning block the screen
-    /// timed, and its place in a run of read-only calls. Both are kept here because a later
+    /// timed, and its place in a run of calls. Both are kept here because a later
     /// session reuses the cell's id.
     Cell(Box<Cell>, Option<Duration>, RunPart),
     Lines(Vec<Line<'static>>),
@@ -1989,7 +1995,7 @@ enum WorkspaceCommit {
     UnrecordedLines(Vec<Line<'static>>),
 }
 
-/// Where a committed tool call stands in a run of read-only calls that reached scrollback
+/// Where a committed tool call stands in a run of calls that reached scrollback
 /// together and draws as one receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunPart {
@@ -2003,9 +2009,9 @@ enum RunPart {
     Member,
 }
 
-/// Each cell's place in the runs of read-only calls among `cells`, which reached scrollback
-/// together. With folding off, every cell is alone.
-fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
+/// Each cell's place in the runs among `cells` that draw as one receipt, which reached scrollback
+/// together.
+fn run_parts(cells: &[Cell], folding: Folding) -> Vec<RunPart> {
     let mut parts: Vec<_> = cells
         .iter()
         .map(|cell| match cell {
@@ -2013,18 +2019,16 @@ fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
             _ => RunPart::Alone,
         })
         .collect();
-    if fold {
-        for run in talaria_core::session::tool_view::read_runs(cells) {
-            parts[run.start] = RunPart::Lead(run.len());
-            for part in &mut parts[run.start + 1..run.end] {
-                *part = RunPart::Member;
-            }
+    for run in finished_runs(cells, folding) {
+        parts[run.start] = RunPart::Lead(run.len());
+        for part in &mut parts[run.start + 1..run.end] {
+            *part = RunPart::Member;
         }
     }
     parts
 }
 
-/// The workspace's one receipt for each run of read-only calls, by entry position: the
+/// The workspace's one receipt for each run of calls, by entry position: the
 /// committed entries, then the live cells after them, where `open` holds the runs that still
 /// wait, as ranges of `live`. `None` leaves the entry to the transcript renderer; a run's later
 /// calls draw nothing.
@@ -2032,7 +2036,7 @@ fn workspace_fold_rows(
     history: &[WorkspaceCommit],
     live: &[Cell],
     open: Vec<std::ops::Range<usize>>,
-    fold: bool,
+    folding: Folding,
     tools: &ToolCellLines,
     width: u16,
 ) -> Vec<Option<Vec<Line<'static>>>> {
@@ -2065,16 +2069,12 @@ fn workspace_fold_rows(
                     _ => None,
                 })
                 .collect();
-            Some(tools.explored_lines(&run, width, false))
+            Some(tools.run_lines(&run, width, false))
         }
         WorkspaceCommit::Cell(_, _, RunPart::Member) => Some(Vec::new()),
         _ => None,
     });
-    let plan = if fold {
-        FoldPlan::of(live, open)
-    } else {
-        FoldPlan::none()
-    };
+    let plan = FoldPlan::with(live, open, folding);
     committed
         .chain(live.iter().map(|cell| plan.lines(cell, width, tools)))
         .collect()
@@ -4545,6 +4545,12 @@ impl<W: io::Write> TuiScreen<W> {
                 .as_ref()?
                 .secret_focus
                 .then_some(MaskedSurface::Provider),
+            "capabilities" => view
+                .capabilities
+                .as_ref()?
+                .secret
+                .is_some()
+                .then_some(MaskedSurface::Capability),
             "mcp" => self.mcp_view.as_ref()?.secret_focus.map(MaskedSurface::Mcp),
             "connectors" => matches!(
                 view.connectors.as_ref()?.screen,
@@ -4573,6 +4579,7 @@ impl<W: io::Write> TuiScreen<W> {
             MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Provider => self.providers.secret_len(),
+            MaskedSurface::Capability => self.capability_keys.secret_len(),
             MaskedSurface::Mcp(slot) => self.mcp_wiring.secret_len(slot),
             MaskedSurface::Connector => self.connectors_wiring.active_secret_len(),
             MaskedSurface::Memory(editor) => {
@@ -5440,6 +5447,14 @@ impl<W: io::Write> TuiScreen<W> {
                         .collect();
                 }
                 if let Some(capabilities) = &view.capabilities {
+                    if capabilities.secret.is_some() {
+                        return self
+                            .capability_keys
+                            .route_key(&Key::from(raw))
+                            .map(|input| UserAction::Capabilities(Box::new(input)))
+                            .into_iter()
+                            .collect();
+                    }
                     return talaria_tui::capabilities::route_capabilities_in_area(
                         capabilities,
                         &self.keymap,
@@ -6168,6 +6183,14 @@ impl<W: io::Write> TuiScreen<W> {
                     if self.terminal.is_released() || !capabilities.text_focus {
                         return Vec::new();
                     }
+                    if capabilities.secret.is_some() {
+                        let input = self.capability_keys.route_paste(&text);
+                        text.zeroize();
+                        return input
+                            .map(|input| UserAction::Capabilities(Box::new(input)))
+                            .into_iter()
+                            .collect();
+                    }
                     return text
                         .chars()
                         .filter(|character| !character.is_control())
@@ -6405,7 +6428,9 @@ fn transcript_context<'a>(view: &'a View<'a>) -> PagerContext<'a> {
         connection,
         history_truncated,
         times: None,
+        older: None,
     }
+    .with_older(view.older)
 }
 
 /// When the messages were said. Without a zone the transcript shows no times.
@@ -6744,6 +6769,9 @@ impl<W: io::Write> TuiScreen<W> {
                 &mut transcript.index,
                 &renderer,
             );
+            if transcript.pager.take_older_wish() {
+                return vec![UserAction::OlderHistory];
+            }
             if let PagerOutcome::Copy { index } = outcome {
                 self.transcript_copy(view, index);
             }
@@ -6754,7 +6782,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// Copy the finished reply at or below cell `index` of the transcript, and say what
     /// happened in the transcript's footer and in scrollback. The transcript stays open.
     fn transcript_copy(&mut self, view: &View<'_>, index: usize) {
-        let found = copy_below(transcript_context(view).cells, index);
+        let found = transcript_context(view).all().copy_below(index);
         let sentence = found.sentence();
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.pager.show_notice(&sentence);
@@ -6850,6 +6878,10 @@ impl<W: io::Write> TuiScreen<W> {
                             &mut transcript.index,
                             &renderer,
                         );
+                        // The view only draws. The application asks Hermes.
+                        if transcript.pager.take_older_wish() {
+                            let _ = self.sender.send(ScreenInput::OlderHistory);
+                        }
                         if let PagerOutcome::Copy { index } = outcome {
                             self.transcript_copy(view, index);
                         }
@@ -7082,6 +7114,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.config.ui.tool_verbosity
     }
 
+    fn fold_repeated_calls(&self) -> bool {
+        self.config.ui.fold_repeated_calls
+    }
+
     fn sync_tool_display(&mut self, view: &View<'_>) {
         use talaria_app::app::ToolApprovals;
         use talaria_core::session::ApprovalsOffSource;
@@ -7161,6 +7197,17 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn forget_provider_secret(&mut self) {
         self.providers.forget();
+    }
+
+    fn take_capability_secret(
+        &mut self,
+        effect: &talaria_core::capabilities::CapEffect,
+    ) -> Option<zeroize::Zeroizing<String>> {
+        self.capability_keys.take(effect)
+    }
+
+    fn forget_capability_secret(&mut self) {
+        self.capability_keys.forget();
     }
 
     fn copy_provider_text(&mut self, text: &str) {
@@ -7835,6 +7882,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 Vec::new()
             }
             ScreenInput::ComfortNotice(text) => vec![UserAction::Notice(text)],
+            ScreenInput::OlderHistory => vec![UserAction::OlderHistory],
         };
         if yield_scale {
             actions.insert(
@@ -8254,9 +8302,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.close_overlay(Overlay::Memory);
         if let Some(capabilities) = &view.capabilities {
             self.open_overlay(Overlay::Capabilities);
+            let typed = self.capability_keys.shown(capabilities);
             let _ = self.terminal.draw_overlay(|area, buf| {
-                talaria_tui::capabilities::draw_capabilities_with_theme(
+                talaria_tui::capabilities::draw_capabilities_with_secret(
                     capabilities,
+                    &typed,
                     area,
                     buf,
                     &self.theme.views,
@@ -8265,6 +8315,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::Capabilities);
+        if self.capability_keys.secret_len() > 0 {
+            // The page is gone, and nothing asks for its key any more.
+            self.capability_keys.forget();
+        }
         if let Some(cron) = self.cron.clone() {
             if self.cron_dirty || self.overlay != Overlay::Cron {
                 self.open_overlay(Overlay::Cron);
@@ -8512,15 +8566,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 let cards = &self.prompts;
                 let (reasoning, reasoning_clock) = (self.reasoning, &self.reasoning_clock);
                 let transcript_key = self.keymap.label(Action::TranscriptOpen);
-                // A run of read-only calls draws as one receipt; while it is open, that is one
+                // A run of calls draws as one receipt; while it is open, that is one
                 // row however many calls it holds.
                 let live = state.live_tail();
                 let offset = state.final_prefix_len();
                 let open = state
-                    .waiting_read_runs()
+                    .waiting_runs()
                     .into_iter()
                     .map(|run| run.start - offset..run.end - offset);
-                let plan = FoldPlan::for_display(live, open, self.config.ui.fold_read_only, tools);
+                let plan = FoldPlan::for_display(live, open, self.config.ui.folding(), tools);
                 // A long open reply drawn from its last lines only: the cut marker's count is
                 // then a floor.
                 let mut shortened = false;
@@ -9314,7 +9368,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let committed = self.workspace_committed_cells;
             let open: Vec<std::ops::Range<usize>> = view
                 .state
-                .map(SessionState::waiting_read_runs)
+                .map(SessionState::waiting_runs)
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|run| Some(run.start.checked_sub(committed)?..run.end - committed))
@@ -9323,7 +9377,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 &self.workspace_history,
                 live,
                 open,
-                self.config.ui.fold_read_only,
+                self.config.ui.folding(),
                 &self.cells,
                 body_width,
             );
@@ -9516,7 +9570,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn retain_workspace_cells(&mut self, cells: &[Cell]) {
         let now = Instant::now();
-        let parts = run_parts(cells, self.config.ui.fold_read_only);
+        let parts = run_parts(cells, self.config.ui.folding());
         self.workspace_history
             .extend(cells.iter().zip(parts).map(|(cell, part)| {
                 let took = match cell {
@@ -9535,13 +9589,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
-        // Each run of read-only calls in this commit reaches scrollback as one receipt.
-        let plan = FoldPlan::for_display(
-            cells,
-            None,
-            self.config.ui.fold_read_only,
-            &self.in_force.cells,
-        );
+        // Each run of calls in this commit reaches scrollback as one receipt.
+        let plan =
+            FoldPlan::for_display(cells, None, self.config.ui.folding(), &self.in_force.cells);
         let render = FoldedCells::new(&render, &self.in_force.cells, &plan);
         let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
@@ -10705,6 +10755,7 @@ fn session(
         in_tmux,
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
+        capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
         providers_view: None,
         learned_folder: None,
         guard: Some(guard),
@@ -10970,6 +11021,7 @@ mod tests {
         ThemeInputs,
     };
 
+    mod older;
     mod put_away;
 
     mod fleet_input {
@@ -17274,6 +17326,7 @@ mod tests {
             in_tmux: false,
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
+            capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
             providers_view: None,
             learned_folder: None,
             guard: None,
@@ -17440,6 +17493,52 @@ mod tests {
         let output = committed_reads(false, &cells);
         assert!(!output.contains("Explored"), "{output:?}");
         assert_eq!(output.matches("Read").count(), 2, "{output:?}");
+    }
+
+    fn server_call(id: u64) -> Cell {
+        let Cell::Tool(mut tool) = read_call(id, "") else {
+            unreachable!("a tool cell");
+        };
+        tool.name = "mcp__lab__echo".to_owned();
+        tool.args = Some(json!({"text": format!("text {id}")}));
+        tool.labels = vec![json!({
+            "kind": "mcp", "app": "Lab", "action": "echo", "text": "Lab echo",
+            "name": "mcp__lab__echo", "emoji": "", "preview": "",
+        })];
+        tool.result = Some(json!({"result": "ok"}).to_string());
+        Cell::Tool(tool)
+    }
+
+    #[test]
+    fn calls_of_one_server_tool_are_one_receipt_in_scrollback_and_in_the_workspace() {
+        use talaria_app::app::Screen;
+        for fold in [true, false] {
+            let buf = FoldBuf::default();
+            let history = tempfile::tempdir().unwrap();
+            let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+            screen.config.ui.fold_repeated_calls = fold;
+            assert_eq!(Screen::fold_repeated_calls(&screen), fold);
+            Screen::commit_cells(
+                &mut screen,
+                &[server_call(1), server_call(2), server_call(3)],
+            );
+            let scrollback = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            let mut state = AppState::new("workspace-server-calls");
+            state.layout.preferences.work_panel = true;
+            screen.draw(&state.view());
+            let workspace: String = screen
+                .terminal
+                .active_buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            for output in [scrollback, workspace] {
+                let names = if fold { 1 } else { 3 };
+                assert_eq!(output.matches("Lab echo").count(), names, "{output:?}");
+                assert_eq!(output.contains("3 calls"), fold, "{output:?}");
+            }
+        }
     }
 
     #[test]
@@ -18722,6 +18821,7 @@ mod tests {
             in_tmux: false,
             workspace_renderer: talaria_tui::workspace::Workspace::default(),
             providers: crate::providers_wiring::ProvidersWiring::new(),
+            capability_keys: crate::capabilities_wiring::CapabilitiesWiring::default(),
             providers_view: None,
             learned_folder: None,
             guard: None,

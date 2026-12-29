@@ -13,6 +13,10 @@ with the usual caveat that a `0.x` line may break anything between releases.
 ### Added
 
 - [See what finished while Talaria was closed](docs/terminal-ui.md#what-finished-while-talaria-was-closed). One line at the start says how many sessions finished since you closed it, and how many of them are in this folder. `/resume` marks them with `✓` and "finished", and `/fleet` says Done or Failed with the time from Hermes, until you open them. No bell, and no line when there is nothing.
+
+- [One line for several calls of the same tool of a tool server](docs/terminal-ui.md#several-calls-of-one-tool-of-a-tool-server), such as `Lab · echo · 12 calls`, instead of twelve lines. A call that failed, was stopped or carries a note about an approval keeps its own line. The transcript view still has every call. `[ui] fold_repeated_calls = false` turns it off.
+
+- [Choose the provider of a toolset and enter its key](docs/terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key) in `/capabilities`: Enter on web search, images or voice shows which provider lacks what, what Hermes says about its costs, and which one is in use. The key is typed into a field that shows only dots, goes to your Hermes and is in no file of Talaria. Afterwards the page shows what Hermes really holds.
 - [Find a conversation by what was said in it](docs/terminal-ui.md#find-a-conversation-by-what-was-said-in-it). Press `/` in `/resume` and type words that you remember: below the titles come the conversations that have them in a message, archived ones too, each with the line they were found in. The titles are as quick as before. A line that does not have all your words says so, and what looks like a credential is hidden.
 - [Steer a session from the fleet view](docs/terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it): in the reply line, Alt+K hands your text to the turn that runs, and Enter queues it as before. If the turn ends before the agent has read it, the text comes back into the line and Enter sends it as a new prompt. The key is `fleet_steer` under `[keys]`.
 - The peek of a session in `/fleet` says [how far its plan is](docs/terminal-ui.md#how-far-a-session-is): `Plan: 1 of 3 done · Write the tests`.
@@ -23,6 +27,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Discard a single hunk in `/changes`](docs/terminal-ui.md#discard-a-single-hunk) with X, after a question that names the file and the lines. Every other byte of the file stays. When Talaria can't promise that, for example because an agent wrote the file meanwhile, it discards nothing and says why. A key that is held down no longer answers the question, also for whole files.
 - [Stage a single hunk in `/changes`](docs/terminal-ui.md#stage-a-single-hunk): press Enter on a file, choose a hunk with the arrows and press Space. Each hunk says whether it is staged, a file that is staged in part has its own mark in the list, and Space there stages the rest. If the file changed since you read the diff, nothing is staged and you see the new diff.
 - [See when each message was written](docs/terminal-ui.md#when-each-message-was-written). The transcript view (Ctrl+O) shows the local time beside each prompt and each reply, and the date where the day changes. In a session that you reopen these are the times that Hermes stored. Copies, search and exports stay as they were.
+- [Read a long session from its first prompt](docs/terminal-ui.md#older-history-of-a-long-session). Hermes leaves the oldest messages out when it opens a long session. Go up at the top of the transcript view (Ctrl+O), and Talaria loads them in pieces and puts them in their place, with their times and with the summaries of the compactions. The lines that you are reading stay where they are. Nothing is loaded before you go up.
+- Peek at a session in `/fleet` whose history is too large for one message: you see its last messages, and can answer and stop it. `talaria -p --resume` and `--continue` work with such a session too. The agents of a workflow are attached without loading their whole history each time.
 - [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
 - The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
 - A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.
@@ -86,6 +92,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- Enter in `/providers keys` works right after a start. When you typed a filter before the keys had arrived, it did nothing until you opened the page again.
 - What the agent had written no longer disappears from the conversation when you steer during its last answer.
 - Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
 

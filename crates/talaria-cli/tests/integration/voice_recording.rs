@@ -51,6 +51,10 @@ fn a_view_shows_a_recording_and_one_esc_ends_only_the_recording() {
         sees(&terminal, "voice did not start", |screen| {
             screen.contains("Client voice on.")
         });
+        // Without a session there is nothing to record for, and the key says so.
+        sees(&terminal, "no session", |screen| {
+            screen.contains("approvals: manual")
+        });
         // The key sheet, the transcript and the fleet: none of them has a status line.
         for (keys, title) in [
             ("\x1bOR", "Filter:"),

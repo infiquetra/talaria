@@ -531,6 +531,29 @@ times, and the scrollback of your terminal doesn't show them.
 Talaria uses the time zone of the computer that it runs on, or the variable `TZ` if you have set it. If it can't read the zone, it
 shows no times.
 
+## Older history of a long session
+
+When Hermes opens a long session, it leaves out the oldest messages. The transcript view (Ctrl+O) then says
+`Older history: press PageUp to load it` at the place where they are missing. Go up there with ↑, PageUp, Home or the wheel, and
+Talaria loads the next older part and puts it in. The lines that you are reading don't move. Go on like this up to the first prompt;
+the line is gone when nothing is missing.
+
+After a single compaction the first messages are still there and the missing ones are in the middle. The line stands there.
+
+What you load looks like the rest: prompts, replies and tool calls with their times. Where Hermes compacted the conversation, its
+summary stands. Search finds words in what is loaded, and says so when older history isn't.
+
+| The line says | What it means |
+| --- | --- |
+| `Older history: loading…` | A part is on its way. Leaving the view stops it. |
+| `Older history: the session changed. PageUp loads it anew` | Talaria could no longer tell for certain where the loaded part belongs, for example after a rewind, and dropped it. |
+| `Older history: no connection to Hermes. PageUp tries again` | The connection broke. What was loaded stays. The line also says when Hermes did not answer in time or gave nothing. |
+| `Older history: the rest isn't loaded, 20,000 rows are the limit` | Talaria holds at most 20,000 older rows or 32 MiB. |
+
+Talaria loads nothing before you go up, and forgets the older part when you open another session. It is only in this view:
+the scrollback of your terminal, `/copy`, `/export` and what the model sees stay as they were. `y` in this view copies an older reply
+like any other. A Hermes without this read (`session-transcript-v1`) shows only that something was left out.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as
@@ -571,7 +594,7 @@ While the turn is still reading, the live region shows the run as one row, such 
 whole when something else happens: another tool, a failed call, reply text, reasoning, an
 approval or question, an interrupt, a reconnect or the end of the turn. Reads that started
 together with other calls still reach scrollback as one receipt once every read in the run has
-finished. A single read keeps its ordinary receipt. A failed call, a call Hermes labels (such as a connector or bridged tool) and
+finished. A single read keeps its ordinary receipt. A failed call, a call of a [tool server](#several-calls-of-one-tool-of-a-tool-server) and
 every shell, writing or image tool keep their own receipts and end the run. The transcript view
 (Ctrl+O) still lists every call with its arguments and output. Calls restored from a resumed
 session carry no success or failure from Hermes, so they keep one receipt each. Set
@@ -607,6 +630,31 @@ local session state only: it makes no gateway calls, changes no settings, is bou
 memory, and is never persisted to disk or carried across a session switch. Its header states
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
+
+### Several calls of one tool of a tool server
+
+In `compact` and `full`, two or more consecutive successful calls of the same tool of a tool server (MCP) or connector draw as
+one receipt with the name and the number of calls:
+
+```text
+ ✓ Lab · echo · 5 calls
+ ✗ Lab · echo  no room left · 0.3s
+ ✓ Lab · echo · 6 calls
+```
+
+While the turn runs, one line shows the run, such as `… Lab · echo · 5 calls`, and its number grows. It counts the call that is still
+running too. The receipt reaches scrollback once, when something else happens. A long name is cut, the number never.
+
+- **The same tool** means the same tool of the same server. Two accounts of one connector are two tools.
+- **These calls keep a line of their own** and end the run: a call that failed, one that was stopped, and one whose result carries a
+  note about an approval. Text, reasoning, a question, an approval, another tool, a stop and a lost connection end it too.
+- **A stopped call says `stopped`**, also when somebody stopped it from another window. It may still have had an effect.
+- **The receipt says nothing about what the tool did.** Such a tool can change things outside, so look at the calls themselves in the
+  transcript view (Ctrl+O). It lists every one with its arguments and output, and so do `/copy` and exports.
+
+A note about an approval in such a result is the word of the tool, so it reads `The tool says about its approval: …` and isn't in
+the permissions log. Calls restored from a resumed session keep one line each, because Hermes doesn't store whether they
+succeeded. Set `[ui] fold_repeated_calls = false` to keep one receipt per call; see [configuration](configuration.md#ui).
 
 ## When approvals change somewhere else
 
@@ -942,8 +990,9 @@ category as **Skills, toolsets and plugins**. Hermes's `/skills`, `/toolsets`, `
 `/plugins` commands retain their Hermes meanings.
 
 Tab and Shift+Tab change tabs; 1–4 select one directly. Arrow and page keys move through a list.
-Enter reads a skill, previews a hub item, or opens details. At narrower widths the detail replaces
-the list. Escape steps back through confirmations, details and inputs before closing the view.
+Enter reads a skill, previews a hub item, opens the providers of a toolset, or opens details. At
+narrower widths the detail replaces the list. The providers of a toolset take the whole page at every
+width. Escape steps back through confirmations, details and inputs before closing the view.
 
 Space toggles a skill, toolset or plugin. The view reads back the result and reports what Hermes
 now holds. A second change waits for the current one, including its read-back. Closing the view
@@ -968,6 +1017,34 @@ settings show only set or not set.
 
 `r` refreshes a tab. There is no background polling. The view needs at least 40 columns by 10 rows.
 Browse keys can be changed in `[keys]`; text entry and confirmations use fixed controls.
+
+### Choose the provider of a toolset and enter its key
+
+Web search, images and voice need a provider, and many providers need a key. In Toolsets, Enter on such a toolset
+lists its providers. Each row has the state that Hermes gives it: ready, key missing, sign-in missing, not in your plan or
+needs an install. "In use" stands at a row only when Hermes marks it. For web, a row also says what the provider can do
+(search, read pages), and two lines above the list say what is used for which. When Hermes marks no row, these
+lines give the name that Hermes uses. While you have chosen none, Hermes can take another free service the next time.
+
+Enter on a provider shows what Hermes says about its costs, each key as set or not set, and what you can do:
+
+- **Use it for …** saves the choice for this profile. A web provider that can search and read pages can also be taken for
+  one of the two. Afterwards Talaria reads the state again and says what Hermes uses now. If that is not your
+  choice, something else fixes it, for example the settings of an administrator, and Talaria says so.
+- **Enter KEY** opens a field for the key. It shows a dot for each character. Enter sends it to Hermes, which keeps it,
+  Ctrl+U clears the field, and Esc leaves it. An empty field sends nothing. A key that is set can be replaced; its
+  value is never shown. An address, whose name ends in `_URL`, is no secret and stays readable while you type.
+
+"Ready" is Hermes's word. It means neither that a key is stored, because some providers work without one, nor that a key is
+right: nothing tries it. An open conversation uses the new provider and the new key from its next call of the tool. A
+tool that it didn't have, because the key was missing when it began, comes with a new conversation.
+
+What needs an install or a sign-in shows the command to run, and Talaria does not run it. When Hermes refuses a change,
+you see its sentence. When the connection is lost during a change, Talaria says that it is not known whether it was
+saved, waits up to 30 seconds for Hermes and reads the state again. It sends nothing a second time. An older Hermes
+without these requests gets one sentence that says so.
+
+Esc goes back one step. `r` reads the page again. [Privacy](privacy.md#keys-of-toolsets) says where a typed key can be.
 
 ### Remove a skill or a plugin
 
