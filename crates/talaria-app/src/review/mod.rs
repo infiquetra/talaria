@@ -6,6 +6,7 @@ pub mod gh;
 pub mod git_ops;
 pub mod hunks;
 pub mod locate;
+pub mod post;
 pub mod pr_status;
 pub mod service;
 

@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Post what a review found on its pull request](docs/workflows/builtins.md#post-the-findings-on-a-pull-request) with `talaria workflow post-review <run-id>`: one review that only comments, with comments at the lines of the diff. You see the pull request, the account and the whole text first, and nothing is posted before you type `yes`. A run is posted only once. A `@name` in the findings calls nobody, and keys and paths outside the repository are taken out.
 - [Discard a single hunk in `/changes`](docs/terminal-ui.md#discard-a-single-hunk) with X, after a question that names the file and the lines. Every other byte of the file stays. When Talaria can't promise that, for example because an agent wrote the file meanwhile, it discards nothing and says why. A key that is held down no longer answers the question, also for whole files.
 - [Stage a single hunk in `/changes`](docs/terminal-ui.md#stage-a-single-hunk): press Enter on a file, choose a hunk with the arrows and press Space. Each hunk says whether it is staged, a file that is staged in part has its own mark in the list, and Space there stages the rest. If the file changed since you read the diff, nothing is staged and you see the new diff.
 

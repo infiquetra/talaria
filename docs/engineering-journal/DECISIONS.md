@@ -4,6 +4,30 @@
 
 ## 2026-12-29
 
+### Nothing is posted at GitHub without a typed yes, and a run is posted once
+
+**Decision.** `talaria workflow post-review` puts the findings of a review on its pull request as one review of the kind `COMMENT`
+([`post.rs`](../../crates/talaria-app/src/review/post.rs)). It shows the pull request, the account and the text, and asks for the word
+`yes` in a terminal. There is no option that skips the question, no key in the interface that posts, and no way for a workflow to post:
+models wrote the text after they had read foreign code, and other people get it by mail.
+
+**Which pull request.** The name of a branch is not enough, because a fork can have the same one. The reviewed commit has to be the newest
+one of exactly one open pull request, in the repository of the folder that the run was started in; `GH_REPO` does not count. This is
+asked again after the yes.
+
+**Once.** The note `posted-review.json` in the folder of the run says that the request goes, and it is on the disk before that. After an
+answer in the 400s it is taken back, since GitHub has refused. After every other end nobody knows, and Talaria does not send again: the
+next call looks for the id of the run, the account and the commit in the reviews of the pull request.
+
+**The words of models stand only in code.** GitHub calls people and links issues in ordinary text, and neither a backslash nor `&#64;`
+stops that. In a code span or block it does not. So a text of a model goes nowhere else, and the marks around it are longer than any in
+it. Hidden characters go first, then what looks like a key, then paths outside the repository.
+
+**Rejected.** `--yes`; posting after a review by itself; escaping each character, which is hard to read in the preview; `gh pr review`,
+which has no comments at lines.
+
+**Revisit when.** People want to choose single findings, or to edit the text before it goes.
+
 ### A hunk is discarded only when every other byte of the file stays
 
 **Decision.** A discard of a hunk writes into the file itself, from the first byte that differs, after the file was compared with what the

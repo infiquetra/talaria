@@ -4,6 +4,7 @@ pub mod draft;
 pub mod hunks;
 pub mod model;
 pub mod parse;
+pub mod post;
 pub mod pr;
 pub mod ship;
 pub mod state;

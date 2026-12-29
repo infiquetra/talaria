@@ -57,6 +57,7 @@ Each run folder holds:
 | `scripts/`, `blobs/`, `resolutions/` | Journal-owned content and parked-call answers. |
 | `launch.json` | Original script path and folder, absolute working folder, and saved-workflow folder. |
 | `outcome.json` | Latest completed execution's result, failure detail, or abort reason; a `budget_exhausted` run keeps its result and the budget reason; a `completed_with_failures` run keeps its result and a `failed_agents` list, and any run with agents Hermes stopped at their step cap lists them in `cut_short_agents`. Both lists hold `label` and `reason` and come right after `outcome`. |
+| `posted-review.json`, `posted-review.lock` | Only after [`post-review`](builtins.md#post-the-findings-on-a-pull-request): where the findings were posted, as whom, and whether GitHub said that they arrived. While it names a pull request, the run is not posted there again. |
 | `runner.json` | Detached child's process id; discovery does not trust it as liveness evidence. |
 | `runner.log` | Detached child's appended human output. |
 | `control/` | Shared pause, stop, and next-resume restart requests, and the notes the workflow view and the runner leave before they stop an agent's turn. |

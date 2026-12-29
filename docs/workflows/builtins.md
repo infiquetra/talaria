@@ -80,6 +80,50 @@ failing ends the run with an error. The result includes `status` (`reviewed`,
 `ranked` and `themes`. Unknown synthesis ids are discarded and omitted ids appended.
 Default maximum: **17 agents**; `2 + lenses.length + maxFindings`, at most **27**.
 
+### Post the findings on a pull request
+
+```sh
+talaria workflow post-review <run-id>
+talaria workflow post-review <run-id> --include-uncertain
+```
+
+This puts the confirmed findings of a finished review on the pull request of
+its branch, as one GitHub review that only comments. It never approves,
+requests changes, merges, closes or pushes. You need GitHub's `gh`, signed in.
+
+Talaria first shows the pull request with its title and address, the account
+that posts, the number of comments at lines, and the whole text. What you read
+is what is sent. Type `yes` to post it; every other answer posts nothing.
+There is no option that skips the question, so the command needs a terminal.
+Without one it only prints the text and exits 2.
+
+A finding at a line of the diff becomes a comment there. The others stand in
+the text of the review with their file and line. `--include-uncertain` adds
+the findings that could neither be confirmed nor refuted, and marks them.
+Refuted findings are never posted. If there are uncertain findings that you
+don't post, the summary of the run is left out too, because it speaks of both.
+
+The text says that AI models wrote it, and in which run. Their words stand in
+code blocks, so a `@name` in them calls nobody, `#12` links nothing and HTML
+stays text. Hidden characters, anything that looks like a key, and paths
+outside the repository are taken out. Read the text all the same: Talaria knows
+a key only by its look.
+
+Nothing is posted when:
+
+- the branch has no pull request, or several that fit;
+- the pull request is closed or merged;
+- its newest commit is not the reviewed one, also when that changed while you
+  read;
+- the run is not a review, is not over, or has nothing to say.
+
+A run is posted once on a pull request. Before the request goes, Talaria notes
+it in `posted-review.json` in the folder of the run. If the answer gets lost,
+Talaria says that it doesn't know whether the review was posted and doesn't
+send it again. Run the command again: it looks for the review on the pull
+request and says so when it is there. If it is not there, the command names the
+file to delete before you can post again.
+
 ### Second opinion in a session
 
 Start Talaria in the local Git checkout for your session and type
