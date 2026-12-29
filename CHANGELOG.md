@@ -85,6 +85,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.
 - What the agent had written no longer disappears from the conversation when you steer during its last answer.
 - Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
 

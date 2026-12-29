@@ -10034,6 +10034,7 @@ impl<W: io::Write> TuiScreen<W> {
             }
             return Vec::new();
         }
+        let _ = self.terminal.withdraw_reports();
         let flag = Arc::clone(&self.continued);
         let sender = self.sender.clone();
         // A stopped Talaria can't show that it records, so the microphone closes first.

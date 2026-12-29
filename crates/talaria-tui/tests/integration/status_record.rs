@@ -289,3 +289,35 @@ fn clear_is_written_once_after_a_record() {
     term.restore().expect("second restore");
     assert!(sink.take().is_empty(), "second restore writes nothing");
 }
+
+#[test]
+fn a_stopped_program_reports_nothing_and_reports_again_when_it_goes_on() {
+    let probe = ProbeReply {
+        status: Some(StatusSupport {
+            working: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let sink = ByteSink::default();
+    let mut term = InlineTerminal::new(sink.clone(), (80, 24), 1, probe, RestoreLink::detached())
+        .expect("inline terminal");
+    // Nothing was reported, so there is nothing to take back.
+    term.release().expect("release");
+    sink.take();
+    term.withdraw_reports().expect("withdraw");
+    assert!(sink.take().is_empty());
+    term.reacquire(&mut || Ok(probe)).expect("reacquire");
+
+    term.report_seat(SeatState::Working)
+        .expect("report working");
+    term.release().expect("release");
+    sink.take();
+    term.withdraw_reports().expect("withdraw");
+    assert!(contains_bytes(&sink.take(), b"]7501;state=clear"));
+    term.withdraw_reports().expect("withdraw");
+    assert!(sink.take().is_empty(), "once is enough");
+
+    term.reacquire(&mut || Ok(probe)).expect("reacquire");
+    assert!(contains_bytes(&sink.take(), WORKING_RECORD));
+}
