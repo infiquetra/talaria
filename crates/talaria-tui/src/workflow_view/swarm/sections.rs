@@ -14,7 +14,7 @@ use ratatui::{
 use talaria_workflow::{
     journal::AttentionCause,
     progress::{
-        AgentNode, RunState,
+        AgentNode, AgentState, RunState,
         swarm::{Judged, Noted, Piece, Report, Round, Standing},
         swarm_view::Focus,
     },
@@ -683,7 +683,9 @@ pub(super) fn holds(facts: &Facts<'_>, text: &mut Text<'_>) {
         Standing::Waiting => {
             text.section("Waits for");
             let missing = facts.missing(piece);
-            if missing.is_empty() {
+            if agent.is_some_and(|agent| agent.state == AgentState::Failed) {
+                text.quiet("A model that is open.");
+            } else if missing.is_empty() {
                 text.quiet("Its worker, or a free place.");
             }
             for piece in missing {
