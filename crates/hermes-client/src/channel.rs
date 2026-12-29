@@ -618,8 +618,8 @@ pub async fn write_frame(
         })
 }
 
-// Retry session info without null defaults; retain untyped stream payloads with
-// their stamped envelope. Other malformed frames remain errors.
+// Retry session info without null defaults, and without an approval mode that is not a word; retain
+// untyped stream payloads with their stamped envelope. Other malformed frames remain errors.
 pub(crate) fn decode_event_params(
     params: &Value,
 ) -> Result<EventFrame, hermes_contract::events::DecodeError> {
@@ -627,15 +627,18 @@ pub(crate) fn decode_event_params(
         Ok(frame) => Ok(frame),
         Err(error) => {
             let kind = params.get("type").and_then(Value::as_str);
+            let is_empty = |key: &str, value: &Value| {
+                value.is_null() || (key == "approval_mode" && !value.is_string())
+            };
             if kind == Some("session.info")
                 && params
                     .get("payload")
                     .and_then(Value::as_object)
-                    .is_some_and(|payload| payload.values().any(Value::is_null))
+                    .is_some_and(|payload| payload.iter().any(|(key, value)| is_empty(key, value)))
             {
                 let mut sanitized = params.clone();
                 if let Some(payload) = sanitized.get_mut("payload").and_then(Value::as_object_mut) {
-                    payload.retain(|_, value| !value.is_null());
+                    payload.retain(|key, value| !is_empty(key, value));
                 }
                 if let Ok(frame) = EventFrame::from_params(&sanitized) {
                     return Ok(frame);
@@ -2234,6 +2237,15 @@ mod tests {
         }
         params["payload"] = json!({"title": null, "running": "invalid"});
         assert!(decode_event_params(&params).is_err());
+        for mode in [json!(3), json!({"mode": "off"}), json!(null)] {
+            params["payload"] = json!({"approval_mode": mode, "model": "fixture-model"});
+            let frame = decode_event_params(&params).expect("the wrong field is left out");
+            let hermes_contract::events::Notification::SessionInfo(info) = frame.notification
+            else {
+                panic!("session.info must remain typed");
+            };
+            assert_eq!(info.model, "fixture-model");
+        }
         params["payload"] = json!({"title": null});
         params["seq"] = json!("invalid");
         assert!(decode_event_params(&params).is_err());
