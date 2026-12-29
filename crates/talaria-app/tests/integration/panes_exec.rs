@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use talaria_app::panes::{
     CommandRunner, Direction, Multiplexer, PaneEnv, PaneOutcome, PaneRefusal, PaneRequest,
-    PaneSettings, STEP_TIMEOUT, open_in_pane, parse_new_pane, split_command, type_commands,
+    PaneSettings, STEP_TIMEOUT, attach_command_line, open_in_pane, parse_new_pane, split_command,
+    type_commands,
 };
 use talaria_core::directory::rows::RowKey;
 
@@ -32,6 +33,7 @@ fn herdr_env(bin: &Path) -> PaneEnv {
         hc_terminal_id: None,
         tmux: None,
         tmux_pane: None,
+        ..PaneEnv::default()
     }
 }
 
@@ -41,6 +43,7 @@ fn request(exe: PathBuf, cwd: Option<PathBuf>) -> PaneRequest {
         title: "build api".to_owned(),
         exe,
         cwd,
+        remote: None,
         cols: 160,
         rows: 48,
     }
@@ -249,6 +252,7 @@ async fn split_failure_and_timeout() {
         PaneOutcome::SplitFailed {
             multiplexer: "Herdr",
             reason: "split refused".to_owned(),
+            command: attach_command_line(&script, &key()).expect("a command"),
         }
     );
 
@@ -276,6 +280,7 @@ async fn split_failure_and_timeout() {
         PaneOutcome::SplitFailed {
             multiplexer: "Herdr",
             reason: "timed out after 5 s".to_owned(),
+            command: attach_command_line(&slow, &key()).expect("a command"),
         }
     );
     assert!(
@@ -428,6 +433,8 @@ async fn hc_open_in_pane_preserves_parent_and_sends_without_identity() {
         .env_remove("HERDR_BIN_PATH")
         .env_remove("TMUX")
         .env_remove("TMUX_PANE")
+        .env_remove("ZELLIJ")
+        .env_remove("ZELLIJ_PANE_ID")
         .output()
         .unwrap();
     assert!(

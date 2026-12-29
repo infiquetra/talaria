@@ -24,7 +24,7 @@ talaria-workflow.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 serde.workspace = true
 tempfile.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
 signal-hook.workspace = true
 shell-words.workspace = true
 talaria-core.workspace = true

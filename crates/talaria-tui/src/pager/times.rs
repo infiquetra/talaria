@@ -6,7 +6,7 @@
 use ratatui::style::Style;
 use ratatui::text::Line;
 use talaria_core::local_zone::{LocalZone, day_text};
-use talaria_core::session::{Cell, MessageTimes};
+use talaria_core::session::{Cell, Cells, MessageTimes};
 
 /// The columns of a time.
 const CLOCK: u16 = 5;
@@ -23,25 +23,34 @@ pub struct PagerTimes<'a> {
     pub zone: &'a LocalZone,
 }
 
-impl PagerTimes<'_> {
-    fn at(&self, cell: &Cell) -> Option<i64> {
-        match cell {
-            Cell::User(cell) => self.times.at(cell.id),
-            Cell::Assistant(cell) => self.times.at(cell.id),
-            _ => None,
-        }
+/// The times of all cells of the view.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Said<'a> {
+    pub(super) own: PagerTimes<'a>,
+    /// Those of the older part. Its cells have ids of their own.
+    pub(super) older: Option<&'a MessageTimes>,
+}
+
+impl Said<'_> {
+    pub(super) fn at(&self, cell: &Cell) -> Option<i64> {
+        let id = match cell {
+            Cell::User(cell) => cell.id,
+            Cell::Assistant(cell) => cell.id,
+            _ => return None,
+        };
+        let own = self.own.times.at(id);
+        own.or_else(|| self.older.and_then(|times| times.at(id)))
     }
 
     /// The day of the last message before `end` that has a time.
-    pub(super) fn day_before(&self, cells: &[Cell], end: usize) -> Option<i64> {
-        if self.times.is_empty() {
+    pub(super) fn day_before(&self, cells: &Cells<'_>, end: usize) -> Option<i64> {
+        if self.own.times.is_empty() && self.older.is_none_or(MessageTimes::is_empty) {
             return None;
         }
-        let found = cells[..end.min(cells.len())]
-            .iter()
+        let found = (0..end.min(cells.len()))
             .rev()
-            .find_map(|cell| self.at(cell))?;
-        Some(self.zone.day(found))
+            .find_map(|index| self.at(cells.get(index)?))?;
+        Some(self.own.zone.day(found))
     }
 }
 
@@ -57,6 +66,8 @@ pub struct RowLayout {
     at_ms: Option<i64>,
     /// The day that begins with this message, and its row.
     date: Option<(i64, usize)>,
+    /// The first row says what is missing above.
+    has_hole: bool,
 }
 
 impl RowLayout {
@@ -78,18 +89,21 @@ impl RowLayout {
             usual_lead: 0,
             at_ms: None,
             date: None,
+            has_hole: false,
         }
     }
 
     /// A cell with its time, if it has one.
     pub(super) fn of(
-        times: Option<PagerTimes<'_>>,
-        cells: &[Cell],
+        times: Option<Said<'_>>,
+        cells: &Cells<'_>,
         index: usize,
         width: u16,
         is_named: bool,
     ) -> Self {
-        let cell = &cells[index];
+        let Some(cell) = cells.get(index) else {
+            return Self::lines(width);
+        };
         let mut layout = Self::plain(cell, index, width);
         let Some((times, at_ms)) = times.and_then(|times| Some((times, times.at(cell)?))) else {
             return layout;
@@ -102,13 +116,28 @@ impl RowLayout {
             68.. => width - ROOM,
             _ => width,
         };
-        let day = times.zone.day(at_ms);
+        let day = times.own.zone.day(at_ms);
         if times.day_before(cells, index) != Some(day) {
             let row = usize::from(index > 0);
             layout.date = Some((day, row));
             layout.lead = row + 2;
         }
         layout
+    }
+
+    /// The same rows below one that says what is missing above.
+    pub(super) fn below_hole(mut self) -> Self {
+        self.has_hole = true;
+        self.lead += 1;
+        if let Some((_, row)) = &mut self.date {
+            *row += 1;
+        }
+        self
+    }
+
+    /// Whether `line` says what is missing above.
+    pub(super) fn is_hole(&self, line: usize) -> bool {
+        self.has_hole && line == 0
     }
 
     /// Whether the date of this cell is at or below row `first`.

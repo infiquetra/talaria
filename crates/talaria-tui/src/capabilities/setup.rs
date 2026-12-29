@@ -13,6 +13,15 @@ use talaria_core::capabilities::{SetupRow, SetupTone, SetupView};
 use unicode_width::UnicodeWidthStr;
 
 const MORE: &str = "…";
+/// What a list keeps for the state, the uses, and what follows them.
+const BESIDE_NAMES: usize = 18 + 20 + 24;
+
+/// How wide the names of a list are: as wide as the longest, while the rest keeps its room.
+fn name_width(rows: &[SetupRow], width: usize) -> usize {
+    let longest = rows.iter().map(|row| sanitize(&row.name).width()).max();
+    let room = width.saturating_sub(BESIDE_NAMES + 3).max(20);
+    (longest.unwrap_or(0) + 2).min(room)
+}
 
 fn tone(tone: SetupTone) -> crate::theme::surfaces::Token {
     match tone {
@@ -52,7 +61,7 @@ fn info_lines(setup: &SetupView, width: u16, views: &ViewStyles) -> Vec<Line<'st
 
 fn row_line(
     row: &SetupRow,
-    list: bool,
+    names: Option<usize>,
     selected: bool,
     width: usize,
     views: &ViewStyles,
@@ -68,11 +77,11 @@ fn row_line(
     let secondary = style(t::PICKER_ROW_DESCRIPTION);
     let mut line = Line::styled(if selected { " > " } else { "   " }, base);
     let room = |line: &Line<'_>| width.saturating_sub(line.width());
-    if !list {
+    let Some(names) = names else {
         let text = cut(&row.name, room(&line));
         line.push_span(text);
         return line;
-    }
+    };
     if width < 80 {
         // A long name must not push out that it is in use.
         let kept = if row.mark.is_empty() {
@@ -96,7 +105,7 @@ fn row_line(
         }
         return line;
     }
-    field(&mut line, &row.name, 34, base);
+    field(&mut line, &row.name, names, base);
     field(&mut line, &row.state, 18, style(tone(row.tone)));
     if !row.uses.is_empty() {
         field(&mut line, &row.uses, 20, secondary);
@@ -135,11 +144,13 @@ pub(super) fn draw(setup: &SetupView, area: Rect, buf: &mut Buffer, views: &View
         buf.set_line(area.x + 1, area.y + y as u16, line, area.width - 1);
     }
     let shown = height - top;
+    let width = usize::from(area.width);
+    let names = setup.list.then(|| name_width(&setup.rows, width));
     let start = setup.selected.saturating_add(1).saturating_sub(shown);
     for (i, row) in setup.rows.iter().enumerate().skip(start).take(shown) {
         let y = area.y + (top + i - start) as u16;
         let selected = i == setup.selected;
-        let line = row_line(row, setup.list, selected, usize::from(area.width), views);
+        let line = row_line(row, names, selected, width, views);
         if selected {
             buf.set_style(Rect::new(area.x, y, area.width, 1), line.style);
         }

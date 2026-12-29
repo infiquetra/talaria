@@ -531,6 +531,29 @@ times, and the scrollback of your terminal doesn't show them.
 Talaria uses the time zone of the computer that it runs on, or the variable `TZ` if you have set it. If it can't read the zone, it
 shows no times.
 
+## Older history of a long session
+
+When Hermes opens a long session, it leaves out the oldest messages. The transcript view (Ctrl+O) then says
+`Older history: press PageUp to load it` at the place where they are missing. Go up there with ↑, PageUp, Home or the wheel, and
+Talaria loads the next older part and puts it in. The lines that you are reading don't move. Go on like this up to the first prompt;
+the line is gone when nothing is missing.
+
+After a single compaction the first messages are still there and the missing ones are in the middle. The line stands there.
+
+What you load looks like the rest: prompts, replies and tool calls with their times. Where Hermes compacted the conversation, its
+summary stands. Search finds words in what is loaded, and says so when older history isn't.
+
+| The line says | What it means |
+| --- | --- |
+| `Older history: loading…` | A part is on its way. Leaving the view stops it. |
+| `Older history: the session changed. PageUp loads it anew` | Talaria could no longer tell for certain where the loaded part belongs, for example after a rewind, and dropped it. |
+| `Older history: no connection to Hermes. PageUp tries again` | The connection broke. What was loaded stays. The line also says when Hermes did not answer in time or gave nothing. |
+| `Older history: the rest isn't loaded, 20,000 rows are the limit` | Talaria holds at most 20,000 older rows or 32 MiB. |
+
+Talaria loads nothing before you go up, and forgets the older part when you open another session. It is only in this view:
+the scrollback of your terminal, `/copy`, `/export` and what the model sees stay as they were. `y` in this view copies an older reply
+like any other. A Hermes without this read (`session-transcript-v1`) shows only that something was left out.
+
 ## Tool receipts and permissions log
 
 The inline view and the workspace use the same tool receipts, such as
@@ -814,6 +837,52 @@ and multiplexer pane reads see only the screen. Turning the panel off restores t
 inline view and writes output finished during the workspace to native scrollback once.
 Finished output waits in memory until then; a process crash can lose that pending text.
 If a terminal or multiplexer consumes Alt+D, use the command.
+
+## Zellij
+
+Talaria works inside Zellij 0.46 and newer: in the inline view, in the workspace, and while you change the size of the pane.
+O in `/fleet` and `/agents` opens a session [in a new pane](configuration.md#panes) beside Talaria. Zellij shows the state of Talaria's
+pane: working, waiting for you, done or idle. [Running Talaria as a Herdr seat](herdr-seat.md) says when each is sent.
+
+Zellij keeps some keys for itself, and Talaria never sees them. These were pressed one by one in Zellij 0.46.0 with its default
+configuration, on Linux:
+
+| Key | What Zellij does | What you miss in Talaria | Instead |
+|---|---|---|---|
+| Ctrl+G | Lock its own keys | Open the editor; the scope in the model picker; edit a job | Alt+G for the editor |
+| Ctrl+O | Session mode | The transcript view; sign in to a tool server | |
+| Ctrl+T | Tab mode | The task list; test a provider or a tool server; run a job now | |
+| Ctrl+S | Scroll and search mode | Save or commit in every form | |
+| Ctrl+N | Resize mode | The next entry of a list; a new tool server, job or draft | Down in a list |
+| Ctrl+P | Pane mode | The previous entry of a list | Up |
+| Ctrl+H | Move mode | Delete a character | Backspace |
+| Ctrl+B, Ctrl+Q | tmux mode; ask whether to quit | nothing | |
+| Alt+P | Collect panes in a group. The next keys go nowhere until you press Esc | The model picker | `/model` |
+| Alt+L, Alt+Right | Focus the pane on the right, or the next tab | `/fleet`; the next word | `/fleet`; Ctrl+Right |
+| Alt+K, Alt+Up | Focus the pane above | Steer; select a queued prompt, or move a model up | `/steer`, `/queue`; K |
+| Alt+Down, Alt+J | Focus the pane below | Move a model down | J |
+| Alt+Left, Alt+H | Focus the pane on the left, or the tab before | The word before | Ctrl+Left, Alt+B |
+| Alt+I, Alt+O | Move the tab left or right | The menu bar | |
+| Alt+F | Show or hide floating panes | The next word | Ctrl+Right |
+| Alt+N | New pane | nothing | |
+| Alt with `=`, `+`, `-`, `[`, `]`, and Alt+Shift+P | Size, layouts, groups | nothing | |
+
+There are two ways out:
+
+- **Lock Zellij.** Press Ctrl+G, and every other key goes to Talaria. Ctrl+G again gives Zellij its keys back. With
+  `default_mode "locked"` in Zellij's `config.kdl` it starts like that. Zellij's own preset `unlock-first` is not enough: it still keeps
+  Alt+P and other keys with Alt.
+- **Give Talaria other keys** under [`[keys]`](configuration.md#keys). F5 to F8 and F10 to F12 reach it, for example:
+
+  ```toml
+  [keys]
+  transcript_open = ["f5"]
+  toggle_tasks = ["f6"]
+  model_picker = ["f7"]
+  toggle_menu_bar = ["f8"]
+  commit_submit = ["f10"]
+  fleet_view_open = ["f12"]
+  ```
 
 ## Model picker
 
@@ -1543,6 +1612,43 @@ in. If a profile has more titles than are loaded, Down loads them first and goes
 then. A gateway without this search gets one line, "Messages not searched", and all else works as
 before. A [remote gateway](remote-gateways.md) searches its own conversations in the same way.
 [Privacy](privacy.md#what-you-search-for) says where your words go.
+
+## What finished while Talaria was closed
+
+A session goes on in Hermes when you close Talaria. The next start says in one line what finished
+since:
+
+```text
+· 3 sessions finished while Talaria was closed, 1 of them in this folder
+```
+
+`/resume` marks these sessions with `✓` in front of the title and "finished" after it. In `/fleet`,
+the ones that are still open in Hermes say Done or Failed, with the time from Hermes. A mark goes
+when you open the session, also with a look into it from `/fleet`, when you end or archive it, and
+when Talaria closes. The line comes once and is not repeated at the next start. It never rings.
+
+- **What counts.** A session that was active after you closed Talaria and rests now, in any folder of
+  the profile. On this computer that is every profile that Hermes serves, on a remote gateway the one
+  that you opened.
+- **What does not count.** A session that still works or waits for you, the session that opens now,
+  scheduled jobs, subagents, messaging chats, single questions with `talaria -p`, archived sessions,
+  and sessions that a person ended. A turn that ended in front of you before you closed Talaria does
+  not count either.
+- **"At least 100 sessions".** Talaria reads the newest 100 of each profile, with one question.
+- **Several windows.** Talaria counts as closed when no window is open on that gateway any more. A
+  second window beside the first one says nothing.
+- **All times are from Hermes**, so a wrong clock on your computer changes nothing. The first start
+  only writes the time down. If the [file for it](privacy.md#what-stays-on-disk) is missing, broken or
+  can't be written, Talaria says nothing and marks nothing.
+- **If Talaria is killed**, the time of its start stays. The next start then also counts what
+  finished while it was open.
+- **A session that Hermes has closed meanwhile** is not in `/fleet`, and `/resume` says "finished"
+  for it whether its last turn went well or not.
+- **Without the fleet** (`[fleet] enabled = false`, or a remote gateway), a session that began another
+  turn less than a minute after the one before can count as finished although it works. Hermes says
+  what a session does at most once a minute.
+- **After a change of gateway** inside Talaria the marks go. The time is kept for the gateway that
+  Talaria started with.
 
 ## End or archive a session
 

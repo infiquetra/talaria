@@ -35,6 +35,7 @@ pub mod hooks;
 pub mod hosts;
 pub mod instructions;
 pub mod kanban;
+mod last_closed;
 pub mod launch;
 pub mod learned_editor;
 pub mod local_hermes;

@@ -25,6 +25,7 @@ fn herdr_env() -> PaneEnv {
         hc_terminal_id: None,
         tmux: None,
         tmux_pane: None,
+        ..PaneEnv::default()
     }
 }
 
@@ -36,6 +37,7 @@ fn tmux_env() -> PaneEnv {
         hc_terminal_id: None,
         tmux: Some("/work/tmux-1/default,42,0".to_owned()),
         tmux_pane: Some("%1".to_owned()),
+        ..PaneEnv::default()
     }
 }
 
@@ -95,6 +97,9 @@ fn detect_rules() {
         hc_terminal_id: Some(String::new()),
         tmux: Some(String::new()),
         tmux_pane: Some(String::new()),
+        zellij: Some(String::new()),
+        zellij_pane_id: Some(String::new()),
+        zellij_session_name: Some(String::new()),
     };
     assert_eq!(detect(&blank, MultiplexerSetting::Auto), None);
     let off_flag = PaneEnv {
@@ -334,7 +339,7 @@ fn outcome_texts() {
     );
     assert_eq!(opening_text("build api", None), None);
 
-    for mux in ["Herdr", "tmux"] {
+    for mux in ["Herdr", "tmux", "Zellij"] {
         assert_eq!(
             outcome_text("build api", &PaneOutcome::Opened { multiplexer: mux }),
             format!("Opened \"build api\" in a new {mux} pane.")
@@ -345,9 +350,12 @@ fn outcome_texts() {
                 &PaneOutcome::SplitFailed {
                     multiplexer: mux,
                     reason: "exit code 1".to_owned(),
+                    command: COMMAND.to_owned(),
                 }
             ),
-            format!("{mux} could not open a pane: exit code 1.")
+            format!(
+                "{mux} could not open a pane: exit code 1. Run this in another terminal: {COMMAND}"
+            )
         );
         assert_eq!(
             outcome_text(
@@ -368,11 +376,11 @@ fn outcome_texts() {
             "build api",
             &PaneOutcome::NoMultiplexer {
                 command: COMMAND.to_owned(),
-                off: false,
+                setting: MultiplexerSetting::Auto,
             }
         ),
         format!(
-            "Not inside Herdr or tmux. To watch \"build api\" side by side, run this in another terminal: {COMMAND}"
+            "Not inside Herdr, tmux or Zellij. To watch \"build api\" side by side, run this in another terminal: {COMMAND}"
         )
     );
     assert_eq!(
@@ -380,13 +388,39 @@ fn outcome_texts() {
             "build api",
             &PaneOutcome::NoMultiplexer {
                 command: COMMAND.to_owned(),
-                off: true,
+                setting: MultiplexerSetting::Off,
             }
         ),
         format!(
             "Opening in a new pane is turned off ([panes] multiplexer = \"off\"). Run this in another terminal: {COMMAND}"
         )
     );
+    // With a choice in the settings the sentence names that choice, also inside another one.
+    for (setting, start) in [
+        (
+            MultiplexerSetting::Herdr,
+            "Not inside Herdr ([panes] multiplexer = \"herdr\").",
+        ),
+        (
+            MultiplexerSetting::Tmux,
+            "Not inside tmux ([panes] multiplexer = \"tmux\").",
+        ),
+        (
+            MultiplexerSetting::Zellij,
+            "Not inside Zellij ([panes] multiplexer = \"zellij\").",
+        ),
+    ] {
+        let command = COMMAND.to_owned();
+        assert_eq!(
+            outcome_text(
+                "build api",
+                &PaneOutcome::NoMultiplexer { command, setting }
+            ),
+            format!(
+                "{start} To watch \"build api\" side by side, run this in another terminal: {COMMAND}"
+            )
+        );
+    }
     assert_eq!(
         outcome_text(
             "build api",

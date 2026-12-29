@@ -181,7 +181,8 @@ or enter `/fleet` to list live sessions. You can peek at a session, see
 Hermes session. R writes to one: Enter queues the text, and
 Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). X stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
-you to your draft.
+you to your draft. When the history of a session is too large to be sent at once,
+a peek shows its last messages.
 
 The list can also hold coding agents of other vendors, such as Codex or
 OpenCode. You can peek at them, reply, answer what they ask and stop them, but

@@ -71,7 +71,7 @@ use talaria_core::session::tool_runs::{Folding, finished_runs};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
-    TurnState as SessionTurn, copy_below,
+    TurnState as SessionTurn,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
 use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle, SessionActivity};
@@ -203,6 +203,8 @@ pub enum ScreenInput {
     Resumed(suspend::SuspendResult),
     Continued,
     ComfortNotice(String),
+    /// The transcript view goes up where older history is missing.
+    OlderHistory,
 }
 
 /// The overlay the terminal shows, if any. The model picker and the session picker share
@@ -3849,8 +3851,10 @@ impl<W: io::Write> TuiScreen<W> {
         }
         self.agents_pause_pending = hub.pause_confirmation_pending();
         if hub.flash() != self.agents_flash.as_deref() {
-            if let Some(flash) = hub.flash() {
-                panel.set_flash(flash.to_owned());
+            match (hub.command_flash(), hub.flash()) {
+                (Some(notice), _) => panel.set_command_flash(notice),
+                (None, Some(flash)) => panel.set_flash(flash.to_owned()),
+                (None, None) => {}
             }
             self.agents_flash = hub.flash().map(str::to_owned);
         }
@@ -6460,7 +6464,9 @@ fn transcript_context<'a>(view: &'a View<'a>) -> PagerContext<'a> {
         connection,
         history_truncated,
         times: None,
+        older: None,
     }
+    .with_older(view.older)
 }
 
 /// When the messages were said. Without a zone the transcript shows no times.
@@ -6799,6 +6805,9 @@ impl<W: io::Write> TuiScreen<W> {
                 &mut transcript.index,
                 &renderer,
             );
+            if transcript.pager.take_older_wish() {
+                return vec![UserAction::OlderHistory];
+            }
             if let PagerOutcome::Copy { index } = outcome {
                 self.transcript_copy(view, index);
             }
@@ -6809,7 +6818,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// Copy the finished reply at or below cell `index` of the transcript, and say what
     /// happened in the transcript's footer and in scrollback. The transcript stays open.
     fn transcript_copy(&mut self, view: &View<'_>, index: usize) {
-        let found = copy_below(transcript_context(view).cells, index);
+        let found = transcript_context(view).all().copy_below(index);
         let sentence = found.sentence();
         if let Some(transcript) = self.transcript.as_mut() {
             transcript.pager.show_notice(&sentence);
@@ -6905,6 +6914,10 @@ impl<W: io::Write> TuiScreen<W> {
                             &mut transcript.index,
                             &renderer,
                         );
+                        // The view only draws. The application asks Hermes.
+                        if transcript.pager.take_older_wish() {
+                            let _ = self.sender.send(ScreenInput::OlderHistory);
+                        }
                         if let PagerOutcome::Copy { index } = outcome {
                             self.transcript_copy(view, index);
                         }
@@ -7120,6 +7133,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
     fn status_command(&self) -> bool {
         self.status.is_some()
+    }
+    fn last_closed_file(&self) -> Option<std::path::PathBuf> {
+        talaria_app::app::last_closed_file()
     }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
@@ -7903,6 +7919,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 Vec::new()
             }
             ScreenInput::ComfortNotice(text) => vec![UserAction::Notice(text)],
+            ScreenInput::OlderHistory => vec![UserAction::OlderHistory],
         };
         if yield_scale {
             actions.insert(
@@ -10121,6 +10138,7 @@ impl<W: io::Write> TuiScreen<W> {
             }
             return Vec::new();
         }
+        let _ = self.terminal.withdraw_reports();
         let flag = Arc::clone(&self.continued);
         let sender = self.sender.clone();
         // A stopped Talaria can't show that it records, so the microphone closes first.
@@ -11056,6 +11074,7 @@ mod tests {
         ThemeInputs,
     };
 
+    mod older;
     mod put_away;
 
     mod fleet_input {

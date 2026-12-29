@@ -315,6 +315,8 @@ mod panes_exec;
 
 #[path = "integration/panes_plan.rs"]
 mod panes_plan;
+#[path = "integration/panes_zellij.rs"]
+mod panes_zellij;
 
 #[path = "integration/peek_replay.rs"]
 mod peek_replay;

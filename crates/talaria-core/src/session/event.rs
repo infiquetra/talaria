@@ -16,7 +16,7 @@ use hermes_contract::schemas::{AdmissionStatus, CanonicalCorrectionResult};
 /// `Event::Session.raw` is the whole `params` object. Envelope fields come from
 /// `frame`. Every payload field comes from `raw["payload"]`.
 ///
-/// The decoded frame stays by value. Boxing it would change this stub's public shape.
+/// The decoded frame stays by value, so a match can take it apart without unboxing it first.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {

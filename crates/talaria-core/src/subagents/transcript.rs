@@ -1,12 +1,13 @@
-//! Reading a delegated child's stored transcript through its attached parent.
+//! Reading a stored transcript from its newest page back: the one of a delegated child through its
+//! attached parent, or the one of a session itself.
 
 use hermes_contract::schemas::{Order, StoredTranscriptParams, StoredTranscriptResult};
 pub use hermes_contract::schemas::{RowKind, StoredTranscriptRow};
 
-/// One open child. Only this view holds page contents, never the finished-child ring.
+/// One open transcript. Only this view holds page contents, never the finished-child ring.
 pub struct Transcript {
     parent: String,
-    child: String,
+    child: Option<String>,
     rows: Vec<StoredTranscriptRow>,
     cursor: Option<String>,
     pending: Option<u64>,
@@ -17,8 +18,16 @@ pub struct Transcript {
 impl Transcript {
     pub fn new(session: &str, child: &str) -> Self {
         Self {
+            child: Some(child.into()),
+            ..Self::of_session(session)
+        }
+    }
+
+    /// The transcript of an attached session itself.
+    pub fn of_session(session: &str) -> Self {
+        Self {
             parent: session.into(),
-            child: child.into(),
+            child: None,
             rows: Vec::new(),
             cursor: None,
             pending: None,
@@ -28,7 +37,37 @@ impl Transcript {
     }
 
     pub fn child(&self) -> &str {
-        &self.child
+        self.child.as_deref().unwrap_or_default()
+    }
+
+    /// The rows of the last page, oldest first, for a reader that keeps them itself.
+    pub fn take_rows(&mut self) -> Vec<StoredTranscriptRow> {
+        let mut rows = std::mem::take(&mut self.rows);
+        rows.reverse();
+        rows
+    }
+
+    /// Read from the newest page again.
+    pub fn start_over(&mut self) {
+        self.rows.clear();
+        self.cursor = None;
+        self.pending = None;
+        self.revision = None;
+        self.notice = None;
+    }
+
+    /// No reply is waited for any more. The same page can be asked for again.
+    pub fn forget_request(&mut self) {
+        self.pending = None;
+    }
+
+    /// The reply to `serial` didn't come. What is there stays, and the page can be asked for again.
+    pub fn interrupted(&mut self, serial: u64) -> bool {
+        let is_waited_for = self.pending == Some(serial);
+        if is_waited_for {
+            self.pending = None;
+        }
+        is_waited_for
     }
 
     /// Index zero is the newest row. Loading older pages leaves every existing index stable.
@@ -60,7 +99,7 @@ impl Transcript {
         self.pending = Some(serial);
         Some(StoredTranscriptParams {
             session_id: self.parent.clone(),
-            subagent_id: Some(self.child.clone()),
+            subagent_id: self.child.clone(),
             profile: None,
             order: Order::Latest,
             limit: 100,
@@ -72,7 +111,7 @@ impl Transcript {
     pub fn accept(&mut self, serial: u64, page: StoredTranscriptResult) -> bool {
         if self.pending != Some(serial)
             || page.session_id != self.parent
-            || page.subagent_id.as_deref() != Some(&self.child)
+            || page.subagent_id != self.child
         {
             return false;
         }

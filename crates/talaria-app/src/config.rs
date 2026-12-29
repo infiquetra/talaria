@@ -1313,10 +1313,11 @@ fn read_panes(section: &Table, notices: &mut Vec<String>) -> crate::panes::PaneS
                     Some("auto") => MultiplexerSetting::Auto,
                     Some("herdr") => MultiplexerSetting::Herdr,
                     Some("tmux") => MultiplexerSetting::Tmux,
+                    Some("zellij") => MultiplexerSetting::Zellij,
                     Some("off") => MultiplexerSetting::Off,
                     _ => {
                         notices.push(
-                            "[panes] multiplexer must be auto, herdr, tmux or off; using auto."
+                            "[panes] multiplexer must be auto, herdr, tmux, zellij or off; using auto."
                                 .into(),
                         );
                         MultiplexerSetting::Auto

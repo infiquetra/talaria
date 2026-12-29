@@ -1,15 +1,24 @@
-//! `SessionState::from_snapshot`.
+//! `SessionState::from_snapshot` and `SessionState::without_history`.
 
-use hermes_contract::schemas::{CanonicalPendingPromptKind, CanonicalSnapshot};
+use hermes_contract::schemas::{
+    CanonicalPendingPromptKind, CanonicalSnapshot, StoredTranscriptRow, ToolLabel,
+    TranscriptMessage,
+};
 use serde_json::Value;
 
 use super::injected::draw_user_row;
+use super::older::{StoredRows, draw_stored_row};
 use super::{
     AssistantCell, Cell, NoticeKind, PromptCell, PromptKey, PromptKind, PromptState, ReasoningCell,
     ReplayCursor, SessionId, SessionState, TodoState, ToolCell, ToolStatus, TurnState,
 };
 
-pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
+/// Build state from a snapshot. `page` has the rows of a page of the stored transcript, when the
+/// snapshot was asked for without history.
+pub(crate) fn with_page(
+    snapshot: CanonicalSnapshot,
+    page: Vec<StoredTranscriptRow>,
+) -> SessionState {
     let mut state = SessionState::empty(SessionId::new(snapshot.session_id));
     state.tool_folder = snapshot.info.cwd;
     state.terminal_backend = snapshot.info.terminal_backend;
@@ -54,113 +63,19 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
         revision: todo.revision,
         todos: todo.todos.into_iter().map(Value::Object).collect(),
     });
-    for row in snapshot.display_messages.unwrap_or(snapshot.messages) {
-        let text = row.text.or_else(|| {
-            row.content
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        state.times.stored(row.timestamp);
-        match row.role.as_str() {
-            "user" => {
-                let steer = row.display_kind.as_deref() == Some("steer");
-                if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-                    if steer {
-                        // A steer is a note to the agent, not something the person typed as a prompt.
-                        crate::queue::handed::stored(
-                            &mut state,
-                            &text,
-                            row.display_metadata.as_ref(),
-                        );
-                        state.notice(
-                            NoticeKind::System,
-                            crate::queue::flow::history_steer(&text),
-                            None,
-                        );
-                    } else {
-                        let metadata = |key: &str| {
-                            row.display_metadata
-                                .as_ref()
-                                .and_then(|metadata| metadata.get(key))
-                                .and_then(Value::as_str)
-                        };
-                        draw_user_row(
-                            &mut state,
-                            row.display_kind.as_deref(),
-                            metadata("display_text"),
-                            metadata("notification_category"),
-                            &text,
-                        );
-                        if row.display_kind.as_deref() == Some("content_refused") {
-                            // Hermes keeps a refused prompt on screen with the notice it showed.
-                            let notice = row
-                                .display_metadata
-                                .as_ref()
-                                .and_then(|metadata| metadata.get("content_refused"))
-                                .and_then(|refused| refused.get("notice"))
-                                .and_then(Value::as_str)
-                                .filter(|notice| !notice.trim().is_empty())
-                                .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
-                            state.refusal_notice(notice.to_owned(), None);
-                        }
-                    }
-                }
-            }
-            "assistant" => {
-                if let Some(text) = row.reasoning.filter(|text| !text.trim().is_empty()) {
-                    state.cells.push(Cell::Reasoning(ReasoningCell {
-                        id: state.next_id(),
-                        text,
-                        sealed: true,
-                        latest_step: false,
-                        no_reply: false,
-                    }));
-                }
-                if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-                    let id = state.next_id();
-                    state.times.note_reply(id);
-                    state.cells.push(Cell::Assistant(AssistantCell {
-                        id,
-                        text,
-                        sealed: true,
-                        interim: false,
-                        transformed: false,
-                    }));
-                }
-            }
-            "tool" => state.cells.push(Cell::Tool(ToolCell {
-                id: state.next_id(),
-                // The snapshot's current folder says nothing about earlier calls.
-                folder: None,
-                tool_id: row.tool_call_id.unwrap_or_default(),
-                name: row.name.unwrap_or_default(),
-                context: row.context,
-                args: row.args.map(Value::Object),
-                labels: row
-                    .labels
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|label| serde_json::to_value(label).ok())
-                    .collect(),
-                status: ToolStatus::Unknown,
-                progress: None,
-                summary: None,
-                result: row
-                    .content
-                    .and_then(|value| value.as_str().map(str::to_owned)),
-                diff: None,
-                duration_s: None,
-                approval_origin: None,
-            })),
-            "system" => {
-                if let Some(text) = text {
-                    state.notice(NoticeKind::System, text, None);
-                }
-            }
-            _ => {}
-        }
+    let left_out = left_out_row(&snapshot.messages, snapshot.display_messages.as_deref());
+    let rows = snapshot.display_messages.unwrap_or(snapshot.messages);
+    let mut stored = StoredRows::with_room(rows.len());
+    for row in rows {
+        let row = Row::from(row);
+        stored.note(&row, state.next_id());
+        draw_row(&mut state, row);
     }
+    for row in page {
+        draw_stored_row(&mut state, row);
+    }
+    stored.finish(state.next_id(), left_out, snapshot.running);
+    *state.stored_rows = stored;
     state.times.over();
     if snapshot.running {
         state.times.read_while_running();
@@ -238,6 +153,191 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     state.connection_card = snapshot.pending_connection.map(Into::into);
     state.advance_prefix();
     state
+}
+
+/// One row of a stored transcript, whichever reply brought it.
+pub(super) struct Row {
+    pub(super) role: String,
+    pub(super) timestamp: Option<f64>,
+    pub(super) tool_call_id: Option<String>,
+    pub(super) text: Option<String>,
+    pub(super) content: Option<Value>,
+    reasoning: Option<String>,
+    name: Option<String>,
+    context: Option<String>,
+    args: Option<serde_json::Map<String, Value>>,
+    labels: Option<Vec<ToolLabel>>,
+    display_kind: Option<String>,
+    display_metadata: Option<Value>,
+}
+
+impl From<TranscriptMessage> for Row {
+    fn from(row: TranscriptMessage) -> Self {
+        Self {
+            role: row.role,
+            timestamp: row.timestamp,
+            tool_call_id: row.tool_call_id,
+            text: row.text,
+            content: row.content,
+            reasoning: row.reasoning,
+            name: row.name,
+            context: row.context,
+            args: row.args,
+            labels: row.labels,
+            display_kind: row.display_kind,
+            display_metadata: row.display_metadata,
+        }
+    }
+}
+
+impl From<StoredTranscriptRow> for Row {
+    fn from(row: StoredTranscriptRow) -> Self {
+        Self {
+            role: row.role,
+            timestamp: row.timestamp,
+            tool_call_id: row.tool_call_id,
+            text: row.text,
+            content: row.content,
+            reasoning: row.reasoning,
+            name: row.name,
+            context: row.context,
+            args: row.args,
+            labels: row.labels,
+            display_kind: row.display_kind,
+            display_metadata: row.display_metadata,
+        }
+    }
+}
+
+/// The drawn row that older history was left out before, when Hermes says that it left some out.
+///
+/// The live rows come first in `messages`. After one compaction they begin with the first
+/// messages of the session, so the hole lies behind these and before the first archived row.
+fn left_out_row(messages: &[TranscriptMessage], shown: Option<&[TranscriptMessage]>) -> usize {
+    let first = messages.first();
+    if first.and_then(|row| row.archived_truncated) != Some(true) {
+        return 0;
+    }
+    let Some(archived) = messages.iter().position(|row| row.archived == Some(true)) else {
+        return 0;
+    };
+    let Some(shown) = shown.filter(|_| archived > 0) else {
+        return archived;
+    };
+    let wanted = &messages[archived];
+    shown
+        .iter()
+        .position(|row| {
+            row.role == wanted.role
+                && row.timestamp == wanted.timestamp
+                && row.tool_call_id == wanted.tool_call_id
+        })
+        .unwrap_or(0)
+}
+
+/// Add the cells of one stored row.
+pub(super) fn draw_row(state: &mut SessionState, row: Row) {
+    let text = row.text.or_else(|| {
+        row.content
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    state.times.stored(row.timestamp);
+    match row.role.as_str() {
+        "user" => {
+            let steer = row.display_kind.as_deref() == Some("steer");
+            if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                if steer {
+                    // A steer is a note to the agent, not something the person typed as a prompt.
+                    crate::queue::handed::stored(state, &text, row.display_metadata.as_ref());
+                    state.notice(
+                        NoticeKind::System,
+                        crate::queue::flow::history_steer(&text),
+                        None,
+                    );
+                } else {
+                    let metadata = |key: &str| {
+                        row.display_metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.get(key))
+                            .and_then(Value::as_str)
+                    };
+                    draw_user_row(
+                        state,
+                        row.display_kind.as_deref(),
+                        metadata("display_text"),
+                        metadata("notification_category"),
+                        &text,
+                    );
+                    if row.display_kind.as_deref() == Some("content_refused") {
+                        // Hermes keeps a refused prompt on screen with the notice it showed.
+                        let notice = row
+                            .display_metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.get("content_refused"))
+                            .and_then(|refused| refused.get("notice"))
+                            .and_then(Value::as_str)
+                            .filter(|notice| !notice.trim().is_empty())
+                            .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
+                        state.refusal_notice(notice.to_owned(), None);
+                    }
+                }
+            }
+        }
+        "assistant" => {
+            if let Some(text) = row.reasoning.filter(|text| !text.trim().is_empty()) {
+                state.cells.push(Cell::Reasoning(ReasoningCell {
+                    id: state.next_id(),
+                    text,
+                    sealed: true,
+                    latest_step: false,
+                    no_reply: false,
+                }));
+            }
+            if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+                let id = state.next_id();
+                state.times.note_reply(id);
+                state.cells.push(Cell::Assistant(AssistantCell {
+                    id,
+                    text,
+                    sealed: true,
+                    interim: false,
+                    transformed: false,
+                }));
+            }
+        }
+        "tool" => state.cells.push(Cell::Tool(ToolCell {
+            id: state.next_id(),
+            // The snapshot's current folder says nothing about earlier calls.
+            folder: None,
+            tool_id: row.tool_call_id.unwrap_or_default(),
+            name: row.name.unwrap_or_default(),
+            context: row.context,
+            args: row.args.map(Value::Object),
+            labels: row
+                .labels
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|label| serde_json::to_value(label).ok())
+                .collect(),
+            status: ToolStatus::Unknown,
+            progress: None,
+            summary: None,
+            result: row
+                .content
+                .and_then(|value| value.as_str().map(str::to_owned)),
+            diff: None,
+            duration_s: None,
+            approval_origin: None,
+        })),
+        "system" => {
+            if let Some(text) = text {
+                state.notice(NoticeKind::System, text, None);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

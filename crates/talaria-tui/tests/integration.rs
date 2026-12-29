@@ -211,6 +211,8 @@ mod overlay_cursor;
 mod pager_keys;
 #[path = "integration/pager_nav.rs"]
 mod pager_nav;
+#[path = "integration/pager_older.rs"]
+mod pager_older;
 #[path = "integration/pager_prop.rs"]
 mod pager_prop;
 #[path = "integration/pager_render.rs"]
@@ -281,6 +283,8 @@ mod round_map;
 mod scrollback;
 #[path = "integration/session_picker_draw.rs"]
 mod session_picker_draw;
+#[path = "integration/session_picker_finished.rs"]
+mod session_picker_finished;
 #[path = "integration/session_picker_found.rs"]
 mod session_picker_found;
 
@@ -382,3 +386,5 @@ mod workspace_render;
 mod workspace_terminal;
 #[path = "integration/workspace_tmux.rs"]
 mod workspace_tmux;
+#[path = "integration/workspace_zellij.rs"]
+mod workspace_zellij;

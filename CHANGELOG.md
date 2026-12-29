@@ -12,8 +12,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Open a session in a new Zellij pane](docs/terminal-ui.md#zellij) with O in `/fleet` and `/agents`, as in Herdr and tmux. `[panes] multiplexer = "zellij"` chooses it when Zellij runs inside one of them. Needs Zellij 0.46 or newer. The guide lists the keys that Zellij keeps for itself, and two ways out.
+- [See what finished while Talaria was closed](docs/terminal-ui.md#what-finished-while-talaria-was-closed). One line at the start says how many sessions finished since you closed it, and how many of them are in this folder. `/resume` marks them with `✓` and "finished", and `/fleet` says Done or Failed with the time from Hermes, until you open them. No bell, and no line when there is nothing.
 - [One line for several calls of the same tool of a tool server](docs/terminal-ui.md#several-calls-of-one-tool-of-a-tool-server), such as `Lab · echo · 12 calls`, instead of twelve lines. A call that failed, was stopped or carries a note about an approval keeps its own line. The transcript view still has every call. `[ui] fold_repeated_calls = false` turns it off.
-
 - [See, add and remove the commands that Hermes runs by itself](docs/terminal-ui.md#shell-hooks) with `/hooks`. Each shell hook has its event, its command and whether it runs, or why not. Before one is added you see the whole command, and that it will run with your own rights and without asking again. Before one is removed you see everything that goes with it. Afterwards the page says what Hermes really holds, also when the answer was lost.
 - [Choose the provider of a toolset and enter its key](docs/terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key) in `/capabilities`: Enter on web search, images or voice shows which provider lacks what, what Hermes says about its costs, and which one is in use. The key is typed into a field that shows only dots, goes to your Hermes and is in no file of Talaria. Afterwards the page shows what Hermes really holds.
 - [Find a conversation by what was said in it](docs/terminal-ui.md#find-a-conversation-by-what-was-said-in-it). Press `/` in `/resume` and type words that you remember: below the titles come the conversations that have them in a message, archived ones too, each with the line they were found in. The titles are as quick as before. A line that does not have all your words says so, and what looks like a credential is hidden.
@@ -26,6 +27,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Discard a single hunk in `/changes`](docs/terminal-ui.md#discard-a-single-hunk) with X, after a question that names the file and the lines. Every other byte of the file stays. When Talaria can't promise that, for example because an agent wrote the file meanwhile, it discards nothing and says why. A key that is held down no longer answers the question, also for whole files.
 - [Stage a single hunk in `/changes`](docs/terminal-ui.md#stage-a-single-hunk): press Enter on a file, choose a hunk with the arrows and press Space. Each hunk says whether it is staged, a file that is staged in part has its own mark in the list, and Space there stages the rest. If the file changed since you read the diff, nothing is staged and you see the new diff.
 - [See when each message was written](docs/terminal-ui.md#when-each-message-was-written). The transcript view (Ctrl+O) shows the local time beside each prompt and each reply, and the date where the day changes. In a session that you reopen these are the times that Hermes stored. Copies, search and exports stay as they were.
+- [Read a long session from its first prompt](docs/terminal-ui.md#older-history-of-a-long-session). Hermes leaves the oldest messages out when it opens a long session. Go up at the top of the transcript view (Ctrl+O), and Talaria loads them in pieces and puts them in their place, with their times and with the summaries of the compactions. The lines that you are reading stay where they are. Nothing is loaded before you go up.
+- Peek at a session in `/fleet` whose history is too large for one message: you see its last messages, and can answer and stop it. `talaria -p --resume` and `--continue` work with such a session too. The agents of a workflow are attached without loading their whole history each time.
 - [Go on typing while Hermes restarts](docs/guide.md#when-hermes-restarts). A prompt that Hermes can't take now waits above the input box, and Talaria sends it once when its session is connected again. Esc takes it back. After two minutes, and when you quit, it goes back to you and is not sent later.
 - The slash list says from the start [which commands this gateway does not run](docs/terminal-ui.md#commands-that-this-gateway-does-not-run), and shows them after the others. `/new` starts a new session, as `/clear` does.
 - A queued prompt that another program or another Talaria window sent names it, such as `from build-bot`.
@@ -89,28 +92,23 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.
+- When no pane could be opened, the notice shows the whole command to copy, also in a narrow window, and in tmux and Herdr too.
+- A pane that O opens starts in the folder of its session, not in the one that Talaria was started in. For a session on a remote gateway it goes to that gateway.
 - Enter in `/providers keys` works right after a start. When you typed a filter before the keys had arrived, it did nothing until you opened the page again.
 - What the agent had written no longer disappears from the conversation when you steer during its last answer.
 - Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.
-
 - `/changes` opens the worktree that the session works in: after `talaria -w`, where it said that Hermes had not reported a folder, and after a `/cd` into a worktree, where it showed the main checkout. When it may not open the folder, it now names it and says why.
-
 - A change of the window's size that came together with a key press could stay unseen until the next key. The screen now always takes the new size.
 - A prompt sent while the connection to Hermes was gone no longer says that Hermes refused it. A slash command that did not run for that reason is back in the empty input box.
-
 - Two quick presses of `x` in `/fleet` no longer stop a session: the question before a stop takes a key only after a quarter of a second, and it is no longer cut off at the edge of the window.
-
 - `approvals: …` in the status line is true again within seconds when the mode of the profile is [changed somewhere else](docs/terminal-ui.md#when-approvals-change-somewhere-else): in another window, in Hermes Desktop, with `hermes config set` or by hand. Before, it could say `smart` or `manual` until the end of the next turn while Hermes no longer asked. A change to `off` from outside also gives one line in the conversation, and `/permissions log` names each such change.
 - When your administrator manages the approval mode, `/permissions` says so. Before, it said that the connection may not change settings.
-
 - The program of `[status] command` may start with `~/`, as [the example in the documentation](docs/configuration.md) always had it. Before, the status line said "command not found". The arguments still stay as you wrote them.
-
 - After you change to a model of another provider, the status line no longer shows the plan of the old one, such as `plan 65%`. It comes back when Hermes sends the new provider's allowance.
-
 - While Talaria was connected to a remote Hermes, many of its pages showed and changed the Hermes on your own computer without a word: `/config`, `/models`, `/memory-settings`, `/doctor`, `/messaging`, `/connectors`, `/kanban`, `/configure`, and parts of `/capabilities`, `/mcp`, `/cron` and `/providers`. You could have switched a skill or a tool server, saved a setting or a model, run or edited a job, moved a task or restarted the gateway there instead of on the remote, and a new API key for the remote was sent to the local Hermes first, to be checked. No page reaches the local Hermes any more while a remote is chosen. A page says what it can't do for the remote and where to do it, and [what worked with the remote](docs/remote-gateways.md#which-pages-work-remotely) still does. If you changed one of these while connected to a remote, look at it on both computers.
 - The menu shows the whole mark "(disabled)" on every entry that can't work now, also in a narrow window. Before, long entries such as "Gateway health check" lost its end, and at 60 columns the menu Help showed only the first letters of its entry.
 - On a remote, the slash list no longer offers the settings of the local Hermes, and a command that can't work there shows the reason. `/fleet` no longer says that it is switched off in your configuration when the remote is the reason.
-
 - A changed line that is longer than the window keeps every letter where it wraps in the chat. Before, the last letter of each full row was missing, in the short and in the full view of an edit. `/changes` was right.
 - A provider's error with several lines keeps them apart in its card, in place of a sign for each line break. A session title that is cut in a notice ends with `…`.
 - A key that you set for `session_picker_open` opens the session picker. Before, it was shown at the bottom and did nothing.
@@ -118,7 +116,6 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - When an agent's work does not fit, the message [names only who changed the file](docs/workflows/joining.md#join-the-work). Before, it could also name an agent that had only started from the work of the others.
 - [`talaria workflow worktrees prune`](docs/workflows/worktrees.md#uncommitted-files-that-have-landed) also removes a folder of a swarm whose uncommitted files have all landed, once your project's `HEAD` has the joined commit. The preview names that commit and says that the uncommitted files go. A folder stays as soon as one file differs. `worktrees remove` does the same without `--force`.
 - You can delete the branch of a working swarm and clean up Git's store with `git gc --prune=now`: the next work is [joined with everything that was joined before](docs/workflows/swarms.md#when-a-swarm-changes-files). Before, nothing could be joined any more. When the last folder of the run is removed, the branch with the joined work goes too if `HEAD` has it. Branches with saved work stay.
-
 - [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
 - [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
 - Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
@@ -131,21 +128,16 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Two installed skills with the same name can each be read and switched in `/capabilities`, and their rows say which is which.
 - `r` in `/capabilities` reads the lists again after the gateway was restarted. Before, only closing and opening the screen did.
 - The skill hub says how many skills Hermes has loaded, and no longer calls that number all of them. When Hermes refuses a skill and explains it, you see its reason instead of only "HTTP 422".
-
 - You always [see that Talaria records](docs/configuration.md#voice), and `Esc` ends it. Every full-screen view shows `REC` with the time and the keys in a line at the bottom; before, only the chat showed it, and the time stood still with client voice. `Esc` ends the recording first, in every view and over every question, and nothing else happens with that press. An editor does not open during a recording, and Ctrl+Z ends it first.
 - When the connection drops while Hermes records, Talaria tells Hermes to stop as soon as it is connected again. Words that still come go into your draft and are not sent by themselves.
 - Client voice sends no text to a speech service when no player is set or the player is not there. Before, it paid for speech that nobody heard. After a failed player it sends nothing more until you change the setting or type `/voice read on`.
 - The menu offers voice on a remote gateway when client voice may work there, and names the setting when it may not. Before, both entries were always off there.
 - A recording is no longer lost when the sound card needs more than half a second to close.
-
 - A Hyper plan that was finished while you looked at another session is there when you come back. Before, it was dropped without a word.
 - A workflow run that you resume after its limit was reached stops the agents that still work in Hermes. Before, it ended and left them running, for example after the runner was killed.
-
 - The screen part of a flight recording now holds the whole screen, so other players for asciicast files show it right too. Before, the finished text above the input area disappeared with each redraw. `talaria flight replay` and `talaria flight clip` put it back in older recordings.
-
 - Signing out of a remote gateway now [ends the login on the gateway](docs/remote-gateways.md#what-a-sign-out-ends) too, with `talaria remote logout`, with `L` in `/hosts` and when you remove a remote. Before, it only deleted the tokens here, and a copy of them still worked. The old login also ends when you sign in again or change the address. If the gateway does not confirm it within five seconds, the tokens here are deleted all the same, and Talaria says that the login may stay valid there until it expires. Other Talaria windows that use the same sign-in lose their connection. Needs Hermes 1.1; a dashboard with the password provider can do it too.
 - A sign-in to a remote gateway that has ended says so and names `talaria remote login`. Before, Talaria sometimes only said that it could not refresh the sign-in. If the gateway or its sign-in provider cannot be reached, your sign-in is kept.
-
 - The footer of `/cron` shows the keys that you have bound under `[keys]`. Before, it always showed the default ones. Long hints, errors and notices on that screen are wrapped instead of cut.
 - `talaria update` no longer stops on systems whose GitHub CLI is too old to check where a build comes from, such as Ubuntu 24.04. It checks the SHA-256 checksum, says that provenance was not checked and which GitHub CLI you need, and goes on. With `--require-attestation` it still stops.
 - A workflow run that has finished no longer hangs, on rare occasions, while it closes its journal. Its result was already saved, but the process stayed behind.
@@ -177,13 +169,11 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - When an agent has switched its folder to another branch, or to none, a resumed workflow run says so, and gives the command that goes back. Before, it said only that the folder was not the run's. A run that waits for your answer is now described that way by `talaria workflow join` and `talaria workflow worktrees remove`, with what to do.
 - A workflow run that is killed at the moment it ends keeps its result. Before, in rare cases, the run counted as finished and `talaria workflow result` had nothing to show. Now `talaria workflow resume` finishes it, and no agent is asked again.
 - The session you have in front stays in the fleet list while it works and when it comes to rest, also when no session list from Hermes has named it yet. Before, it could disappear until a list named it.
-
 - In the form for a new tool server, Tab and Shift+Tab move between the fields, as the line below it says. Before, they did nothing.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 - The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
 - Talaria starts also when the disk with your theme files does not answer. After two seconds it shows its default look, and it uses your theme as soon as the disk answers. Before, the screen stayed empty.
-
 - `talaria workflow raise` and `talaria workflow step` show their question before they wait for the answer. Before, a terminal showed it only after you had typed one. With a revision that no longer fits, they say line by line how it stands now, and no longer in one line with `\n` in it.
 - The approval of a swarm says when a model that it lists is marked as having no tools, or does not have the effort that you chose. Before, nothing said so.
 

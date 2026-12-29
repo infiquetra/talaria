@@ -615,6 +615,14 @@ impl FleetHandle {
         });
     }
 
+    /// These sessions finished while Talaria was closed, each with its last activity.
+    pub fn observe_finished(&self, rows: Vec<(RowKey, f64)>) {
+        self.hub.apply_from_handle(FleetInput::FinishedMeanwhile {
+            rows,
+            at: now_secs(),
+        });
+    }
+
     /// The foreground session changed.
     pub fn set_foreground(&self, key: Option<RowKey>) {
         self.hub.apply_from_handle(FleetInput::Foreground {

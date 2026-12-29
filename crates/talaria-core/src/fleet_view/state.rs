@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::detail::{last_active_age, quiet_mark, row_detail, title_or_untitled};
+use crate::command_notice::CommandNotice;
 use crate::directory::rows::{RowKey, format_age};
 use crate::fleet::{
     FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall, ProfileStatus,
@@ -161,6 +162,8 @@ pub enum FleetViewInput {
     /// A yes or a no, and what became of an end or an archive.
     PutAway(Box<put_away::Input>),
     Notice(String),
+    /// A notice that is shown whole, however many rows it takes.
+    Command(Box<CommandNotice>),
     Resize {
         cols: u16,
         rows: u16,
@@ -293,6 +296,8 @@ pub struct FleetViewState {
     pub(super) peek: Option<(RowKey, PeekStatus)>,
     external_peek: Option<(RowKey, String)>,
     pub(super) notice: Option<String>,
+    /// The last notice that is shown whole. It counts while `notice` still says it.
+    command: Option<Box<CommandNotice>>,
     /// The row the reply editor or the stop confirmation is for.
     pub(super) target: Option<RowKey>,
     pub(super) drafts: HashMap<RowKey, String>,
@@ -334,6 +339,7 @@ impl FleetViewState {
             peek: None,
             external_peek: None,
             notice: None,
+            command: None,
             target: None,
             drafts: HashMap::new(),
             caret: 0,
@@ -770,6 +776,13 @@ impl FleetViewState {
             .notice()
             .filter(|_| self.focus == Focus::List)
             .or(self.notice.as_deref())
+    }
+
+    /// The notice in front, when it is one that is shown whole.
+    #[must_use]
+    pub fn command_notice(&self) -> Option<&CommandNotice> {
+        let command = self.command.as_deref()?;
+        (self.notice()? == command.line()).then_some(command)
     }
 
     #[must_use]
@@ -1255,6 +1268,12 @@ pub fn update(
         }
         FleetViewInput::Notice(text) => {
             state.notice = Some(text);
+            state.dirty = true;
+            Vec::new()
+        }
+        FleetViewInput::Command(notice) => {
+            state.notice = Some(notice.line());
+            state.command = Some(notice);
             state.dirty = true;
             Vec::new()
         }

@@ -10,11 +10,6 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### Load the older part of a long session
-
-The transcript of a long session begins with "Older summarized history was left out by Hermes". `session.transcript` gives it back in
-pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria uses it for subagents already. M.
-
 #### The prompt of a turn that began in the moment of the attach
 
 After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
@@ -22,35 +17,12 @@ stored its prompt, `session.resume` has the prompt only as a row of `pending` wi
 the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
 when no message has its `input_id`. S.
 
-#### I-036. Mark what finished while Talaria was closed
-
-Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
-
-#### I-077. Attach without loading the whole history
-
-Hermes honours `omit_messages`, in v0.23.0 already. Two entries in DECISIONS.md say that it does not. Correct them, and use it
-where Talaria attaches only for the state: agents of a workflow, the second read of `talaria -p`, a peek that is too large. S to M.
-
 #### I-071. Models of delegated tasks
 
 With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
 routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
-
-#### I-058. Open a session in a new Zellij pane
-
-Off unless chosen. S.
-
-#### I-050. Zellij: an automatic test of the full-screen workspace
-
-The inline mode was used by a person in Zellij 0.46.2 with v0.9.9-rc.3. The workspace was never opened there. After the test, one
-look by a person. S to M.
-
-#### Add Zellij pane-attention reporting alongside Herdr (`#213` / `#228`)
-
-Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
-Watch it once in a real pane, together with I-050, then close this entry.
 
 ### Hermes group chats
 
@@ -77,13 +49,13 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
 names the bound keys. S.
 
-### Records and tests
-
-#### I-130. Comments that call finished code a stub
-
-Five of them. With the next change beside each. S.
-
 ## Waits for the owner
+
+### Talaria in a Zellij that a person uses
+
+The owner used the inline view in Zellij 0.46.2 with v0.9.9-rc.3, without a problem. The rest a machine tried in private sessions of Zellij
+0.46.0: the workspace, O, and the states of the pane. Nobody has looked at those in a Zellij of their own, with their keys, theme and layout. Look at the workspace, press O on a session, and leave an approval open to see how
+Zellij shows it. S.
 
 ### Dashboard pages for a remote Hermes
 

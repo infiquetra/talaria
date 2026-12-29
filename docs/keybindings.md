@@ -206,6 +206,8 @@ The key acts only in a workflow agent's session opened from the run view, with a
 | Kill to line start | Ctrl+U | Cut to the start of the line. | `kill_to_line_start` |
 | Yank | Ctrl+Y | Insert the last cut text. | `yank` |
 
+Alt+P opens the model picker, as `/model` does. Its config name is `model_picker`, in the same section.
+
 Interrupt takes two presses within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Cancel (Ctrl+C) interrupts on one press.
 
 While Talaria records, the voice key works in every view, and `Esc` ends the recording and does nothing else with that press.
@@ -624,5 +626,7 @@ composing characters, rebind the fleet shortcut under the
 `fleet_view_open = ["f12"]`, or use `/fleet`.
 
 On macOS, F1 and F2 may be taken by the system. Nested Herdr can take Ctrl+B, and terminal flow control can take Ctrl+S. Three existing form and commit bindings use Ctrl+S; rebind them if the terminal intercepts it.
+
+Zellij keeps many keys for itself, Alt+P, Alt+L, Ctrl+O and Ctrl+T among them. [Zellij](terminal-ui.md#zellij) has the list and two ways out.
 
 Shift+Enter needs the keyboard enhancement protocol. Otherwise use Alt+Enter or Ctrl+J for a newline.

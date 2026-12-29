@@ -474,17 +474,22 @@ pub(crate) fn start_named_pane(
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(_) => {
-            return vec![FleetViewInput::Notice(crate::panes::outcome_text(
-                &title,
-                &PaneOutcome::Refused(PaneRefusal::BinaryGone),
+            return vec![FleetViewInput::Command(Box::new(
+                crate::panes::outcome_notice(
+                    &title,
+                    &PaneOutcome::Refused(PaneRefusal::BinaryGone),
+                ),
             ))];
         }
     };
-    let request = PaneRequest {
+    let folders = pane_folders(app, &key);
+    let mut request = PaneRequest {
         key: key.clone(),
         title: title.clone(),
         exe,
-        cwd: Some(app.launch_folder.clone()),
+        cwd: None,
+        remote: (app.remote_gateway)
+            .then(|| (crate::app::resume_target(app).remote.cloned()).unwrap_or_default()),
         cols: app.pane_size.0,
         rows: app.pane_size.1,
     };
@@ -503,12 +508,44 @@ pub(crate) fn start_named_pane(
             .map(|mux| mux.name()),
     );
     tokio::spawn(async move {
+        request.cwd = folders.into_iter().find(|folder| folder.is_dir());
         let outcome = crate::panes::open_in_pane(runner.as_ref(), &env, &settings, &request).await;
         if let Some(sender) = sender {
             let _ = sender.send(AppMessage::PaneOpened(key, outcome));
         }
     });
     notice.into_iter().map(FleetViewInput::Notice).collect()
+}
+
+/// Where the pane of a session can start, best first: the folder that Hermes reported for the
+/// session, for a subagent that of the session it works for, and the launch folder. None for a
+/// remote gateway, whose folders are on another machine.
+fn pane_folders(app: &AppState, key: &RowKey) -> Vec<PathBuf> {
+    if app.remote_gateway {
+        return Vec::new();
+    }
+    let owner = (app.subagents.as_ref())
+        .and_then(|hub| hub.panel_key())
+        .filter(|_| app.fleet.is_none());
+    let reported = |key: &RowKey| {
+        let row = (app.fleet.as_ref())
+            .and_then(|view| view.find_row(key))
+            .or_else(|| {
+                let rows = &app.fleet_snapshot.as_ref()?.rows;
+                rows.iter().find(|row| &row.key == key)
+            });
+        crate::app::folder_of_the_open_session(app, key)
+            .or_else(|| row?.context.cwd.as_ref().map(PathBuf::from))
+    };
+    [
+        reported(key),
+        owner.and_then(reported),
+        Some(app.launch_folder.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|folder| folder.is_absolute())
+    .collect()
 }
 
 /// Open the overlay exactly as `/fleet` does, then put the cursor on `key` and peek it.

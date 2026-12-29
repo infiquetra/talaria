@@ -329,10 +329,15 @@ async fn perform(
         | ProgressEffect::AttachAndReconcile { session_id }
         | ProgressEffect::OpenSession { session_id } => {
             // Keep the request minimal; the generated resume params serialise default flags.
+            let mut params = json!({"session_id": session_id});
+            if !open {
+                // Only what an agent waits for and does is read from this answer.
+                params = crate::sessions::without_history(params);
+            }
             let reply = client
                 .call_raw(
                     "session.resume",
-                    json!({"session_id":session_id}),
+                    params,
                     CallOptions {
                         timeout: Some(Duration::from_secs(10)),
                     },
@@ -1284,6 +1289,56 @@ mod connection_tests {
         lock.lock().unwrap();
         let held = poll_run(dir.path(), 0, 0, 0).unwrap();
         assert_eq!(held.runner_alive, Some(true));
+    }
+
+    #[tokio::test]
+    async fn agents_attach_without_the_history_and_keep_what_waits_for_an_answer() {
+        let runs = tempfile::tempdir().unwrap();
+        let dir = run(runs.path());
+        let (gateway, client, _inbound) = progress_mock_gateway::MockGateway::start().await;
+        let mut waiting = progress_mock_gateway::data_snapshot("open_approval.json");
+        waiting["running"] = json!(true);
+        let id = waiting["session_id"].as_str().unwrap().to_owned();
+        gateway.add_session_snapshot(waiting.clone());
+        for (effect, is_whole) in [
+            (
+                ProgressEffect::Attach {
+                    session_id: id.clone(),
+                },
+                false,
+            ),
+            (
+                ProgressEffect::AttachAndReconcile {
+                    session_id: id.clone(),
+                },
+                false,
+            ),
+            (
+                ProgressEffect::OpenSession {
+                    session_id: id.clone(),
+                },
+                true,
+            ),
+        ] {
+            let before = gateway.requests("session.resume").len();
+            let inputs = perform(&dir, Some(&client), effect, &HashMap::new(), 0).await;
+            let asked = &gateway.requests("session.resume")[before..];
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].params.get("omit_messages").is_none(), is_whole);
+            let snapshot = inputs
+                .iter()
+                .find_map(|input| match input {
+                    ProgressInput::Hydrated { snapshot, .. } => Some(snapshot),
+                    _ => None,
+                })
+                .expect("the state of the agent");
+            assert!(snapshot.running);
+            assert_eq!(snapshot.prompts.len(), 1);
+            assert_eq!(
+                json!(snapshot.prompts[0].prompt_id),
+                waiting["prompts"][0]["prompt_id"]
+            );
+        }
     }
 
     #[tokio::test]

@@ -14,9 +14,12 @@ mod fleet_steer;
 mod folders;
 mod hooks;
 mod instructions;
+mod meanwhile;
+pub use meanwhile::last_closed_file;
 mod message_times;
 pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
+pub(crate) mod older;
 mod prompt_skills;
 mod put_away;
 mod work_ends;
@@ -49,6 +52,7 @@ use talaria_core::capabilities::{
     CapEffect, CapError, CapInput, CapTab, CapView, CapabilitiesState, SessionRef as CapSessionRef,
 };
 use talaria_core::checklist::{Checklist, ChecklistCommit, ChecklistTracker};
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::commands::local;
 use talaria_core::commands::{
     CommandOutcome, CommandsEffect, CommandsInput, CommandsState, LocalAction, LocalCommandTable,
@@ -316,6 +320,8 @@ pub enum UserAction {
     Instructions(talaria_core::instructions::InstructionsInput),
     /// A key of the shell hooks page, or an answer for it.
     Hooks(Box<talaria_core::hooks::HooksInput>),
+    /// The transcript view goes up where older history is missing.
+    OlderHistory,
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -576,6 +582,8 @@ pub struct View<'a> {
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub hooks: Option<&'a talaria_core::hooks::HooksState>,
+    /// What the transcript view loaded of the older part of the session.
+    pub older: Option<&'a talaria_core::session::OlderHistory>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -924,6 +932,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     }
     fn seat_reporting(&self) -> bool {
         true
+    }
+    /// Where it is kept when Talaria was last closed, to say at the start what finished since.
+    fn last_closed_file(&self) -> Option<PathBuf> {
+        None
     }
     /// Whether a command of the person's own runs for the status line. The cost of a finished
     /// turn is asked for it alone.
@@ -1552,6 +1564,8 @@ pub struct AppState {
     pub pager_typed_len: usize,
     /// Bumped when the session state is replaced.
     pub source_epoch: u64,
+    /// The older part of the open session, for the transcript view.
+    older: Box<older::Older>,
     /// Open prompts that arrived via a replay window or snapshot rather than live events.
     replayed_prompts: HashSet<PromptKey>,
     pub checklist: ChecklistTracker,
@@ -1636,6 +1650,8 @@ pub struct AppState {
     fleet_fg_reply: Option<(String, RowKey)>,
     /// The reads of costs for the overlay.
     fleet_costs: Box<fleet_costs::FleetCosts>,
+    /// What finished while Talaria was closed.
+    meanwhile: Box<meanwhile::Meanwhile>,
     /// What the overlay's steer key learned, across openings.
     fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
@@ -1977,6 +1993,7 @@ impl AppState {
             pager_confirmed_before_typing: false,
             pager_typed_len: 0,
             source_epoch: 0,
+            older: Box::default(),
             replayed_prompts: HashSet::new(),
             checklist: ChecklistTracker::new(),
             open_keys: Vec::new(),
@@ -2033,6 +2050,7 @@ impl AppState {
             peek_subagent_key: None,
             fleet_fg_reply: None,
             fleet_costs: Box::default(),
+            meanwhile: Box::default(),
             fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
@@ -2208,6 +2226,7 @@ impl AppState {
             pager_open: self.pager_open,
             pager_typing: self.pager_typing,
             source_epoch: self.source_epoch,
+            older: self.older.view(self.source_epoch),
             replayed_prompts: &self.replayed_prompts,
             checklist: self.checklist.live(),
             checklist_expanded: self.checklist.expanded(),
@@ -3033,6 +3052,8 @@ pub enum AppMessage {
     },
     /// Costs for the overlay, or the end of the wait before they are read.
     FleetCosts(Option<Vec<ProfileCosts>>),
+    /// A step of the question what finished while Talaria was closed.
+    Meanwhile(Box<meanwhile::Step>),
     /// The answer to words that the overlay handed to the turn in front.
     FleetSteered {
         key: RowKey,
@@ -3168,6 +3189,8 @@ pub enum AppMessage {
     Picker(talaria_core::directory::state::PickerInput),
     /// What became of ending, archiving or taking back a session.
     PutAway(Box<put_away::Done>),
+    /// A page of the older part of the session, or why there is none.
+    Older(Box<older::OlderReply>),
     /// An answer about a conversation of another program, for the picker that asked.
     OldConversation {
         picker: u64,
@@ -3489,6 +3512,8 @@ pub enum AppEffect {
     FleetForeground(ForegroundJob),
     /// Read the costs of these profiles for the overlay, or wait a moment for more of them.
     FleetCosts(Option<BTreeSet<String>>),
+    /// Find out what finished while Talaria was closed.
+    Meanwhile(Box<meanwhile::Work>),
     /// Hand words of the overlay to the running turn of the session in front.
     FleetSteer {
         key: RowKey,
@@ -3676,6 +3701,8 @@ pub enum AppEffect {
     Instructions(talaria_core::instructions::InstructionsEffect),
     /// A request of the shell hooks page.
     Hooks(Box<talaria_core::hooks::HooksEffect>),
+    /// Ask Hermes for older history of the session.
+    Older(older::OlderRequest),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -6077,6 +6104,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
                     effects.extend(fleet_costs::look(state));
                 }
+                effects.extend(meanwhile::fleet_changed(state));
             }
             // The hub reads the same notice for the counters, the alerts and the quiet
             // window, whether or not the overlay is open.
@@ -6496,6 +6524,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::Meanwhile(step) => meanwhile::arrived(state, *step),
         AppMessage::FleetCosts(None) => fleet_costs::waited(state),
         AppMessage::FleetCosts(Some(answers)) => fleet_costs::answered(state, answers),
         AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
@@ -7013,6 +7042,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
         AppMessage::PutAway(done) => put_away::answered(state, *done),
+        AppMessage::Older(reply) => older::answered(state, *reply),
         AppMessage::OldConversation { picker, input } => {
             old_conversation::answered(state, picker, *input)
         }
@@ -7165,19 +7195,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 })
                 .unwrap_or_else(|| "(untitled)".to_owned());
             if matches!(outcome, PaneOutcome::Opened { .. }) {
+                meanwhile::forget(state, &key);
                 if let Some(sink) = &state.pane_sink {
                     sink.acknowledge(key);
                 } else if let Some(fleet) = &state.fleet_service {
                     fleet.acknowledge(key);
                 }
             }
-            let text = crate::panes::outcome_text(&title, &outcome);
-            pane_notice(state, text)
+            pane_notice(state, crate::panes::outcome_notice(&title, &outcome))
         }
     };
     if let Some(session_id) = settled {
         share_fences(state, &session_id);
     }
+    effects.extend(older::follow(state));
     if state.capabilities.is_some() {
         let foreground = capabilities_foreground(state);
         if foreground != previous_capabilities_foreground {
@@ -7233,6 +7264,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.session_id.clone());
     if previous_session.as_ref().map(|(id, _)| id) != foreground.as_ref() {
+        meanwhile::opened(state);
         effects.extend(work_ends::leave(state));
         effects.extend(mcp_input(
             state,
@@ -7913,21 +7945,39 @@ mod tool_verbosity_command_tests {
     }
 }
 
-/// The effect a local command asks for.
-fn pane_notice(state: &mut AppState, text: String) -> Vec<AppEffect> {
+/// Say what became of a pane where the person is: in the view in front, or in the conversation.
+fn pane_notice(state: &mut AppState, notice: CommandNotice) -> Vec<AppEffect> {
     if state.fleet.is_some() {
         fleet_input(
             state,
-            talaria_core::fleet_view::FleetViewInput::Notice(text),
+            talaria_core::fleet_view::FleetViewInput::Command(Box::new(notice)),
         )
     } else if let Some(hub) = state.subagents.as_mut()
         && hub.panel_key().is_some()
     {
-        hub.set_flash(text);
+        hub.set_command_flash(notice);
         vec![AppEffect::Redraw]
     } else {
-        vec![notice_lines(&text)]
+        // The mark in front of a notice takes two columns.
+        let width = usize::from(state.pane_size.0).saturating_sub(2).max(10);
+        let mut rows = notice.rows(width, usize::MAX);
+        if let Some(first) = rows.first_mut() {
+            first.insert_str(0, "\u{b7} ");
+        }
+        vec![AppEffect::CommitLines(rows)]
     }
+}
+
+/// The folder of the open session, when it is this one. It follows `/cd`; the fleet has the one
+/// from when the session was opened.
+pub(crate) fn folder_of_the_open_session(state: &AppState, key: &RowKey) -> Option<PathBuf> {
+    if foreground_row(state).as_ref() != Some(key) {
+        return None;
+    }
+    let opened = state.opened.as_ref()?;
+    (state.folder.cwd.as_ref())
+        .or(opened.info.cwd.as_ref())
+        .map(PathBuf::from)
 }
 
 /// Open the model roles page for the connection's profile.
@@ -10816,6 +10866,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Hooks(input) => hooks::input(state, *input),
+        UserAction::OlderHistory => older::step(state),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -10998,8 +11049,15 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let inputs = crate::fleet_actions::start_named_pane(state, key, title);
             let mut effects = Vec::new();
             for input in inputs {
-                if let talaria_core::fleet_view::FleetViewInput::Notice(text) = input {
-                    effects.extend(pane_notice(state, text));
+                match input {
+                    talaria_core::fleet_view::FleetViewInput::Notice(text) => {
+                        let command = String::new();
+                        effects.extend(pane_notice(state, CommandNotice { text, command }));
+                    }
+                    talaria_core::fleet_view::FleetViewInput::Command(notice) => {
+                        effects.extend(pane_notice(state, *notice));
+                    }
+                    _ => {}
                 }
             }
             effects
@@ -12900,6 +12958,7 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
         state.home.as_deref(),
     ));
     state.picker = Some(picker);
+    meanwhile::show_in_picker(state);
     old_conversation::picker_opened(state);
     picker_input(
         state,
@@ -13128,6 +13187,7 @@ fn of_host(host: u64, message: AppMessage) -> AppMessage {
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
     waiting::leave_host(state);
+    meanwhile::leave_host(state);
     forget_profile_views(state);
     // Another machine's profile of the same name has an approval mode of its own.
     replace_permissions_for_profile(state, state.profile.clone());
@@ -23665,6 +23725,7 @@ fn apply<S: Screen>(
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
             }
+            AppEffect::Meanwhile(work) => meanwhile::spawn(executor, *work),
             AppEffect::FleetCosts(profiles) => fleet_costs::spawn(executor, state, profiles),
             AppEffect::FleetSteer { key, effect } => {
                 let call = fleet_steer::call(state, &key, effect);
@@ -24057,6 +24118,7 @@ fn apply<S: Screen>(
                 instructions::run(effect, state, executor, screen);
             }
             AppEffect::Hooks(effect) => hooks::run(*effect, state, executor),
+            AppEffect::Older(request) => older::run(request, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),
@@ -25623,6 +25685,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         view.take_frame();
     }
     refresh_fleet_warning_count(state);
+    meanwhile::show_in_fleet(state);
     effects.extend(fleet_costs::look(state));
     effects.push(AppEffect::Redraw);
     effects
@@ -26148,6 +26211,7 @@ pub(crate) fn fleet_effect(
             })]
         }
         FleetViewEffect::Acknowledge(key) => {
+            meanwhile::forget(state, &key);
             if is_external_row(state, &key)
                 && let Some(manager) = &state.acp_manager
             {
@@ -27469,6 +27533,7 @@ async fn run_inner<S: Screen>(
                             screen.appearance_changed(&state.appearance.view());
                         }
                         redraw |= apply(&mut state, message, screen, &executor);
+                        meanwhile::begin(&state, screen.last_closed_file(), &executor);
                     }
                     Ok(Err(failure)) => break Ending::Failed(failure),
                     Err(_) => break Ending::Failed(failure::link_failure("the start-up task stopped")),
@@ -27596,6 +27661,8 @@ async fn run_inner<S: Screen>(
         }
     };
 
+    // The time of the end is now. Leaving can still take a while.
+    meanwhile::close(&mut state).await;
     drop(presence);
     state.handoff = None;
     state.hosts.close();
