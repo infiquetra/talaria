@@ -209,6 +209,7 @@ fn scenario_table_matches_the_spec() {
             "bg-launch",
             "review-session-info",
             "review-oneshot",
+            "edit-and-resume",
         ]
     );
     for name in SCRIPTED_SCENARIOS {

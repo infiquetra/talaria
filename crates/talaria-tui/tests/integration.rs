@@ -248,6 +248,8 @@ mod queue_keys;
 mod queue_preview;
 #[path = "integration/reasoning_label.rs"]
 mod reasoning_label;
+#[path = "integration/reopened_session.rs"]
+mod reopened_session;
 #[path = "integration/replay_commit.rs"]
 mod replay_commit;
 #[path = "integration/reply_commit.rs"]

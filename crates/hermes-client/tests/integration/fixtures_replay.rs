@@ -2,7 +2,7 @@
 //! function, and carry the evidence each scenario promises.
 //!
 //! These tests read the real files. They fail with the message
-//! `expected thirty-five fixtures in fixtures/frames, found N` when a file is missing. A failure
+//! `expected thirty-six fixtures in fixtures/frames, found N` when a file is missing. A failure
 //! names the fixture and the rule, never the content of a frame. The directory also holds
 //! the model-switch and the three queue recordings, covered by their own replay tests.
 
@@ -19,7 +19,7 @@ use hermes_client::{
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-const NAMES: [&str; 31] = [
+const NAMES: [&str; 32] = [
     "background-work",
     "attachments-mention-image",
     "plain-answer",
@@ -47,6 +47,7 @@ const NAMES: [&str; 31] = [
     "bg-launch",
     "review-session-info",
     "review-oneshot",
+    "edit-and-resume",
     "profiles",
     "p5-09-hivecode-skill",
     "sudo-prompt",
@@ -121,8 +122,8 @@ fn jsonl_files() -> Vec<PathBuf> {
 fn listed_fixtures() -> Vec<(&'static str, PathBuf)> {
     let files = jsonl_files();
     assert!(
-        files.len() == 35,
-        "expected thirty-five fixtures in fixtures/frames, found {}",
+        files.len() == 36,
+        "expected thirty-six fixtures in fixtures/frames, found {}",
         files.len()
     );
     // The progress journal has its own reader; the idempotency capture has its own checks.
@@ -207,7 +208,7 @@ fn completed_statuses(events: &[(String, Value)]) -> Vec<String> {
 fn listed_fixtures_exist() {
     let fixtures = listed_fixtures();
     assert_eq!(fixtures.len(), NAMES.len());
-    assert_eq!(fixtures.len(), 31);
+    assert_eq!(fixtures.len(), 32);
 }
 
 #[test]
@@ -634,6 +635,23 @@ fn scenario_evidence_present() {
                 assert!(
                     position(&events, "session.updated", 0).is_some(),
                     "{name}: no session.updated"
+                );
+            }
+            "edit-and-resume" => {
+                let resume = records
+                    .iter()
+                    .find(|record| record["frame"]["method"] == "session.resume")
+                    .unwrap_or_else(|| panic!("{name}: no session.resume"));
+                let id = &resume["frame"]["id"];
+                let rows = records
+                    .iter()
+                    .filter(|record| record["dir"] == "in" && record["frame"]["id"] == *id)
+                    .find_map(|record| record["frame"]["result"]["display_messages"].as_array())
+                    .unwrap_or_else(|| panic!("{name}: no rows in the answer"));
+                assert!(
+                    rows.iter()
+                        .any(|row| row["role"] == "tool" && row["name"] == "patch"),
+                    "{name}: no stored edit"
                 );
             }
             "queued-prompt" => {
