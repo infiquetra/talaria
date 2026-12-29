@@ -197,6 +197,8 @@ mod model_picker_render;
 mod model_roles_picker;
 #[path = "integration/model_roles_render.rs"]
 mod model_roles_render;
+#[path = "integration/model_roles_sentences.rs"]
+mod model_roles_sentences;
 #[path = "integration/no_blink.rs"]
 mod no_blink;
 #[path = "integration/osc133_scrollback.rs"]

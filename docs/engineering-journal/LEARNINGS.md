@@ -2,6 +2,43 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — An open session chooses from the old list, and Hermes routes by the new one
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, a session that began with named routes. After the way was changed to `default`, its next
+`delegate_task` named a route as before, and Hermes started no sub-agent: "the delegation backend is 'default', which does not take 'option' (declared
+by 'model_map'), so this task was not started".
+
+**Mechanism.** The names of the routes are a part of the description of the tool, which a session gets once. `route_task` reads the
+configuration at each call (`agent/subagents/routes.py`).
+
+**Fix.** The first line of the section says that an open session keeps its choices, and that Hermes can refuse its sub-agents until `/new`.
+
+**Generalizable rule.** "It counts for new sessions" does not mean that an open one goes on as before. Change the setting under an open session
+and look at its next step.
+
+## 2026-12-29 — A renamed route of a sub-agent gets its key written out
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, a route whose key stands as `${FAST_KEY}` in `config.yaml`, saved through
+`PUT /api/delegation/backends/model_map` with the shortened key that the read had given:
+
+| What was sent | What `config.yaml` held afterwards |
+|---|---|
+| The same name | `${FAST_KEY}` |
+| Another name, with `original_name` | The value of the variable, in full |
+| Another name, with `${FAST_KEY}` as the key | `${FAST_KEY}` |
+
+`a_renamed_route_sends_the_variable_and_not_its_value` in
+[`model_roles_routing.rs`](../../crates/talaria-core/tests/integration/model_roles_routing.rs) holds the last row.
+
+**Mechanism.** The read for the page uses the loaded configuration, in which each variable has its value already. At the write
+`_preserve_env_ref_templates` puts the variables back, and it matches the entries of a list by their name. `original_name` helps Hermes to
+find the key, and this later step does not know it.
+
+**Fix.** Talaria reads the names of the variables from `GET /api/config`, where they stand unchanged, and sends the variable for a renamed route.
+
+**Generalizable rule.** When a program gives back a value that it shortened, look at the file after a rename. The step that restores a value and
+the step that restores how it was written can look for it by different names.
+
 ## 2026-12-29 — The last activity of a session moves while it works, and its word comes late
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, `GET /api/sessions` read while scripted turns ran. When a turn begins, `last_active` is the

@@ -6,6 +6,7 @@ use super::fallbacks::{duplicates, notes, summary};
 use super::helpers::{follows_main, label_and_hint, stale_helpers};
 use super::main_role::effort_words;
 use super::moa::{effort_words as slot_effort, fanout_words, number_words, slot_words};
+use super::routing::{List, RowRef};
 use super::state::{CatalogState, Load, ModelRolesState, PAGE};
 use super::{AuxSlot, ChainMode, MoaPresetView, RoleRoute, RolesKey, RowView, Section, text};
 
@@ -21,6 +22,13 @@ pub(super) enum Kind {
     SubEffort,
     SubChainMode,
     SubChain(usize),
+    /// Back from a way that can't run here.
+    WayBack,
+    Way,
+    AddRoute,
+    AddProfile,
+    Plugins,
+    Route(List, RowRef),
     Preset(usize),
     MoaEnabled,
     MoaReference(usize),
@@ -54,6 +62,20 @@ impl Item {
         Self {
             dim: true,
             ..Self::plain(text)
+        }
+    }
+
+    /// A sentence of its own: it wraps where it is drawn.
+    pub(super) fn prose(text: impl Into<String>) -> Self {
+        let mut text = text.into();
+        text.push('\n');
+        Self::plain(text)
+    }
+
+    pub(super) fn dim_prose(text: impl Into<String>) -> Self {
+        Self {
+            dim: true,
+            ..Self::prose(text)
         }
     }
 
@@ -130,7 +152,8 @@ impl ModelRolesState {
     pub(super) fn tab_stale(&self, section: Section) -> bool {
         match section {
             Section::Main => self.info.is_bad() || self.aux.is_bad() || self.raw.is_bad(),
-            Section::Fallbacks | Section::Subagents => self.raw.is_bad(),
+            Section::Fallbacks => self.raw.is_bad(),
+            Section::Subagents => self.raw.is_bad() || matches!(self.routing, Load::Failed { .. }),
             Section::Helpers => self.aux.is_bad(),
             Section::Moa => self.moa.is_bad(),
         }
@@ -174,7 +197,7 @@ impl ModelRolesState {
             Section::Main => self.main_items(),
             Section::Fallbacks => self.fallback_items(),
             Section::Helpers => self.helper_items(),
-            Section::Subagents => self.subagent_items(),
+            Section::Subagents => self.routing_items(self.subagent_items()),
             Section::Moa => self.preset_items(),
         }
     }
@@ -723,7 +746,7 @@ pub(super) fn every_row(items: &[Item], cursor: usize) -> Vec<RowView> {
     items
         .iter()
         .enumerate()
-        .map(|(index, item)| row(item, index == cursor))
+        .map(|(index, item)| row(item, index == cursor && item.selectable()))
         .collect()
 }
 

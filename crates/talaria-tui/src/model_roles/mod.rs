@@ -160,25 +160,115 @@ fn window(total: usize, selected: Option<usize>, height: usize) -> Vec<Slot> {
     slots
 }
 
-/// Paint a scrolling list of rows into `area`. The selected row is reversed in the pane that
+/// One line of a row: a sentence can have several.
+struct Line<'a> {
+    row: &'a RowView,
+    is_first: bool,
+    text: std::borrow::Cow<'a, str>,
+}
+
+/// The rows as lines of `width` columns. A sentence wraps, with `hang` more columns of indent
+/// from its second line on, so that nothing of it is lost; every other row is one line.
+fn row_lines(rows: &[RowView], width: u16, hang: usize) -> Vec<Line<'_>> {
+    let mut lines = Vec::new();
+    for row in rows {
+        let Some(sentence) = row.prose() else {
+            lines.push(Line {
+                row,
+                is_first: true,
+                text: row.text.as_str().into(),
+            });
+            continue;
+        };
+        let sentence = sanitize(sentence);
+        let words = sentence.trim_start_matches(' ');
+        let indent = sentence.len() - words.len();
+        let used = u16::try_from(indent + hang).unwrap_or(u16::MAX);
+        let wrapped = wrap_all(words, width.saturating_sub(used).max(1));
+        lines.extend(wrapped.into_iter().enumerate().map(|(index, line)| {
+            let is_first = index == 0;
+            let indent = " ".repeat(if is_first { indent } else { indent + hang });
+            Line {
+                row,
+                is_first,
+                text: format!("{indent}{line}").into(),
+            }
+        }));
+    }
+    lines
+}
+
+/// Wrap text at spaces, and break a word that is wider than a line.
+fn wrap_all(text: &str, width: u16) -> Vec<String> {
+    let width = width.max(1);
+    let mut broken = String::new();
+    for (index, word) in text.split(' ').enumerate() {
+        if index > 0 {
+            broken.push(' ');
+        }
+        let mut used = 0_u16;
+        for piece in word.graphemes(true) {
+            let wide = grapheme_width(piece);
+            if used > 0 && used.saturating_add(wide) > width {
+                broken.push(' ');
+                used = 0;
+            }
+            broken.push_str(piece);
+            used = used.saturating_add(wide);
+        }
+    }
+    wrap_words(&broken, width)
+}
+
+/// Paint a scrolling list of rows into `area`. The sentences before the first other row stay
+/// where they are. The selected row is reversed in the pane that
 /// has focus and bold in the other; a dimmed row is dimmed.
 fn paint_rows(rows: &[RowView], focused: bool, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
     let marked = rows.iter().any(|row| row.marker.is_some());
-    let selected = rows.iter().position(|row| row.selected);
-    let slots = window(rows.len(), selected, usize::from(area.height));
+    let gutter = if marked { 4 } else { 2 };
+    let head = rows
+        .iter()
+        .take_while(|row| row.prose().is_some() && !row.selected)
+        .count();
+    let mut top = row_lines(&rows[..head], area.width, 0);
+    top.truncate(usize::from(area.height).saturating_sub(3).max(1));
+    for (offset, line) in top.iter().enumerate() {
+        let y = area
+            .y
+            .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
+        if y < area.bottom() {
+            let style = views.style(t::LIST_ROW, Style::default());
+            paint(&line.text, area.x, y, area.width, style, buf);
+        }
+    }
+    let used = u16::try_from(top.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let area = Rect::new(area.x, area.y + used, area.width, area.height - used);
+    let lines = row_lines(&rows[head..], area.width.saturating_sub(gutter), 2);
+    let selected = lines.iter().position(|line| line.row.selected);
+    let slots = window(lines.len(), selected, usize::from(area.height));
     for (offset, slot) in slots.into_iter().enumerate() {
         let y = area
             .y
             .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
         match slot {
             Slot::Row(index) => {
-                let row = &rows[index];
-                let mut text = String::from(if row.selected { "> " } else { "  " });
+                let Line {
+                    row,
+                    is_first,
+                    text: line,
+                } = &lines[index];
+                let mut text = String::from(if row.selected && *is_first {
+                    "> "
+                } else {
+                    "  "
+                });
                 if marked {
-                    text.push(row.marker.unwrap_or(' '));
+                    text.push(row.marker.filter(|_| *is_first).unwrap_or(' '));
                     text.push(' ');
                 }
-                text.push_str(&row.text);
+                text.push_str(line);
                 let mut style = Style::default();
                 if row.dimmed {
                     style = style.add_modifier(Modifier::DIM);

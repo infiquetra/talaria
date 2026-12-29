@@ -26,6 +26,7 @@ pub const STALE_OFFER: &str =
     "These helpers still use another provider: {slots}. Make them follow the main model? y/n";
 pub const SAVED_NOTICE: &str = "Saved. Applies to new sessions.";
 pub const REVIEW_FOOTER: &str = "Enter apply  Esc back";
+pub(super) const LONG_REVIEW_FOOTER: &str = "Enter apply  Up Down scroll  Esc back";
 pub const KEY_SET: &str = "[key set]";
 pub const NOT_SET: &str = "(not set)";
 pub const NOT_IN_LIST: &str = "(not in the model list)";

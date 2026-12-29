@@ -114,7 +114,11 @@ impl ModelRolesState {
                 Some(&self.fallback_work()),
                 "",
             ),
-            Section::Subagents => self.subagent_diff(),
+            Section::Subagents => {
+                let mut out = self.subagent_diff();
+                out.extend(self.routing_lines());
+                out
+            }
             Section::Moa => self.moa_diff(),
         }
     }

@@ -17,11 +17,6 @@ stored its prompt, `session.resume` has the prompt only as a row of `pending` wi
 the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
 when no message has its `input_id`. S.
 
-#### I-071. Models of delegated tasks
-
-With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
-routes, and Talaria shows none of them. M.
-
 ### Fleet, alerts and worktrees
 
 #### I-058. Open a session in a new Zellij pane

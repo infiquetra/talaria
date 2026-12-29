@@ -277,6 +277,8 @@ mod model_replay;
 #[path = "integration/model_roles_flow.rs"]
 mod model_roles_flow;
 
+#[path = "integration/model_roles_routes.rs"]
+mod model_roles_routes;
 #[path = "integration/model_roles_service.rs"]
 mod model_roles_service;
 
