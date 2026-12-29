@@ -10,6 +10,10 @@ pub mod choice;
 mod fleet_costs;
 pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
+mod folders;
+mod instructions;
+mod message_times;
+pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
 mod prompt_skills;
 mod put_away;
@@ -17,6 +21,7 @@ mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
+pub(crate) mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::future::Future;
@@ -305,6 +310,8 @@ pub enum UserAction {
     Settings(talaria_core::settings::SettingsInput),
     /// A fixed key of the saved approval rules view.
     PermissionRules(RulesKey),
+    /// A key of the instruction files page, or an answer for it.
+    Instructions(talaria_core::instructions::InstructionsInput),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -534,6 +541,10 @@ pub struct View<'a> {
     pub private_draft: bool,
     /// Corrections in progress on the open session's approvals.
     pub corrections: Vec<CorrectionView>,
+    /// This run of Talaria. Its prompts have ids that start with it.
+    pub launch_id: &'a str,
+    /// The prompts that wait for Hermes to come back.
+    pub waiting: talaria_core::queue::waiting::WaitingView,
     pub menu_fleet_enabled: bool,
     /// The remote Hermes that is the target, for the menu's reasons.
     pub menu_remote: Option<talaria_core::this_computer::Remote>,
@@ -559,6 +570,7 @@ pub struct View<'a> {
     pub connectors_filtering: bool,
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
+    pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -816,6 +828,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
     ) -> Option<String> {
         Some("The external editor is unavailable.".into())
     }
+    /// Hand the terminal to the external editor for an instruction file, which it opens itself.
+    /// What came of it returns as an input; a reason why it did not open is returned at once.
+    fn edit_instructions(
+        &mut self,
+        _generation: u64,
+        _target: talaria_core::instructions::Target,
+    ) -> Option<String> {
+        Some("The external editor is unavailable.".into())
+    }
     /// Hand the terminal to the external editor for one Hyper plan field. A result that is
     /// known at once is returned with its target; an asynchronous one returns as an input.
     fn edit_hivecode_plan_field(
@@ -980,10 +1001,18 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn record_submit(&mut self, _text: &str, _has_session: bool) -> Option<String> {
         None
     }
+    /// Whether the prompt history keeps this text after Talaria ends.
+    fn keeps_prompt(&self, _text: &str) -> bool {
+        false
+    }
     /// Hand back a prompt that left the queue: it goes into the composer only when the composer
     /// is empty and no edit is open; the transcript already shows it (#232).
     fn offer_draft(&mut self, text: &str) {
         let _ = text;
+    }
+    /// Put `to` into the composer only if it holds `from` and nothing newer.
+    fn complete_draft(&mut self, _from: &str, _to: &str) -> Option<(String, usize)> {
+        None
     }
     /// Clear a submitted draft only if the composer still contains that text.
     fn clear_submitted_draft(&mut self, _text: &str) -> Option<(String, usize)> {
@@ -1211,6 +1240,8 @@ pub struct AppState {
     first_replies: crate::first_reply::FirstReplies,
     /// Conversations of other programs that a person goes on with.
     old_conversations: Box<old_conversation::OldConversations>,
+    /// What the person typed while Hermes is away.
+    waiting: Box<waiting::Prompts>,
     /// The ends and archives that Hermes has not answered.
     put_away: Box<put_away::Running>,
     /// Host of that gateway, when it is not a loopback address.
@@ -1516,6 +1547,8 @@ pub struct AppState {
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
     permission_rules: RulesState,
+    /// The page of the instruction files.
+    instructions: Box<instructions::Page>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1710,6 +1743,7 @@ impl AppState {
             local_door: crate::local_hermes::LocalDoor::new(&HostTarget::Local),
             first_replies: crate::first_reply::FirstReplies::default(),
             old_conversations: Box::default(),
+            waiting: Box::default(),
             put_away: Box::default(),
             bare_launch_uses_remote: false,
             remote_host: None,
@@ -1934,6 +1968,7 @@ impl AppState {
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
             permission_rules: RulesState::default(),
+            instructions: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2027,6 +2062,8 @@ impl AppState {
             first_reply: is_first_reply_waiting(self),
             private_draft: old_conversation::has_private_draft(self),
             corrections: correction_views(self),
+            launch_id: &self.launch_id,
+            waiting: waiting::view(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote: self.chosen_remote(),
             menu_remote_gateway: self.remote_gateway,
@@ -2083,6 +2120,7 @@ impl AppState {
                 .map(|_| self.memory.view(Instant::now())),
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
+            instructions: self.instructions.view(),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -3011,6 +3049,11 @@ pub enum AppMessage {
         id: u64,
         result: Result<Value, talaria_core::commands::outcome::ErrorView>,
     },
+    /// The folders that fit behind `/cd`, for one look.
+    FoldersListed {
+        request_id: u64,
+        listing: Box<talaria_core::commands::folders::FolderListing>,
+    },
     /// The settings that the slash list searches. `None` when they could not be read.
     SettingsRead {
         request: u64,
@@ -3611,6 +3654,8 @@ pub enum AppEffect {
         kind: talaria_core::memory::LearnedKind,
         text: talaria_core::memory::LearnedText,
     },
+    /// A request of the instruction files page.
+    Instructions(talaria_core::instructions::InstructionsEffect),
     /// Open one text of a swarm charter in the external editor.
     SwarmCharterOpenEditor(crate::swarm_charter::EditorRequest),
     SecondOpinion(Box<OpinionJob>),
@@ -3660,6 +3705,13 @@ pub enum AppEffect {
     },
     /// Drop the pending completion request.
     CancelCompletion,
+    /// Look on this computer's disk for the folders that fit behind `/cd`.
+    ListFolders(Box<crate::cd_folders::FolderLook>),
+    /// Put `to` into the composer while it still holds `from`.
+    CompleteDraft {
+        from: String,
+        to: String,
+    },
     /// Open the side connection and list the sessions.
     ListSessions {
         generation: u64,
@@ -5340,6 +5392,12 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     old_conversation::look_at_draft(state);
     let cards = choice::cards(state);
     let mut effects = update_message(state, message);
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, AppEffect::Quit))
+    {
+        effects.splice(0..0, waiting::record_all(state));
+    }
     crate::flight_why::clear_stale(state);
     crate::handoff::clear_stale(state, state.connection_generation);
     discard_stale_opinion(state, false);
@@ -5351,7 +5409,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    if let Some(text) = closed {
+    for text in closed.into_iter().chain(instructions::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -6711,6 +6769,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::SettingsRead { request, index } => {
             settings_search::arrived(state, request, index)
         }
+        AppMessage::FoldersListed {
+            request_id,
+            listing,
+        } => folders::arrived(state, request_id, *listing),
         AppMessage::ContextDone { block } => context_done(state, block),
         AppMessage::TurnReceipt {
             session_id,
@@ -7277,6 +7339,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         state.hivecode.forget_model(&session);
     }
     effects.extend(connectors_effects);
+    effects.extend(waiting::look(state));
     effects.extend(commit_ready(state));
     if !turn_running(state) {
         for block in state.context_blocks.release() {
@@ -7629,7 +7692,16 @@ fn commit_context_block(state: &mut AppState, block: ContextBlock) -> Vec<AppEff
 
 /// A local command's answer came back: the block waits for the turn to end.
 fn context_done(state: &mut AppState, block: ContextBlock) -> Vec<AppEffect> {
-    commit_context_block(state, block)
+    let has_files =
+        matches!(&block, ContextBlock::Breakdown { breakdown, .. } if !breakdown.files.is_empty());
+    let mut effects = commit_context_block(state, block);
+    // A block that waits for the end of a turn comes later than this line would.
+    if has_files && !effects.is_empty() {
+        effects.push(notice_lines(
+            "/instructions lists these files and opens one in your editor.",
+        ));
+    }
+    effects
 }
 
 /// A compaction call's answer came back.
@@ -9537,6 +9609,9 @@ fn local_effect(
     if action == LocalAction::Doctor {
         return open_doctor(state);
     }
+    if action == LocalAction::Instructions {
+        return instructions::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -9740,10 +9815,12 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
+    let wall_ms = state.wall_at(state.now_ms);
     let Some(opened) = state.opened.as_mut() else {
         refresh_fleet_warning_count(state);
         return effects;
     };
+    opened.state.observe_wall(wall_ms);
     let produced = talaria_core::session::update(&mut opened.state, event);
     effects.extend(route(state, produced, None));
     effects.extend(observed);
@@ -10064,6 +10141,7 @@ fn route(
                 let owner = session_owner_row(state, session_id.as_str());
                 let ticket = state.issue_ticket(owner, OpKind::Submit);
                 state.submissions.insert(submission_id.clone(), ticket);
+                waiting::goes_out(state, submission_id);
                 effects.push(AppEffect::Send(effect));
             }
             Effect::Interrupt { .. } => {
@@ -10701,6 +10779,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Configure(input) => configure_input(state, *input, None),
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
+        UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
             let active = state.current_host_alias().map(str::to_owned);
@@ -10845,6 +10924,11 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
             if state.handoff.is_some() {
                 return crate::handoff::escape(state);
+            }
+            if waiting::takes_esc(state)
+                && let Some(effects) = waiting::take_back(state)
+            {
+                return effects;
             }
             if state.double_esc.press(wall_ms(), eligible) && state.opened.is_some() {
                 rewind_input(
@@ -11021,6 +11105,13 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let voice_cutoff =
                 state.uses_client_voice() && state.client_voice.active() && state.opened.is_some();
             let mut effects = Vec::new();
+            // While Hermes is away no stop reaches the turn, and the key takes a prompt back.
+            if !voice_cutoff
+                && waiting::takes_esc(state)
+                && let Some(effects) = waiting::take_back(state)
+            {
+                return effects;
+            }
             if turn_running(state) && !state.interrupting && !voice_cutoff {
                 // Only the settle tick interrupts: a second press waits to see whether the key
                 // is held.
@@ -11480,6 +11571,11 @@ fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<Pa
                     session_id: state.commands.bound_session.clone(),
                 });
             }
+            PaletteEffect::RequestFolders {
+                request_id,
+                typed,
+                after,
+            } => effects.extend(folders::look(state, request_id, &typed, after)),
             PaletteEffect::ReadSettings => effects.push(settings_search::read(state)),
             PaletteEffect::Redraw => {}
             other => rest.push(other),
@@ -11620,6 +11716,7 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 return effects;
             }
             PaletteEffect::RequestCompletion { .. }
+            | PaletteEffect::RequestFolders { .. }
             | PaletteEffect::ReadSettings
             | PaletteEffect::Redraw => {}
         }
@@ -12163,6 +12260,11 @@ fn command_done(state: &mut AppState, typed: &str, outcome: CommandOutcome) -> V
     if let Some(input) = reread {
         effects.extend(permissions(state, input));
     }
+    if talaria_core::commands::hermes_was_away(&name, &outcome) && waiting::has_room(state) {
+        state.draft = typed.to_owned();
+        state.caret = typed.len();
+        effects.extend(load_returned_draft(state, typed.to_owned(), false));
+    }
     // The standing state hears about every presented command, whatever it did.
     if let Some(canonical) = canonical_name(typed, catalog.as_ref())
         && let Some(session_id) = state
@@ -12283,9 +12385,7 @@ fn run_command(state: &mut AppState, typed: String) -> Vec<AppEffect> {
         .map(|line| line.name)
         .unwrap_or_default();
     if state.link_failed {
-        return vec![notice_lines(&format!(
-            "Talaria is not connected to Hermes, so /{name} did not run."
-        ))];
+        return waiting::command_back(state, &typed);
     }
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(&name))];
@@ -12991,6 +13091,7 @@ fn of_host(host: u64, message: AppMessage) -> AppMessage {
 /// Session ids, profile names and gateway generations can coincide on unrelated machines.
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
+    waiting::leave_host(state);
     forget_profile_views(state);
     // Another machine's profile of the same name has an approval mode of its own.
     replace_permissions_for_profile(state, state.profile.clone());
@@ -14544,6 +14645,13 @@ fn session_model(state: &AppState) -> Option<(String, String)> {
         .zip(state.opened.as_ref().and_then(|o| o.info.provider.clone()))
 }
 
+/// The line that does the same in Talaria, for a command that this gateway refuses.
+fn done_here(state: &AppState, text: &str) -> Option<String> {
+    let line = parse_slash_line(text)?;
+    let here = state.commands.catalog.as_ref()?.done_here(&line.name)?;
+    Some(format!("/{here} {}", line.arg).trim_end().to_owned())
+}
+
 fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if text.trim().is_empty() {
         if let Some(session) = state
@@ -14559,6 +14667,11 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     }
     if let Some(refusal) = session_yes::hidden(&text) {
         return refusal;
+    }
+    let typed = text;
+    let text = done_here(state, &typed).unwrap_or_else(|| typed.clone());
+    if let Some(effects) = waiting::keeps_command(state, &typed, &text) {
+        return effects;
     }
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
@@ -15740,11 +15853,28 @@ mod correction_tests {
 
 /// Apply one queue intent to the open session; its calls go to the queue service (#232).
 fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect> {
+    // The prompts that wait for Hermes are newer than all that Hermes has.
+    if intent == QueueIntent::EnterSelection
+        && waiting::takes_select(state)
+        && let Some(effects) = waiting::take_back(state)
+    {
+        return effects;
+    }
     if let QueueIntent::SendDraftNow(text)
     | QueueIntent::SteerText(text)
     | QueueIntent::SaveEdit(text) = &intent
     {
         prompt_skills::note_sent(state, text);
+    }
+    // There is no turn to end while Hermes is away, so the prompt waits like any other.
+    if let QueueIntent::SendDraftNow(text) = &intent
+        && waiting::must_wait(state)
+    {
+        let mut effects = submit_prose_with_policy(state, text.clone(), state.draft_literal);
+        if state.draft.is_empty() {
+            effects.push(AppEffect::ClearSubmittedDraft(text.clone()));
+        }
+        return effects;
     }
     // A first message to a scheduled run waits for a yes, whichever key sent it.
     if let QueueIntent::SendDraftNow(text) | QueueIntent::SteerText(text) = &intent
@@ -16074,8 +16204,14 @@ fn clear_submitted_draft(state: &mut AppState) {
 }
 
 /// Send a prompt. One that names skills first gets their text, and later ones wait for it.
-fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+fn send_expanded(state: &mut AppState, mut payload: SubmittedAttachments) -> Vec<AppEffect> {
     let names = prompt_skills::names(state, &payload);
+    if waiting::must_wait(state) {
+        payload = match waiting::keep(state, payload, names.clone()) {
+            Ok(effects) => return effects,
+            Err(payload) => payload,
+        };
+    }
     if prompt_skills::waits(state, &names) {
         prompt_skills::submit(state, payload, names)
     } else {
@@ -16083,7 +16219,13 @@ fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<App
     }
 }
 
-fn send_payload(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
+fn send_payload(state: &mut AppState, mut payload: SubmittedAttachments) -> Vec<AppEffect> {
+    if waiting::must_wait(state) {
+        payload = match waiting::keep(state, payload, Vec::new()) {
+            Ok(effects) => return effects,
+            Err(payload) => payload,
+        };
+    }
     let submission_id = state.next_submission_id();
     let expanded = payload.expanded.clone();
     let owner = foreground_row(state).unwrap_or_else(|| RowKey {
@@ -16305,7 +16447,7 @@ fn is_open_row(state: &AppState, owner: &RowKey) -> bool {
     foreground_row(state).as_ref() == Some(owner)
 }
 
-fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
+pub(crate) fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
     if let Some(row) = foreground_row(state).filter(|row| row.session_id == session_id) {
         return row;
     }
@@ -16450,11 +16592,13 @@ fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec
         }
         Admit::Retained { connected } => {
             let owner = ticket.owner;
+            let wall_ms = state.wall_at(state.now_ms);
             let Some(retained) = state.retained_sessions.get_mut(&owner) else {
                 return Vec::new();
             };
             let mut produced = Vec::new();
             for event in events {
+                retained.state.observe_wall(wall_ms);
                 produced.extend(talaria_core::session::update(&mut retained.state, event));
             }
             if !connected || retained.state.reclaimed() {
@@ -16571,6 +16715,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 .connection_generation
                 .max(state.background_generation_base.saturating_add(generation));
             state.link_state = LinkView::Connected;
+            waiting::connected(state, generation > 1);
             let mut effects = vec![AppEffect::ConnectionOpened(generation)];
             if let Some(text) = talaria_core::doctor::connect_notice(
                 state.gateway_version.as_deref(),
@@ -16816,6 +16961,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 if hub_changed {
                     hub_effects.push(AppEffect::Redraw);
                 }
+                let wall_ms = state.wall_at(arrived_ms);
                 let session = inbound.raw.get("session_id").and_then(Value::as_str);
                 let (epoch, seq) = event_position(&inbound.raw);
                 if let Some(session_id) = session
@@ -16860,6 +17006,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                         inbound.frame,
                         inbound.raw,
                         (!replayed).then_some(arrived_ms),
+                        wall_ms.filter(|_| !replayed),
                     );
                     if points_to_learned {
                         point_to_learned(&mut opened.state, cells_before);
@@ -17001,6 +17148,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                     inbound.frame,
                     inbound.raw,
                     (!replayed).then_some(arrived_ms),
+                    wall_ms.filter(|_| !replayed),
                 );
                 if points_to_learned {
                     point_to_learned(&mut opened.state, cells_before);
@@ -17230,6 +17378,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             {
                 opened.subscription_id = subscription_id;
             }
+            waiting::attached(state, &session_id);
             background_event(state, &session_id, BackgroundEvent::Attached { now_ms })
         }
         event @ LinkEvent::SessionGone { .. } => {
@@ -17238,6 +17387,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             };
             if !is_open_session(state, session_id) {
                 if let Some(key) = retained_key(state, session_id) {
+                    waiting::session_gone(state, &key);
                     state.retained_sessions.remove(&key);
                     state.pending_retained_session_sets.remove(&key);
                 }
@@ -17788,6 +17938,7 @@ fn opened_session(
             && old.stored_session_id == opened.stored_session_id
     }) {
         opened.carry_startup_viewed_from(old);
+        opened.state.carry_times_from(&old.state);
         let old = SessionId::new(old.session_id.clone());
         state
             .hivecode
@@ -17835,6 +17986,7 @@ fn opened_session(
             opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
+            opened.state.carry_times_from(&old.state);
         } else {
             old.state.dismiss_failure();
             state.list_title = None;
@@ -17864,6 +18016,7 @@ fn opened_session(
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
+        opened.state.carry_times_from(&old.state);
     }
     update_replayed_prompts(
         &mut state.replayed_prompts,
@@ -18183,6 +18336,13 @@ fn opened_session(
             ));
         }
     }
+    if let Some(id) = state
+        .opened
+        .as_ref()
+        .map(|opened| opened.session_id.clone())
+    {
+        waiting::attached(state, &id);
+    }
     while let Some(text) = state.held.pop_front() {
         // The gateway's homes and the session workspace may have been unknown at submission.
         let held = state
@@ -18312,6 +18472,9 @@ fn finish_submission(
     outcome: ExecuteOutcome,
     kind: Option<ErrorKind>,
 ) -> Vec<AppEffect> {
+    if let Some(effects) = waiting::answered(state, &submission_id, &outcome) {
+        return effects;
+    }
     let mut effects = Vec::new();
     if matches!(outcome, ExecuteOutcome::Refused { .. }) {
         state.planner.refused(&submission_id);
@@ -18901,7 +19064,7 @@ pub fn apply_inbound(
     frame: EventFrame,
     raw: Value,
 ) -> Vec<Effect> {
-    apply_inbound_at(state, session_id, frame, raw, None)
+    apply_inbound_at(state, session_id, frame, raw, None, None)
 }
 
 /// After a background review said what it kept, name the place to see and correct it.
@@ -18917,14 +19080,17 @@ fn point_to_learned(state: &mut SessionState, cells_before: usize) {
     }
 }
 
-/// Only a live delivery has an arrival time on this application's monotonic clock.
+/// Only a live delivery has an arrival time: `live_ms` on this application's monotonic clock and
+/// `wall_ms` on the wall clock.
 fn apply_inbound_at(
     state: &mut SessionState,
     session_id: &str,
     frame: EventFrame,
     raw: Value,
     live_ms: Option<u64>,
+    wall_ms: Option<i64>,
 ) -> Vec<Effect> {
+    state.observe_wall(wall_ms);
     let event = Event::Session {
         session_id: SessionId::new(session_id),
         frame,
@@ -19439,14 +19605,13 @@ mod attachment_tests {
             .into_iter()
             .flat_map(|message| update(&mut state, message))
             .collect();
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            AppEffect::FailureNotice {
-                kind: ErrorKind::SubmitNotSent,
-                ..
-            }
-        )));
-        assert!(effects.iter().any(|e| matches!(e,AppEffect::LoadDraft(text) | AppEffect::OfferDraft(text) if text == "keep me")));
+        // It never left, so nothing failed yet: it waits for the connection.
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::FailureNotice { .. }))
+        );
+        assert_eq!(state.view().waiting.rows[0].text, "keep me");
         let mut state = opened();
         let sent = update(
             &mut state,
@@ -20372,7 +20537,21 @@ async fn open_session(
     };
     let opened = confirm_in_tree(connection, &service, opened, tree).await?;
     // Said only now that the gateway has confirmed the folder.
-    let notice = crate::launch::worktree_notice(&tree.path, &tree.branch);
+    let mut notice = if crate::worktree::is_pull_request(&tree.base_ref) {
+        crate::launch::foreign_worktree_notice(&tree.path, &tree.branch, &tree.base_ref)
+    } else {
+        crate::launch::worktree_notice(&tree.path, &tree.branch)
+    };
+    let elsewhere = crate::worktree::place::warning(
+        opened.state.terminal_backend(),
+        connection.home.as_deref(),
+        &connection.profile_name,
+    )
+    .await;
+    if let Some(warning) = elsewhere {
+        notice.push(' ');
+        notice.push_str(&warning);
+    }
     Ok((service, opened, Some(notice)))
 }
 
@@ -20516,6 +20695,7 @@ struct Executor {
     workflow_connections: Arc<crate::workflow_progress::WorkflowConnections>,
     /// Work that waits for the next frame, so the overlay is on screen first.
     deferred: std::sync::Mutex<Vec<Deferred>>,
+    folder_looks: crate::cd_folders::FolderLooks,
 }
 
 enum ModelFileJob {
@@ -20651,6 +20831,7 @@ impl Executor {
             old_conversations: crate::foreign_sessions::ForeignService::default(),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+            folder_looks: crate::cd_folders::FolderLooks::default(),
         }
     }
 
@@ -21021,15 +21202,12 @@ fn interrupt_hint_wake(state: &AppState, executor: &Executor) -> Option<Instant>
 }
 
 fn queue_wake(state: &AppState, executor: &Executor) -> Option<Instant> {
-    if state.session_gone {
-        return None;
-    }
-    let due = state
+    let rows = state
         .opened
-        .as_ref()?
-        .state
-        .queue
-        .next_waiting_tick(executor.now_ms())?;
+        .as_ref()
+        .filter(|_| !state.session_gone)
+        .and_then(|opened| opened.state.queue.next_waiting_tick(executor.now_ms()));
+    let due = rows.into_iter().chain(waiting::next_due(state)).min()?;
     executor.started.checked_add(Duration::from_millis(due))
 }
 
@@ -23369,6 +23547,16 @@ fn apply<S: Screen>(
                     );
                 }
             }
+            AppEffect::CompleteDraft { from, to } => {
+                if let Some((text, caret)) = screen.complete_draft(&from, &to) {
+                    redraw |= apply(
+                        state,
+                        AppMessage::DraftSynced { text, caret },
+                        screen,
+                        executor,
+                    );
+                }
+            }
             AppEffect::ReconcileLater { ticket, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 AppMessage::QueueDone {
@@ -23803,6 +23991,9 @@ fn apply<S: Screen>(
                         .send(AppMessage::User(UserAction::Memory(input)));
                 }
             }
+            AppEffect::Instructions(effect) => {
+                instructions::run(effect, state, executor, screen);
+            }
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
                     Some(text) => Some((request.target, RawEdit::Failed(text))),
@@ -24004,6 +24195,7 @@ fn apply<S: Screen>(
             } => {
                 prompt_skills::spawn(executor, state, id, session_id, typed);
             }
+            AppEffect::ListFolders(look) => folders::spawn(executor, *look),
             AppEffect::ReadSettings {
                 request,
                 profile,
@@ -25968,6 +26160,11 @@ fn foreground_job(state: &mut AppState, job: ForegroundJob) -> Vec<AppEffect> {
     use talaria_core::fleet_view::{FleetViewInput, ReplyOutcome, StopOutcome};
     match job {
         ForegroundJob::Reply { key, text } => {
+            // The reply line keeps its text and says that nothing was sent, so it does not wait.
+            if waiting::must_wait(state) {
+                let outcome = waiting::reply_outcome(state);
+                return fleet_input(state, FleetViewInput::ReplyDone { key, outcome });
+            }
             let effects = submit_prose(state, text);
             let sent = effects.iter().find_map(|effect| match effect {
                 AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
@@ -26306,6 +26503,7 @@ enum TreeCreate {
 struct TreeOpening {
     path: PathBuf,
     branch: String,
+    base_ref: String,
     create: tokio::sync::watch::Sender<TreeCreate>,
 }
 
@@ -26330,6 +26528,7 @@ impl LaunchTree {
         let opening = TreeOpening {
             path: record.path.clone(),
             branch: record.branch.clone(),
+            base_ref: record.base_ref.clone(),
             create,
         };
         let tree = Self {
@@ -27473,6 +27672,11 @@ async fn run_inner<S: Screen>(
     outcome.stderr.push_str(&held_text(&state.held));
     outcome
         .stderr
+        .push_str(&waiting::last_words(&state, |text| {
+            screen.keeps_prompt(text)
+        }));
+    outcome
+        .stderr
         .push_str(&unsent_edits(state.memory.unsent()));
     for line in unfinished {
         outcome.stderr.push_str(line);
@@ -27498,6 +27702,16 @@ pub enum ReviewOrigin {
 const FLEET_NO_FOLDER: &str = "Talaria cannot find this session's folder.";
 const CHANGES_NO_FOLDER: &str = "Hermes did not report a folder for this session.";
 const CHANGES_NO_SESSION: &str = "No session in the foreground, so there is no folder to review.";
+
+/// What `/changes` says of a folder that it does not open.
+fn changes_outside_text(cwd: &str) -> String {
+    let shown = talaria_core::text::sanitize(cwd);
+    if Path::new(cwd).is_dir() {
+        format!("This session works in {shown}, which is outside the folders Talaria may review.")
+    } else {
+        format!("This session works in {shown}, which is not a folder on this computer.")
+    }
+}
 
 /// The pull-request status service, made on first use.
 fn review_pr(state: &mut AppState) -> Option<Arc<crate::review::PrStatusService>> {
@@ -27871,10 +28085,11 @@ struct ReviewLocateJob {
 }
 
 fn review_locate_job(state: &AppState, row: RowKey, origin: ReviewOrigin) -> ReviewLocateJob {
-    let foreground_cwd = state
-        .opened
-        .as_ref()
-        .and_then(|opened| opened.info.cwd.clone());
+    // The folder follows `/cd`; the snapshot has the one from when the session was opened.
+    let foreground_cwd = state.folder.cwd.clone().or_else(|| {
+        let opened = state.opened.as_ref()?;
+        opened.info.cwd.clone()
+    });
     // Roots come from folders the operator already holds. The gateway cwd is a
     // candidate to check against those roots, never a root of its own.
     let folders = vec![state.launch_folder.clone()];
@@ -27907,6 +28122,7 @@ impl ReviewLocateJob {
         use crate::review::{LinkInfoSource, LocateContext, Located, SessionInfoSource};
         let git = crate::worktree::GitRunner::from_env();
         let known = review_roots(&self.roots, &self.folders);
+        let known = crate::review::locate::with_their_repositories(&git, &known).await;
         let source = LinkInfoSource::new(self.home, self.profile);
         let ctx = LocateContext {
             git: &git,
@@ -27921,7 +28137,10 @@ impl ReviewLocateJob {
         if self.origin == ReviewOrigin::Changes
             && matches!(&located, Located::NotFound(text) if text == FLEET_NO_FOLDER)
         {
-            located = Located::NotFound(CHANGES_NO_FOLDER.to_owned());
+            located = Located::NotFound(match self.foreground {
+                Some((_, Some(cwd))) if !cwd.is_empty() => changes_outside_text(&cwd),
+                _ => CHANGES_NO_FOLDER.to_owned(),
+            });
         }
         let info = match &located {
             Located::Found(target) => match &target.session {
@@ -27942,6 +28161,9 @@ impl ReviewLocateJob {
 }
 
 #[cfg(test)]
+mod review_folder_tests;
+
+#[cfg(test)]
 mod review_cwd_trust_tests {
     use super::*;
 
@@ -27952,7 +28174,12 @@ mod review_cwd_trust_tests {
         state
             .review_repos
             .push(PathBuf::from("/operator/known-root"));
-        state.opened = Some(OpenedSession {
+        state.opened = Some(opened_session(cwd));
+        state
+    }
+
+    pub(super) fn opened_session(cwd: &str) -> OpenedSession {
+        OpenedSession {
             state: SessionState::empty(SessionId::new("session")),
             session_id: "session".into(),
             stored_session_id: "session".into(),
@@ -27972,8 +28199,7 @@ mod review_cwd_trust_tests {
                 replay_epoch: "epoch".into(),
                 last_sequence: 0,
             },
-        });
-        state
+        }
     }
 
     #[test]

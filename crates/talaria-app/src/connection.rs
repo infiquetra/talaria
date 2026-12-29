@@ -107,6 +107,8 @@ pub struct OpenConnection {
     pub inbound: mpsc::Receiver<LinkEvent>,
     pub describe: RuntimeDescribeResult,
     pub profile_name: String,
+    /// The Hermes home the gateway was found with. `None` for one found in another way.
+    pub(crate) home: Option<PathBuf>,
     /// Set for a remote gateway: its folders are on another machine.
     pub(crate) remote: Option<RemoteTarget>,
 }
@@ -310,6 +312,7 @@ impl ConnectionService {
                 inbound,
                 describe,
                 profile_name: launch.profile.clone(),
+                home: None,
                 remote: None,
             }),
             Err(error) => {
@@ -367,6 +370,7 @@ impl ConnectionService {
             inbound,
             describe,
             profile_name: launch.profile.trim().to_lowercase(),
+            home: Some(home.to_path_buf()),
             remote: None,
         })
     }

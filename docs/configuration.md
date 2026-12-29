@@ -801,11 +801,13 @@ session. Esc returns from answer focus to the list. Ctrl+C acts on the foregroun
 same), and `fleet_new_worktree` starts it in a new git worktree at `.worktrees/talaria-<name>` on
 the branch `talaria/<name>`, cut from freshly fetched `origin`. Files listed in `.worktreeinclude`
 are copied into the tree, but folders listed there are links to the main checkout's, so edits in
-them are shared; uncommitted changes in the main checkout are not carried into the tree.
+them are shared; uncommitted changes in the main checkout are not carried into the tree. To start from
+another branch or a pull request, use [`--base`](guide.md#start-from-another-branch-or-a-pull-request) in a shell.
 `fleet_review` (`v`) on a fleet row, or `/changes` for the foreground session, opens a review of
 the session's folder: `review_scope` switches between uncommitted changes and the branch's
-commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage,
-`review_discard` discards one file on a second press, `review_commit` opens a message editor
+commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage
+([one hunk at a time](terminal-ui.md#stage-a-single-hunk) in the diff),
+`review_discard` discards one file, or one hunk, on a second press, `review_commit` opens a message editor
 (`commit_submit` commits, `commit_draft` asks the session's own model for a message),
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and
 `review_pull_request` opens a draft pull request with `gh`; `review_open_pr` opens it in the
@@ -865,6 +867,7 @@ no earlier folder, `/cd -` says there is no previous folder and moves nothing. L
 `/cd`, it checks the folder exists and is refused while a turn runs. `~` is your home,
 `~name` is refused, and a relative path starts from the session's folder. Talaria checks the
 folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+Tab [completes folder names](terminal-ui.md#folder-names-after-cd) after `/cd`.
 
 `/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
 through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with
@@ -1193,7 +1196,8 @@ jobs screen and the Learned tab, so the two pages together cover all 410.
 | `command` | string | empty | see the section above | empty |
 | `open_command` | string | empty | editor command with file and optional line arguments | `code --wait {file}` |
 
-`open_command` applies only to **E** in the changes screen. Leave it empty
+`open_command` applies only to **E** in the changes screen and to
+[`/instructions`](terminal-ui.md#instruction-files). Leave it empty
 to use the same editor as Ctrl+G. For `vi`, `vim`, `nvim`, `nano`, `emacs`,
 `micro`, `hx` and `kak`, Talaria adds a line argument such as `+42` before
 the absolute file path. Other editors receive just the path after their

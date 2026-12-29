@@ -2091,21 +2091,27 @@ impl Action {
             Self::FleetNewWorktree => "Create a background session in a worktree.",
             Self::AttentionNext => "Start with the oldest waiting background request.",
             Self::FleetReview => "Review the selected session’s changes.",
-            Self::ReviewUp => "Move the selection up.",
-            Self::ReviewDown => "Move the selection down.",
+            Self::ReviewUp => "Move the selection up; in the diff, to the previous hunk.",
+            Self::ReviewDown => "Move the selection down; in the diff, to the next hunk.",
             Self::ReviewTop => "Go to the first item.",
             Self::ReviewBottom => "Go to the last item.",
-            Self::ReviewShowDiff => "Show the selected file's diff in place of the list.",
+            Self::ReviewShowDiff => {
+                "Show the selected file's diff, where a single hunk can be chosen."
+            }
             Self::ReviewOpenFile => {
                 "Open the selected changed file in the editor at the next changed line and return to review."
             }
             Self::ReviewDiffPageUp => "Scroll the diff up one page.",
             Self::ReviewDiffPageDown => "Scroll the diff down one page.",
             Self::ReviewScope => "Switch between the Uncommitted and Branch scopes.",
-            Self::ReviewStage => "Stage or unstage the selected file.",
+            Self::ReviewStage => {
+                "Stage or unstage the selected file, or the chosen hunk in the diff."
+            }
             Self::ReviewStageAll => "Stage every file.",
             Self::ReviewUnstageAll => "Unstage every file.",
-            Self::ReviewDiscard => "Discard the selected file's changes, after a second press.",
+            Self::ReviewDiscard => {
+                "Discard the selected file's changes or the chosen hunk, after a second press."
+            }
             Self::ReviewCommit => "Open the commit message editor.",
             Self::ReviewPush => "Push the branch.",
             Self::ReviewPullRequest => "Open a draft pull request.",

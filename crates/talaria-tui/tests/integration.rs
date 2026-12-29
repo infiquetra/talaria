@@ -219,6 +219,8 @@ mod pager_replay;
 mod pager_search;
 #[path = "integration/pager_session_picker_escape.rs"]
 mod pager_session_picker_escape;
+#[path = "integration/pager_times.rs"]
+mod pager_times;
 #[path = "integration/palette_render.rs"]
 mod palette_render;
 #[path = "integration/permission_rules_view.rs"]
@@ -253,12 +255,18 @@ mod queue_keys;
 mod queue_preview;
 #[path = "integration/reasoning_label.rs"]
 mod reasoning_label;
+#[path = "integration/reopened_session.rs"]
+mod reopened_session;
 #[path = "integration/replay_commit.rs"]
 mod replay_commit;
 #[path = "integration/reply_commit.rs"]
 mod reply_commit;
 #[path = "integration/resize_anchor.rs"]
 mod resize_anchor;
+#[path = "integration/resize_reader.rs"]
+mod resize_reader;
+#[path = "integration/review_hunks_render.rs"]
+mod review_hunks_render;
 #[path = "integration/review_render.rs"]
 mod review_render;
 #[path = "integration/rewind_render.rs"]

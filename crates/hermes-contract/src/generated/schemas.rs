@@ -21106,7 +21106,11 @@ pub struct StoredTranscriptRow {
     pub row_kind: RowKind,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub text: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::overrides::deserialize_timestamp",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
     pub timestamp: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_call_id: ::std::option::Option<::std::string::String>,
@@ -22532,7 +22536,11 @@ pub struct TranscriptMessage {
     pub row_id: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub text: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::overrides::deserialize_timestamp",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
     pub timestamp: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_call_id: ::std::option::Option<::std::string::String>,

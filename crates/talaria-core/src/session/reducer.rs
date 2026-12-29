@@ -15,12 +15,16 @@ use serde_json::Value;
 
 /// Apply a live event with the elapsed milliseconds from the application clock.
 pub fn update_live(state: &mut SessionState, event: Event, now_ms: u64) -> Vec<Effect> {
-    apply(state, &event, Some(now_ms))
+    let effects = apply(state, &event, Some(now_ms));
+    state.times.over();
+    effects
 }
 
 /// Apply one event. Total: it does not panic on a well-typed [`Event`], and it reads no clock.
 pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
-    apply(state, &event, None)
+    let effects = apply(state, &event, None);
+    state.times.over();
+    effects
 }
 
 fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<Effect> {
@@ -176,6 +180,11 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
             crate::queue::flow::submit_failed(state, submission_id);
             Vec::new()
         }
+        Event::SubmitDropped { submission_id } => {
+            state.submissions.retain(|entry| &entry.id != submission_id);
+            crate::queue::flow::submit_failed(state, submission_id);
+            Vec::new()
+        }
         Event::Stop => {
             state.seal_read_run();
             interrupt(state, true)
@@ -325,6 +334,36 @@ pub(crate) fn submit(
         return Vec::new();
     }
     let placed = state.turn != TurnState::Running && state.submissions.is_empty();
+    note_submission(state, text, display, submission_id, attachments, placed);
+    vec![Effect::SendPrompt {
+        session_id: state.session_id.clone(),
+        text: text.to_owned(),
+        submission_id: submission_id.to_owned(),
+        attachments: attachments.to_vec(),
+    }]
+}
+
+/// Take over a submit whose user cell is on the screen already, after the session was read again
+/// from Hermes. The cell is added once more to this state only, and nothing is sent.
+pub fn restore_submit(
+    state: &mut SessionState,
+    text: &str,
+    display: &str,
+    submission_id: &str,
+    attachments: &[crate::attachments::Attachment],
+) {
+    note_submission(state, text, display, submission_id, attachments, true);
+    state.advance_prefix();
+}
+
+fn note_submission(
+    state: &mut SessionState,
+    text: &str,
+    display: &str,
+    submission_id: &str,
+    attachments: &[crate::attachments::Attachment],
+    placed: bool,
+) {
     let expanded_paste = expanded_paste(display, crate::hivecode::shown_text(text));
     if placed {
         state.user_with_paste(display.to_owned(), expanded_paste.clone());
@@ -351,12 +390,6 @@ pub(crate) fn submit(
         attachments: attachments.to_vec(),
         placed,
     });
-    vec![Effect::SendPrompt {
-        session_id: state.session_id.clone(),
-        text: text.to_owned(),
-        submission_id: submission_id.to_owned(),
-        attachments: attachments.to_vec(),
-    }]
 }
 
 fn expanded_paste(display: &str, user_text: &str) -> Option<std::sync::Arc<str>> {
@@ -510,7 +543,10 @@ fn session(
             crate::queue::flow::start_cell(state, admission, injected);
         }
         "message.delta" => match payload.get("text") {
-            Some(Value::Null) => state.seal_assistant(),
+            Some(Value::Null) => {
+                state.seal_assistant();
+                state.times.reply_over();
+            }
             Some(Value::String(text)) if !text.is_empty() => {
                 match state.turn {
                     TurnState::Idle => state.turn = TurnState::Running,
@@ -556,6 +592,7 @@ fn session(
                     state.seal_assistant();
                     add_assistant(state, text.to_owned(), true, true, false);
                 }
+                state.times.reply_over();
             }
         }
         "reasoning.delta" | "reasoning.available" => {
@@ -576,6 +613,7 @@ fn session(
                 return;
             }
             state.seal_assistant();
+            state.times.reply_over();
             if let Some(text) = payload["text"].as_str().filter(|text| !text.is_empty()) {
                 state.streamed();
                 state.had_reasoning = true;
@@ -614,7 +652,10 @@ fn session(
                 state.author_finished(payload);
             }
         }
-        "tool.start" | "tool.complete" => tool(state, name, payload),
+        "tool.start" | "tool.complete" => {
+            state.times.reply_over();
+            tool(state, name, payload);
+        }
         "tool.progress" => {
             if let Some(index) = payload["tool_id"]
                 .as_str()
@@ -949,8 +990,10 @@ fn add_assistant(
     if !sealed {
         state.assistant = Some(state.cells.len());
     }
+    let id = state.next_id();
+    state.times.note_reply(id);
     state.cells.push(Cell::Assistant(AssistantCell {
-        id: state.next_id(),
+        id,
         text,
         sealed,
         interim,

@@ -50,6 +50,14 @@ Other destinations depend on what you choose to do.
   signed-in `gh` to look up pull requests by repository and branch. A push or
   draft pull request can publish work. Avoid those actions and views to skip
   these requests.
+- **Post a review.** `talaria workflow post-review` uses `gh` to read the pull
+  request, its reviews and its changed files, and the name of your account.
+  After you type `yes` it sends the text it has shown you: the findings that AI
+  models wrote about your code, with file names, lines, the reviewed commit and
+  the id of the run. Everybody who can read the pull request can read them.
+  Nothing is posted without that `yes`, and no other command and no workflow
+  posts a review. See
+  [what it takes out](workflows/builtins.md#post-the-findings-on-a-pull-request).
 - **Use integrations.** Commands, external agents and configured helpers can
   contact their own services. A status command can run periodically. Leave
   unused helpers unconfigured. [Client voice](configuration.md#client-voice)
@@ -170,6 +178,13 @@ under `~/.talaria/editing/`, not in the shared folder for temporary files. The f
 the editor ends, also when it failed or when Talaria was closed. If Talaria was killed, the next visit
 to the tab removes it. Your editor can keep copies in places of its own, such as an undo file or a
 backup. When you copy a text, it goes to the clipboard of your terminal.
+
+### Instruction files
+
+Where your instruction files are is in no request log and no flight recording: the answer of Hermes is
+recorded with the name and the state of each file and without its path. The list of `/instructions`
+is recorded with the same names. While a question there shows a whole path, the screen is left out. What is
+in a file never passes through Talaria's screen or its recordings; your editor shows it.
 
 ### Conversations of other programs
 

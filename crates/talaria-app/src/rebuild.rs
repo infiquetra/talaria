@@ -14,7 +14,7 @@ use talaria_core::workspace::SessionFolder;
 use crate::app::{
     AppEffect, AppState, REFRESH_FAILED_NOTICE, REFRESHED_NOTICE, SESSION_GONE_NOTICE,
     TranscriptAction, automation_event, background_event, close_processes, models_input,
-    notice_lines, permissions, retained_key,
+    notice_lines, permissions, retained_key, session_owner_row, waiting,
 };
 use crate::launch::RESUME_HISTORY_CELLS;
 use crate::sessions::{OpenError, OpenedSession};
@@ -83,6 +83,7 @@ pub(crate) fn rebuild_after_rewind(
         fresh.state.carry_ticks_from(&old.state);
         fresh.state.queue.carry_waiting_from(&old.state.queue);
         fresh.carry_background_from(old);
+        fresh.state.carry_times_from(&old.state);
     }
     let shown: &[Cell] = old.as_ref().map_or(&[], |old| {
         &old.state.cells()[..state.committed_cells.min(old.state.cells().len())]
@@ -321,8 +322,22 @@ pub(crate) fn recovered(
     };
     let count = old.state.cells()[..shown].iter().filter(canonical).count();
     let canonical_cells: Vec<_> = old.state.cells().iter().filter(canonical).collect();
+    let owner = session_owner_row(state, &fresh.session_id);
     let mut effects = Vec::new();
-    if let Some(kept) = shown_prefix(&canonical_cells, count, fresh.state.cells()) {
+    // Hermes does not know the prompts that wait for it, though the screen may show them.
+    let waiting = waiting::shown_at_end(state, &owner, &old.state, &canonical_cells[..count]);
+    let kept = shown_prefix(&canonical_cells, count, fresh.state.cells()).or_else(|| {
+        (1..=waiting).find_map(|unsent| {
+            let kept = shown_prefix(&canonical_cells, count - unsent, fresh.state.cells())?;
+            if kept != fresh.state.cells().len() {
+                return None;
+            }
+            waiting::carry_shown(state, &owner, &old.state, unsent, &mut fresh.state);
+            Some(kept + unsent)
+        })
+    });
+    fresh.state.carry_times_from(&old.state);
+    if let Some(kept) = kept {
         state.committed_cells = kept;
     } else {
         let cells = fresh.state.cells();
@@ -403,6 +418,7 @@ pub(crate) fn recovered(
         },
     ));
     effects.push(notice_lines(REFRESHED_NOTICE));
+    waiting::attached(state, &session_id);
     effects
 }
 
@@ -418,6 +434,7 @@ pub(crate) fn recover_retained(
     let mut fresh = match result {
         Ok(fresh) => fresh,
         Err(OpenError::NotFound) => {
+            waiting::session_gone(state, &key);
             state.retained_sessions.remove(&key);
             return Vec::new();
         }
@@ -432,6 +449,7 @@ pub(crate) fn recover_retained(
     fresh.state.carry_ticks_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
+    fresh.state.carry_times_from(&old.state);
     fresh.state.queue.observe_time(now_ms);
     let mut effects = vec![AppEffect::Resync {
         session_id: fresh.session_id.clone(),
@@ -452,6 +470,7 @@ pub(crate) fn recover_retained(
         session_id,
         BackgroundEvent::Attached { now_ms },
     ));
+    waiting::attached(state, session_id);
     effects
 }
 

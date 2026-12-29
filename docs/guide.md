@@ -70,9 +70,20 @@ Shift+X ends the selected session and Shift+A archives it, each after one questi
 
 Use the [keybinding reference](keybindings.md) for composer editing, approvals and question cards. The transcript shows tool calls and diffs. Queue prompts behind a running turn, steer it when available, stop it by tapping Esc twice (holding it alone does nothing, and Ctrl+C stops it at once), and use rewind to return to an earlier checkpoint. Use the model picker for the current session, `@` mentions for files, `!` for shell commands, and the transcript pager to search earlier output. Inspect commands before confirming an approval. The status line says whether Hermes asks at all, and [follows a change made somewhere else](terminal-ui.md#when-approvals-change-somewhere-else). `/copy` copies the newest finished assistant reply, and `/copy N` copies the Nth newest, with 1 being the newest. `/copy link` copies the newest sign-in link and the newest sign-in code.
 
-Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it. A search such as `/bell` also finds [settings of Hermes](terminal-ui.md#settings-in-the-slash-list), below the commands.
+Type `/` to see every command: Talaria's first, with the ones you run most at the top, then Hermes's. `/help` opens Talaria's keys and commands, also on F3. `/help hermes` shows Hermes's own command list, and `/help` with any other word, such as `/help skills`, goes to Hermes as you typed it. A command that this gateway does not run stands [at the end of its group](terminal-ui.md#commands-that-this-gateway-does-not-run). A search such as `/bell` also finds [settings of Hermes](terminal-ui.md#settings-in-the-slash-list), below the commands.
 
 To use a skill in the middle of a prompt, type `/` and its first letters there, and press Tab when the list shows it: `rewrite this page with /humanizer`. Hermes then gets [the text of the skill with your prompt](terminal-ui.md#a-skill-inside-a-prompt). Enter always sends what you have typed.
+
+### When Hermes restarts
+
+You can go on typing while Hermes restarts. A prompt that Hermes can't take now stays above the input box, marked "waits for Hermes to come back". Talaria sends it once when its session is connected again, with its pictures and pastes. Several prompts go one after the other, in the order you typed them. Up to ten can wait.
+
+- **It belongs to its session.** If you switch to another session meanwhile, the prompt still goes to the one you typed it for.
+- **Esc takes it back.** The newest prompt goes into the empty input box, where you can change it, and it isn't sent. If something else is in the box, send or clear that first. The key that selects a queued prompt, Alt+Up, does the same.
+- **After two minutes it comes back by itself.** One line says so, and nothing is sent later. A prompt that comes back after it goes below it, as long as you leave what is there as it is. If you have typed something else, the prompt goes into the prompt history instead: press Up in the empty box to get it. The same happens when you quit Talaria. If you don't keep a [prompt history](configuration.md), the last lines on the screen have the text.
+- **A prompt never runs twice.** Sometimes the connection breaks before Hermes confirms a prompt. It then waits too, and Talaria asks Hermes about that very prompt. Until Hermes has answered you can't take it back, because it may have run already.
+
+Commands that start with `/` are not repeated, because they can mean something else a minute later. The line goes back into the empty input box, and that is true for Talaria's own commands that need Hermes too, such as `/undo` and `/branch`. A picture that you paste while Hermes is away is not taken, and a line says so.
 
 ### What Hermes has learned
 
@@ -125,6 +136,34 @@ for, Hermes refused it, or the session Hermes did not confirm was closed again.
 When the launch ends before Hermes has answered (a quit, a signal or a dropped
 connection), Hermes may have created a session in the worktree, so Talaria
 keeps it and prints the command that removes it.
+
+### Start from another branch or a pull request
+
+`--base` starts the worktree somewhere else than at the default branch. It needs `-w`:
+
+```bash
+talaria -w --base release-2
+talaria -w --base '#123'
+talaria --bg "Review this pull request" -w --base https://github.com/acme/app/pull/123
+```
+
+A branch is fetched from `origin` first. If `origin` has no branch of that name, nothing is made. If
+`origin` can't be reached, the worktree starts at the copy from the last fetch, and a warning says so.
+What the worktree holds beyond its base, which Talaria prints when you quit, is counted from this
+branch or pull request.
+
+A pull request is somebody else's code. Talaria starts at its newest commit, on a new branch
+`talaria/<name>` that follows nothing, and says two things: the instruction files in that code steer the
+agent, and nothing from `.worktreeinclude` was brought in, because that is often keys and links into
+your own checkout. Your Git hooks don't run while the worktree is made. An address must be of the
+repository that `origin` points to. No `gh` is needed.
+
+Two notices can follow. Submodules are empty in a new worktree, and the notice gives the command that fills
+them. If the profile runs its commands in another place (`ssh`, a cloud sandbox, or Docker without
+`terminal.docker_mount_cwd_to_workspace`), they do not reach the worktree on your disk, and Talaria says
+so before you write the first prompt. The session opens all the same.
+
+### What a worktree shares with your checkout
 
 A worktree is not a sandbox. A file listed in `.worktreeinclude` is copied into
 the worktree, but a folder listed there is shared with the main checkout by a
@@ -280,6 +319,11 @@ For a regression test, run `talaria flight to-fixture --last --around-error --ou
 | talaria: the gateway never discovered a profile named <name> | The requested profile is not served. | Check its name and gateway configuration. |
 | `talaria: no earlier session found for this folder.` | Continue found no session for this folder. | Start a session or choose one with resume. |
 | `Talaria could not read ~/.talaria/config.toml (line <line>, column <column>): <message>. Using the default settings.` | The file has a syntax error; defaults are used. | Fix the line and restart. |
+| `<prompt> · waits for Hermes to come back` | Hermes is away. The prompt is sent once when its session is connected again. | [Wait, or press Esc to take it back.](#when-hermes-restarts) |
+| `<prompt> · waits for Hermes to confirm it` | The connection broke before Hermes confirmed the prompt. | Wait. Talaria asks Hermes about it. |
+| `Hermes did not come back within two minutes, so this prompt was not sent.` | The prompt is in the input box, or in the prompt history when something else is in the box. | Check Hermes, then send it again. |
+| `Hermes did not confirm this prompt, so it may have run: <prompt>` | Hermes stayed away after the prompt was sent. | Look at the conversation first. Up in the empty input box brings the prompt back. |
+| `not_connected` or `runtime_draining`, for example in the answer to a reply in `/fleet` or to an approval | `not_connected`: there is no connection to Hermes. `runtime_draining`: Hermes is stopping or restarting and takes nothing new. What you sent did not run. | Wait until the status line no longer says `reconnecting…`. Then send the reply again, or answer the approval again if it is still open. |
 | `Hermes does not know /<name>. Type / to see the commands you can use.` | The slash command is not available. | Type `/` to see the palette. |
 | FAIL  Profiles        the gateway never discovered a profile named <name> | The doctor found the gateway, but the profile is not served. | `Fix: Create the profile, or check the name with hermes profile list.` |
 

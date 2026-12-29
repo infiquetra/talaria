@@ -102,6 +102,8 @@ mod print_args;
 mod print_process;
 #[path = "integration/profiles_cmd.rs"]
 mod profiles_cmd;
+#[path = "integration/prompt_waits.rs"]
+mod prompt_waits;
 #[path = "integration/remote_cli.rs"]
 mod remote_cli;
 #[path = "integration/reply_scrollback.rs"]
@@ -152,6 +154,8 @@ mod workflow_join_search;
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]
 mod workflow_live;
+#[path = "integration/workflow_post_review.rs"]
+mod workflow_post_review;
 #[path = "integration/workflow_questions.rs"]
 mod workflow_questions;
 #[path = "integration/workflow_skill_cli.rs"]

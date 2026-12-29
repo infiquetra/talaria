@@ -1,5 +1,6 @@
 //! The connection one launch uses, then closes.
 
+use std::path::Path;
 use std::time::Duration;
 
 use hermes_client::liveness::LinkEvent;
@@ -91,6 +92,14 @@ impl LaunchConn {
                 parameters: open.describe.session_create.parameters.clone(),
             },
             Self::Link(link) => link.describe(),
+        }
+    }
+
+    /// The Hermes home of a gateway on this machine.
+    pub(crate) fn home(&self) -> Option<&Path> {
+        match self {
+            Self::Opened(open) => open.home.as_deref(),
+            Self::Link(link) => Some(link.home()),
         }
     }
 

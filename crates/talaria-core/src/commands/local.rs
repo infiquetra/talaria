@@ -52,6 +52,8 @@ pub enum LocalAction {
     Diff,
     /// Show what fills the context window.
     Context,
+    /// List the instruction files of the session and open one in the editor.
+    Instructions,
     /// Compact the conversation to free the window.
     Compact,
     /// Show the session's tokens, calls and cost.
@@ -244,6 +246,15 @@ const BUILTIN: &[LocalCommand] = &[
         args_hint: "",
         takes_argument: false,
         action: LocalAction::Context,
+        tag: "talaria",
+    },
+    LocalCommand {
+        name: "instructions",
+        aliases: &[],
+        summary: "List the instruction files Hermes read, and edit one",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::Instructions,
         tag: "talaria",
     },
     LocalCommand {
@@ -745,6 +756,7 @@ const LISTED: &[&str] = &[
     "connectors",
     "messaging",
     "handoff",
+    "instructions",
     "memory-settings",
     "cron",
     "kanban",
@@ -864,6 +876,14 @@ pub fn forwarded_to_hermes(line: &str) -> Option<String> {
     } else {
         typed.to_owned()
     })
+}
+
+/// Find any command of Talaria by name or alias, also those that [`lookup`] leaves to
+/// [`LocalCommandTable`]. The slash is optional.
+#[must_use]
+pub fn builtin(name: &str) -> Option<&'static LocalCommand> {
+    let key = name.strip_prefix('/').unwrap_or(name).to_lowercase();
+    builtin_commands().find(|command| command.answers_to(&key))
 }
 
 /// Find a local command by name or alias, without the leading slash.

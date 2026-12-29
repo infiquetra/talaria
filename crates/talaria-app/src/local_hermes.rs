@@ -365,7 +365,13 @@ mod tests {
     ];
 
     /// Where one of them stands outside this file, how often, and why it may.
-    const KNOWN: [(&str, &str, usize, &str); 21] = [
+    const KNOWN: [(&str, &str, usize, &str); 22] = [
+        (
+            "worktree/place.rs",
+            "of_this_computer(",
+            1,
+            "a session that just opened in a new worktree",
+        ),
         // A client of a service: its tickets come from `LocalGateway::minters`, or from
         // `LocalHermes::no_minters`.
         ("settings.rs", "RestClient::new(", 2, "tickets of the gate"),

@@ -7,11 +7,13 @@
 mod doc;
 mod render;
 mod search;
+mod times;
 pub use render::{TranscriptBody, TranscriptEntry, draw_transcript_body};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
+use talaria_core::local_zone::day_text;
 use talaria_core::session::Cell;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -22,8 +24,11 @@ pub use render::{
     Details, PagerCellLines, PagerTheme, ThemedPagerCellLines, format_duration_fallback,
 };
 pub use search::{Match, Query, SearchIndex, cell_search_text, find_all, fold, highlight_line};
+pub use times::PagerTimes;
 
 use doc::Document;
+use render::PaintedRow;
+use times::RowLayout;
 
 /// The renderer the pager uses for its own line counts.
 static PLAIN: PlainCellLines = PlainCellLines;
@@ -53,6 +58,9 @@ const DISCONNECTED_BANNER: &str =
 /// The banner shown when Hermes left older history out of the resume.
 const TRUNCATED_BANNER: &str =
     "Older summarized history was left out by Hermes to keep the resume reply small.";
+
+/// The columns of a title that a date in the header never takes.
+const DATED_TITLE: usize = 16;
 
 /// The most characters one search query may hold.
 const QUERY_LIMIT: usize = 256;
@@ -85,6 +93,8 @@ pub struct PagerContext<'a> {
     pub connection: ConnectionBanner,
     /// Older summarized history was left out of the resume.
     pub history_truncated: bool,
+    /// When the messages were said. Without it no time and no date is shown.
+    pub times: Option<PagerTimes<'a>>,
 }
 
 impl<'a> PagerContext<'a> {
@@ -95,6 +105,17 @@ impl<'a> PagerContext<'a> {
         'a: 'b,
     {
         PagerContext { cells, ..self }
+    }
+
+    /// The same facts with the times of the messages.
+    #[must_use]
+    pub fn with_times(self, times: Option<PagerTimes<'a>>) -> Self {
+        Self { times, ..self }
+    }
+
+    /// How the rows of one cell are laid out on a screen of this width.
+    fn layout(&self, index: usize, width: u16, views: &ViewStyles) -> RowLayout {
+        RowLayout::of(self.times, self.cells, index, width, views.active())
     }
 
     /// Metadata and heartbeat events can request a refresh without adding any output.
@@ -532,9 +553,10 @@ impl Pager {
         // A following view sits at the end of the session, whatever size the screen is now.
         if self.follow {
             let own = self.internal_render(render);
+            let layout = |index| ctx.layout(index, cols, &self.views);
             let (cell, line) =
                 self.doc
-                    .rendered_bottom_snap(ctx.cells, body, cols, self.details, render, &own);
+                    .rendered_bottom_snap(ctx.cells, body, layout, self.details, render, &own);
             self.cell_index = cell;
             self.line_in_cell = line;
         } else if self.locate_match {
@@ -544,7 +566,14 @@ impl Pager {
             let own = self.internal_render(render);
             let len = self
                 .doc
-                .cell_lines(cell, self.cell_index, cols, self.details, render, &own)
+                .cell_lines(
+                    cell,
+                    self.cell_index,
+                    ctx.layout(self.cell_index, cols, &self.views),
+                    self.details,
+                    render,
+                    &own,
+                )
                 .len();
             self.line_in_cell = self.line_in_cell.min(len.saturating_sub(1));
         }
@@ -603,9 +632,24 @@ impl Pager {
             sanitized_title.as_ref()
         };
         let count = format!(" · {} cells", ctx.cells.len());
-        let mut left = format!(" Transcript · {title}{count}");
+        let head = " Transcript · ";
+        let mut left = format!("{head}{title}{count}");
+        if let Some(date) = self
+            .day_at_top(ctx)
+            .map(|day| format!(" · {}", day_text(day)))
+        {
+            // The footer counts the cells too, so the count gives way to the date.
+            let count = if left.width() + date.width() <= avail {
+                count.as_str()
+            } else {
+                ""
+            };
+            let room = avail.saturating_sub(head.width() + count.width() + date.width());
+            if room >= title.width().min(DATED_TITLE) {
+                left = format!("{head}{}{count}{date}", fit(title, room));
+            }
+        }
         if left.width() > avail {
-            let head = " Transcript · ";
             let room = avail.saturating_sub(head.width());
             left = format!("{}{}{}", head, fit(title, room), count);
             if left.width() > avail {
@@ -618,6 +662,19 @@ impl Pager {
                 .width
                 .saturating_sub(u16::try_from(right_width).unwrap_or(0));
         buf.set_stringn(right_x, area.y, right, right_width, theme.header);
+    }
+
+    /// The day of the message at the top, unless its date is in view.
+    fn day_at_top(&self, ctx: &PagerContext<'_>) -> Option<i64> {
+        let times = ctx.times?;
+        if ctx.cells.len() > self.cell_index
+            && ctx
+                .layout(self.cell_index, self.cols, &self.views)
+                .shows_date_from(self.line_in_cell)
+        {
+            return None;
+        }
+        times.day_before(ctx.cells, self.cell_index + 1)
     }
 
     /// The body: the cells from the anchor down.
@@ -635,6 +692,7 @@ impl Pager {
             .and_then(|index| self.matches.get(index))
             .copied();
         let matches = &self.matches;
+        let time_style = self.views.inline(t::TRANSCRIPT_TIMESTAMP, theme.dim);
         let entries = ctx.cells.iter().map(TranscriptEntry::Cell);
         let mut cached: Option<CachedCellHits> = None;
         render::draw_rows(
@@ -648,7 +706,19 @@ impl Pager {
                 anchor: (self.cell_index, self.line_in_cell),
             },
             &self.views,
+            |index| ctx.layout(index, area.width, &self.views),
             |cell, line, lines| {
+                let layout = match &cached {
+                    Some(paint) if paint.cell == cell => paint.layout,
+                    _ => ctx.layout(cell, area.width, &self.views),
+                };
+                if let Some(date) = layout.date_line(line, area.width, time_style) {
+                    return PaintedRow {
+                        line: date,
+                        gutter: None,
+                        beside: None,
+                    };
+                }
                 let refresh = cached.as_ref().is_none_or(|paint| paint.cell != cell);
                 if refresh {
                     let mut occurrence = None;
@@ -689,6 +759,7 @@ impl Pager {
                     }
                     cached = Some(CachedCellHits {
                         cell,
+                        layout,
                         occurrence,
                         gutter,
                         user_hits,
@@ -716,8 +787,15 @@ impl Pager {
                     }
                     (None, _) => lines[line].clone(),
                 };
-                let gutter = (paint.gutter && line == 0).then_some(theme.gutter_mark);
-                (painted, gutter)
+                let is_marked = paint.gutter && line == layout.mark_row();
+                PaintedRow {
+                    line: painted,
+                    gutter: is_marked.then_some(theme.gutter_mark),
+                    beside: ctx
+                        .times
+                        .and_then(|times| layout.clock(line, times.zone))
+                        .map(|clock| (clock, time_style)),
+                }
             },
         );
     }
@@ -1065,7 +1143,7 @@ impl Pager {
         let lines = self.doc.cell_lines(
             cell,
             found.cell_index,
-            self.cols,
+            ctx.layout(found.cell_index, self.cols, &self.views),
             self.details,
             render,
             &own,
@@ -1281,7 +1359,14 @@ impl Pager {
         };
         let own = self.internal_render(render);
         self.doc
-            .cell_lines(current, cell, self.cols, self.details, render, &own)
+            .cell_lines(
+                current,
+                cell,
+                ctx.layout(cell, self.cols, &self.views),
+                self.details,
+                render,
+                &own,
+            )
             .len()
     }
 
@@ -1289,8 +1374,9 @@ impl Pager {
     fn bottom_snap(&mut self, ctx: &PagerContext<'_>, render: &dyn CellLines) -> (usize, usize) {
         let height = self.body_height(ctx);
         let own = self.internal_render(render);
+        let layout = |index| ctx.layout(index, self.cols, &self.views);
         self.doc
-            .rendered_bottom_snap(ctx.cells, height, self.cols, self.details, render, &own)
+            .rendered_bottom_snap(ctx.cells, height, layout, self.details, render, &own)
     }
 
     /// Move the view to the end of the session.
@@ -1304,8 +1390,9 @@ impl Pager {
     fn document_fits(&mut self, ctx: &PagerContext<'_>, render: &dyn CellLines) -> bool {
         let height = self.body_height(ctx);
         let own = self.internal_render(render);
+        let layout = |index| ctx.layout(index, self.cols, &self.views);
         self.doc
-            .rendered_bottom_snap(ctx.cells, height, self.cols, self.details, render, &own)
+            .rendered_bottom_snap(ctx.cells, height, layout, self.details, render, &own)
             == (0, 0)
     }
 
@@ -1337,6 +1424,7 @@ impl Pager {
 /// Highlight data for one cell. The body recomputes it only when the cell changes.
 struct CachedCellHits {
     cell: usize,
+    layout: RowLayout,
     occurrence: Option<(usize, usize)>,
     gutter: bool,
     user_hits: Option<UserMatchPositions>,

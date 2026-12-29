@@ -375,7 +375,7 @@ fn list_and_diff_120x40() {
     let text = contents(&render(&state.view(), 120, 40));
     assert!(
         text.contains(
-            "Discard changes to notes.txt? Press X again to discard; any other key cancels."
+            "Discard all changes to notes.txt, the staged ones too? Press X again to discard; any other key cancels."
         ),
         "the discard question names the path: {text}"
     );

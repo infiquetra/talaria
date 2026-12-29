@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
+use talaria_core::local_zone::LocalZone;
 use talaria_core::session::ToolStatus;
 use talaria_tui::history::PlainCellLines;
-use talaria_tui::pager::{Details, Pager, PagerAction, PagerCellLines, SearchIndex, SearchInput};
+use talaria_tui::pager::{
+    Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerTimes, SearchIndex, SearchInput,
+};
 
 #[path = "../tests/pager_support.rs"]
 mod support;
@@ -39,6 +42,8 @@ fn main() {
     );
     let cells = document(false);
     let wide = document(true);
+    let stored = stored_document();
+    let zone = LocalZone::from_rule("EST5EDT,M3.2.0,M11.1.0").expect("a rule");
     let rows = vec![
         open_row("open plus first frame", &cells, OPEN_MAX),
         open_row(
@@ -46,7 +51,21 @@ fn main() {
             &wide,
             OPEN_MAX,
         ),
-        move_row(&cells),
+        move_row(
+            "line, page, half-page, top and bottom moves",
+            &context(&cells),
+        ),
+        move_row(
+            "the same moves in a stored session of 4000 messages",
+            &context(stored.cells()),
+        ),
+        move_row(
+            "the same moves with a time beside each message",
+            &context(stored.cells()).with_times(Some(PagerTimes {
+                times: stored.times(),
+                zone: &zone,
+            })),
+        ),
         search_row(&cells),
         idle_row(&cells),
     ];
@@ -116,6 +135,25 @@ fn document(with_tail: bool) -> Vec<talaria_core::session::Cell> {
     cells
 }
 
+/// The same conversation as Hermes stores it, a turn every ten minutes.
+fn stored_document() -> talaria_core::session::SessionState {
+    let texts: Vec<(String, String)> = (0..2000)
+        .map(|turn| (format!("Question {turn}: please check it."), template(turn)))
+        .collect();
+    let rows: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .flat_map(|(turn, (prompt, reply))| {
+            let at = 1_797_000_000.0 + turn as f64 * 600.0;
+            [
+                ("user", prompt.as_str(), Some(at)),
+                ("assistant", reply.as_str(), Some(at + 60.0)),
+            ]
+        })
+        .collect();
+    support::stored_session(&rows)
+}
+
 fn template(turn: usize) -> String {
     let mut text = format!("# Module {turn}\n\n- one\n- two\n- three\n- four\n- five\n\n```\n");
     for _ in 0..8 {
@@ -142,10 +180,9 @@ fn open_row(name: &'static str, cells: &[talaria_core::session::Cell], budget: D
     finish(name, &samples, budget, budget, "max <= 50 ms")
 }
 
-fn move_row(cells: &[talaria_core::session::Cell]) -> Row {
-    let ctx = context(cells);
+fn move_row(name: &'static str, ctx: &PagerContext<'_>) -> Row {
     let mut index = SearchIndex::new();
-    let mut pager = Pager::open(&ctx, COLS, ROWS, &mut index);
+    let mut pager = Pager::open(ctx, COLS, ROWS, &mut index);
     let actions = [
         PagerAction::LineUp,
         PagerAction::PageDown,
@@ -157,12 +194,12 @@ fn move_row(cells: &[talaria_core::session::Cell]) -> Row {
     for step in 0..1000 {
         let action = actions[step % actions.len()];
         let started = Instant::now();
-        let _ = pager.handle_action(action, &ctx, &mut index);
-        draw(&mut pager, &ctx);
+        let _ = pager.handle_action(action, ctx, &mut index);
+        draw(&mut pager, ctx);
         samples.push(started.elapsed());
     }
     finish(
-        "line, page, half-page, top and bottom moves",
+        name,
         &samples,
         MOVE_P95,
         MOVE_MAX,

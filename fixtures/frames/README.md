@@ -4,7 +4,7 @@ Small recorded frame fixtures will live here. P1-04 owns this folder; see the [r
 credential references, account labels, local paths, and other private values must be removed
 before committing it; replay and privacy tests verify the fixture.
 
-The inventory contains 35 JSONL fixtures. Journal fixtures use the workflow journal reader; the other fixtures use the gateway frame replay reader.
+The inventory contains 36 JSONL fixtures. Journal fixtures use the workflow journal reader; the other fixtures use the gateway frame replay reader.
 
 | Fixture | Reader |
 | --- | --- |
@@ -14,6 +14,7 @@ The inventory contains 35 JSONL fixtures. Journal fixtures use the workflow jour
 | [bg-launch.jsonl](bg-launch.jsonl) | Gateway frame replay |
 | [clarification.jsonl](clarification.jsonl) | Gateway frame replay |
 | [context-compaction.jsonl](context-compaction.jsonl) | Gateway frame replay |
+| [edit-and-resume.jsonl](edit-and-resume.jsonl) | Gateway frame replay |
 | [fleet-peek.jsonl](fleet-peek.jsonl) | Gateway frame replay |
 | [fleet-registry.jsonl](fleet-registry.jsonl) | Gateway frame replay |
 | [hermes-commands.jsonl](hermes-commands.jsonl) | Gateway frame replay |

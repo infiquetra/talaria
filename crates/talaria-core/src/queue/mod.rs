@@ -8,6 +8,7 @@ mod intents;
 pub mod notices;
 pub mod reorder;
 mod skills;
+pub mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -84,6 +85,18 @@ fn shown_row(row: &QueuedRow) -> QueuedRow {
         text: crate::hivecode::shown_text(&row.text).to_owned(),
         ..row.clone()
     }
+}
+
+/// Who sent each row, as the program named itself. A row of an automation has its own mark.
+fn senders(pending: &[CanonicalPendingAdmission]) -> BTreeMap<AdmissionId, String> {
+    pending
+        .iter()
+        .filter(|row| row.automation != Some(true) && row.display_kind.is_none())
+        .filter_map(|row| {
+            let name = row.client.as_ref()?.name.trim();
+            (!name.is_empty()).then(|| (AdmissionId(row.admission_id.clone()), name.to_owned()))
+        })
+        .collect()
 }
 
 /// How long to wait for a fanout after a lost queue reply.
@@ -200,6 +213,8 @@ pub struct QueueState {
     /// Prompts that wait for the text of their skills before they are sent.
     preparing: usize,
     waiting_since: BTreeMap<AdmissionId, WaitingSince>,
+    /// The program that sent a row, by the name it gave itself.
+    sent_by: BTreeMap<AdmissionId, String>,
     now_ms: u64,
 }
 
@@ -298,6 +313,7 @@ impl QueueState {
         last_sequence: u64,
     ) {
         self.rows = sorted_rows(pending);
+        self.sent_by = senders(pending);
         self.sync_waiting(true);
         self.generation_fence = Some((authority_epoch, execution_generation));
         self.seq_fence = Some((replay_epoch.to_string(), last_sequence));
@@ -343,6 +359,7 @@ impl QueueState {
 
         let counted_before = self.counted_ids();
         let previous = std::mem::replace(&mut self.rows, sorted_rows(pending));
+        self.sent_by = senders(pending);
         self.sync_waiting(false);
         for row in &self.rows {
             if row.status == RowStatus::Started && !row.steering {
@@ -447,6 +464,7 @@ impl QueueState {
             .and_then(|id| rows.iter().position(|row| row.admission_id == *id));
         QueueView {
             waiting_ages: self.waiting_ages(),
+            sent_by: self.sent_by.clone(),
             steering: self
                 .rows
                 .iter()
@@ -790,6 +808,8 @@ pub struct MovePlan {
 pub struct QueueView {
     /// Observed waiting ages of at least one minute, keyed by admission id.
     pub waiting_ages: BTreeMap<AdmissionId, WaitingAge>,
+    /// The program that sent a row, by the name it gave itself. No row of an automation.
+    pub sent_by: BTreeMap<AdmissionId, String>,
     /// Counted rows, in sequence order.
     pub rows: Vec<QueuedRow>,
     /// Steering rows. The newest is last.
@@ -804,6 +824,18 @@ pub struct QueueView {
     pub editing: Option<(usize, usize)>,
     /// Own submits still waiting for a lost reply to be settled.
     pub sending: usize,
+}
+
+impl QueueView {
+    /// Name no program at the rows of this window. Every Talaria gives itself the same name, so
+    /// only the start of the submission id tells its rows from those of another window.
+    pub fn leave_out_own(&mut self, id_start: &str) {
+        for row in &self.rows {
+            if row.input_id.0.starts_with(id_start) {
+                self.sent_by.remove(&row.admission_id);
+            }
+        }
+    }
 }
 
 /// A key or command aimed at the queue.

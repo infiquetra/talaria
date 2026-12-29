@@ -102,9 +102,11 @@ impl OpenedSession {
             snapshot.stored_session_id.clone()
         };
         let subscription_id = snapshot.subscription_id.clone();
+        // The core extracts the startup report before consuming snapshot.info.
+        let mut state = SessionState::from_snapshot(snapshot);
+        state.forget_times_after(crate::app::latest_stored_ms());
         Self {
-            // The core extracts the startup report before consuming snapshot.info.
-            state: SessionState::from_snapshot(snapshot),
+            state,
             session_id,
             stored_session_id,
             subscription_id,
@@ -848,7 +850,13 @@ pub fn submit_frame(
 /// `talaria-<launch id>-<n>`, `n` counting from 1 within a launch.
 #[must_use]
 pub fn submission_id(launch_id: &str, n: u64) -> String {
-    format!("talaria-{launch_id}-{n}")
+    format!("{}{n}", submission_ids_of(launch_id))
+}
+
+/// How every submission id of this launch starts.
+#[must_use]
+pub fn submission_ids_of(launch_id: &str) -> String {
+    format!("talaria-{launch_id}-")
 }
 
 /// Point an `approval.cancelled` broadcast at the session named in its payload.

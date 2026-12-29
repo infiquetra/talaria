@@ -649,6 +649,104 @@ fn bg_worktree_is_unchanged() {
     assert_eq!(gateway.requests("session.create").len(), 1);
 }
 
+/// Put one commit on `origin` under `reference`.
+fn publish(repo: &GitRepo, reference: &str) -> String {
+    let other = repo.path().join("other");
+    repo.ok(&other, &["push", "origin", &format!("HEAD:{reference}")]);
+    repo.ok(&other, &["rev-parse", "HEAD"])
+}
+
+/// The gateway says that the commands of a new session run at `place`.
+fn runs_at(gateway: &StandaloneGateway, place: &str) {
+    let mut snapshot = gateway::recorded_create_snapshot();
+    snapshot["info"]["terminal_backend"] = serde_json::json!(place);
+    gateway.set_create_template(snapshot);
+}
+
+#[test]
+fn a_background_session_starts_from_a_pull_request_and_says_what_that_means() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    runs_at(&gateway, "ssh");
+    let repo = GitRepo::new();
+    let head = publish(&repo, "refs/pull/7/head");
+    std::fs::write(repo.repo.join(".env"), "KEY=1").expect("a file");
+    std::fs::write(repo.repo.join(".worktreeinclude"), ".env\n").expect("a list");
+    let start = |base: &str, prompt: &str| {
+        let mut command = talaria(
+            &[
+                "--bg",
+                "-w",
+                "--base",
+                base,
+                "--name",
+                "fix",
+                "--profile",
+                "fixture",
+                prompt,
+            ],
+            home.path(),
+        );
+        command.current_dir(&repo.repo);
+        let output = support::captured(command, Duration::from_secs(20));
+        let text = [&output.stdout[..], &output.stderr[..]].concat();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    let (code, text) = start("#8", "hello");
+    assert_eq!(code, Some(4), "{text}");
+    assert!(text.contains("could not fetch pull request #8"), "{text}");
+    assert!(tree_names(&repo).is_empty(), "{:?}", tree_names(&repo));
+    assert!(gateway.requests("session.create").is_empty());
+
+    let (code, text) = start("#7", "hello");
+    assert_eq!(code, Some(0), "{text}");
+    let tree = repo.repo.join(".worktrees/talaria-fix");
+    assert_eq!(repo.ok(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(!tree.join(".env").exists());
+    for part in [
+        "branch talaria/fix from pull request #7",
+        "somebody else's code",
+        "instruction files steer the agent",
+        "over ssh and do not reach this worktree",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+}
+
+#[test]
+fn an_interactive_session_names_the_pull_request_and_the_place_of_its_commands() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    runs_at(&gateway, "docker");
+    let repo = GitRepo::new();
+    publish(&repo, "refs/pull/7/head");
+    let mut terminal = interactive_worktree(home.path(), &repo, &["--name", "fix", "--base", "#7"]);
+    for part in [
+        "with somebody else's code from pull request #7.",
+        "in a Docker container and may not reach this worktree",
+        "terminal.docker_mount_cwd_to_workspace",
+    ] {
+        assert!(
+            terminal.wait_for_text(part, Duration::from_secs(20)),
+            "{part}:\n{}",
+            terminal.screen_text()
+        );
+    }
+    terminal.type_line("/quit");
+    let screen = terminal.finish(Duration::from_secs(10));
+    assert!(
+        screen
+            .text
+            .contains("no commits that pull request #7 does not have"),
+        "{}",
+        screen.text
+    );
+}
+
 #[test]
 fn worktree_alone_opens_an_interactive_session_in_a_new_tree() {
     let home = tempfile::tempdir().expect("home");

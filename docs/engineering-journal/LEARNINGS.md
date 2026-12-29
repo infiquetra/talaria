@@ -45,6 +45,115 @@ comes back as an ordinary answer.
 **Generalizable rule.** When two sources tell of one event, decide which one speaks and let the other wait for it. Don't rely on
 the order that the clock usually gives.
 
+## 2026-12-29 — Hermes stores the beginning of a turn for a prompt and the end for a reply
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, a scripted model that takes 104 seconds for one reply. The prompt was sent at 16:08:50. Live,
+Talaria showed 16:08 for both. After a restart of Hermes, and after a switch to another session and back, it still showed 16:08 for the reply.
+A new start of Talaria showed 16:08 for the prompt and 16:10 for the reply, which is what Hermes had stored.
+
+**Mechanism.** The row of a prompt is written when its turn begins, the row of a reply when the reply is complete. A live event carries no
+time at all. A client that takes over the stored times when it reads a session again moves each reply by the length of its turn, and one that
+takes the time of the reading moves everything to now.
+
+**Generalizable rule.** Before you show a time of another program, find out which moment it names, and keep the one that you saw yourself.
+
+## 2026-12-29 — A recording that asks in another way than the program shows another answer
+
+**Evidence.** The first recording of `session.resume` asked with the session id only. Its tool row had `tool_name` and no `name`, no arguments and
+no `display_messages`, so the reopened edit was drawn without a name and without its change. Talaria itself, against the same Hermes, drew
+it right. With `display_projection: true`, which Talaria always sends, the recorded row has `name`, `args`, `context` and `content`, and
+`a_reopened_session_looks_like_the_live_one_except_for_these_differences` finds the same change in both views.
+
+**Mechanism.** Hermes prepares rows for a screen only when the request asks for them. Without that it sends the rows of the model.
+
+**Generalizable rule.** Copy the parameters of a recorded request from the code that sends it, and not from the shortest call that works.
+
+## 2026-12-29 — `git apply -R` takes back an equal hunk elsewhere
+
+**Evidence.** A file with the same lines at two places, and the same change made at both. The first one is taken back by hand, and
+then `git apply -R` gets the patch of the first one. It answers 0 and has taken back the second one. The same call on a file with mode 0640
+leaves 0644, on a file with a second name breaks the link, and with a clean filter without a smudge filter it writes what the filter
+made. `a_hunk_that_is_gone_is_not_looked_for_elsewhere` and its neighbours in
+[`review_hunks.rs`](../../crates/talaria-app/tests/integration/review_hunks.rs) hold what Talaria does instead. Measured with Git 2.43.
+
+**Mechanism.** A patch says where a hunk was, and Git takes that as a hint: it searches up and down for lines that fit. For the file in the
+folder it makes the new content in memory and writes a new file.
+
+**Fix.** The place is exact, and the file is compared with what was read before one byte is written.
+
+**Generalizable rule.** Exit 0 of a patch tool says that it found a place, not that it found yours.
+
+## 2026-12-29 — A display that leaves a path out does not keep it out of the recording
+
+**Evidence.** The block of `/context` shows labels only, and its type says "without its gateway-side path". The recording of the same
+session had each full path in `events.jsonl`, in the answer of `session.context_breakdown`.
+`the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay` in
+[`redact.rs`](../../crates/hermes-client/src/redact.rs) fails without the change.
+
+**Mechanism.** The recorder sits at the wire, before any type drops a field. What the screen leaves out is still in the frame.
+
+**Generalizable rule.** When a field is too private to show, take it out where frames are recorded, and test the recording and not the
+screen.
+
+## 2026-12-29 — `git worktree add` runs the person's own hook on somebody else's code
+
+**Evidence.** Git 2.43.0, a `post-checkout` hook in the repository, and `git worktree add` of a branch with another version of the same
+hook, with `core.hooksPath` set to the relative `.githooks`. The version of the own checkout ran, in the new tree. The version of
+the branch did not. `no_hook_works_on_a_pull_request` in
+[`worktree_base.rs`](../../crates/talaria-app/tests/integration/worktree_base.rs) shows the hook at work for a branch and absent for a
+pull request.
+
+**Mechanism.** Git finds the hook from the folder where the command was started and runs it in the new one. The program is the person's
+own, but what it does there (`npm install`, a script of the project) is what the checked-out files say.
+
+**Generalizable rule.** "Our own hook" is no reason to trust a run. Ask which files it reads.
+
+## 2026-12-29 — A prompt that Hermes took right before a stop still runs
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a second client that sends one prompt, and a stop 0 to 110 ms later: with SIGTERM to a cold
+session, to a warm one and beside a running turn of another session, and with Hermes's own request for a restart. 49 prompts were
+answered with `queued`. In all 49 the model was asked exactly once. 29 of them had the status `started` in the first snapshot after the
+restart and ran then, without a new request. Of 92 prompts that came too late, 14 got `runtime_draining` and the others no answer. None of
+those was stored or run.
+
+**Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
+together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
+of it, and that can have another form.
+
+## 2026-12-29 — A wait that is cut to whole milliseconds does not sleep at its end
+
+**Evidence.** Talaria with an open session, nobody typing, a debug build, three times ten seconds of `/proc/<pid>/stat`: 330, 350
+and 350 milliseconds of processor time while the library waited itself, and 50, 50 and 60 since Talaria does. Both woke about 45 times a
+second.
+
+**Mechanism.** `crossterm` with `use-dev-tty` waits in a loop until its time is really over. `filedescriptor::poll` hands the rest of the
+time to the system in whole milliseconds, so a rest below one millisecond is a wait of zero, and the loop spins until it is over. The same
+number of wake-ups, the same screen, and no test of behaviour sees it.
+
+**Fix.** Talaria waits itself and gives the library 0.2 milliseconds when it has a reason to ask. `resize_reader` measures the processor
+time of a reader that nobody types for.
+
+**Generalizable rule.** After a change of what an idle program waits in, compare its processor time with the version before, not only
+its wake-ups and its frames.
+
+## 2026-12-29 — One wait can report two things, and the event library reads one
+
+**Evidence.** `resize_reader` in `crates/talaria-tui/tests/integration/` changes the size of a pseudo-terminal and types a key while the
+reader is paused, so that both are there at its next look. With the key first, the reader got the key and no size within 20 seconds.
+With the size first, it got the size and no key, until something else was typed.
+
+**Mechanism.** `crossterm` 0.29 asks one `poll` about the terminal and the pipe of the signal, and returns with the first event that it can
+make. Its usual reader is edge-triggered, so what it did not read is not reported again until something new arrives. The reader
+behind the feature `use-dev-tty` is level-triggered and reports it at the next look.
+
+**Fix.** That feature, and one look at the size each time the reader wakes. See
+[DECISIONS.md](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+**Generalizable rule.** When a library hides a wait on several sources, test the case in which two are ready at once, and read the state
+itself where a lost event would leave it wrong.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right
@@ -83,6 +192,19 @@ writes can differ from the file that is there.
 differs from the commit, compared with what a checkout would write (`git cat-file --filters`).
 
 **Generalizable rule.** "Git says it is the same" is enough to join work, and not enough to delete a file.
+
+## 2026-12-29 — A stand-in that waits must go on with everything else
+
+**Evidence.** `a_change_outside_shows_without_a_key` in
+[`approval_truth.rs`](../../crates/talaria-cli/tests/integration/approval_truth.rs) failed once on the macOS runner: the old mode stayed in
+the status line. On a busy Linux machine it failed in 7 of 280 runs, and with the repaired stand-in gateway in 0 of 280, in turns.
+
+**Mechanism.** The test holds back the answers to `config.get` and then sends an event. On a slow machine one of the reads at the start came
+after the hold. The stand-in waited for the release inside its only loop for that connection, so it did not send the event either. Hermes
+sends events whatever it still has to answer. Now the stand-in writes while it holds an answer back
+([`mock_gateway.rs`](../../crates/talaria-app/tests/support/mock_gateway.rs)), and a test sends an event while a read is held for certain.
+
+**Generalizable rule.** What a stand-in holds back is one answer, never the connection.
 
 ## 2026-12-29 — A short silence does not show that nothing was asked
 

@@ -100,6 +100,9 @@ const LISTED_WORDS: [&str; 8] = [
 /// The reason written when the text of another program was withheld.
 const OTHER_PROGRAM: &str = "other-program";
 
+/// The reason written when the path of an instruction file was withheld.
+const INSTRUCTION_FILE: &str = "instruction-file";
+
 /// The two keys of an `approval` answer that are kept.
 const APPROVAL_KEYS: [&str; 2] = ["choice", "all"];
 
@@ -430,6 +433,14 @@ impl Walk<'_> {
                 for (index, row) in rows.iter_mut().enumerate() {
                     self.listed_import(row, &join(&path, &format!("sessions.{index}")));
                 }
+            } else if let Some(Value::Array(files)) = result.get_mut("context_files") {
+                for (index, file) in files.iter_mut().enumerate() {
+                    // The label and the state say enough about a file.
+                    if let Some(whole) = file.get_mut("path").filter(|whole| !whole.is_null()) {
+                        let path = join(&path, &format!("context_files.{index}.path"));
+                        self.withhold(whole, &path, INSTRUCTION_FILE.into());
+                    }
+                }
             }
         }
         if is_private && let Some(Value::Object(error)) = frame.get_mut("error") {
@@ -734,6 +745,26 @@ pub fn local_forbidden_literals() -> Vec<String> {
 mod connector_link_tests {
     use super::{REDACTED, Redactor};
     use serde_json::json;
+
+    #[test]
+    fn the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay() {
+        let frame = json!({"jsonrpc": "2.0", "id": 1, "result": {"context_files": [
+            {"label": "AGENTS.md", "path": "/home/someone/client/AGENTS.md", "status": "loaded"},
+            {"label": "SOUL.md", "path": "/home/someone/.hermes/SOUL.md", "status": "empty"},
+        ]}});
+        let redacted = Redactor::new(Vec::new())
+            .expect("empty substitutions")
+            .redact_inbound(&frame.to_string());
+        let frame = redacted.frame.expect("valid JSON");
+        assert!(!frame.to_string().contains("someone"), "{frame}");
+        let files = &frame["result"]["context_files"];
+        assert_eq!(files[0]["label"], "AGENTS.md");
+        assert_eq!(files[1]["status"], "empty");
+        assert_eq!(files[1]["path"], REDACTED);
+        assert!(redacted.redactions.iter().any(|entry| {
+            entry.path == "result.context_files.1.path" && entry.reason == "instruction-file"
+        }));
+    }
 
     #[test]
     fn connect_url_is_withheld_by_name_in_replies_and_events() {

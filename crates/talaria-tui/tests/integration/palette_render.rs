@@ -1074,3 +1074,54 @@ fn the_list_inside_a_prompt_says_that_enter_sends() {
     assert!(text.contains("Tab put in \u{b7} Enter send"), "{text}");
     assert!(text.contains("1 of 5"), "{text}");
 }
+
+fn folder(name: &str) -> PaletteRow {
+    PaletteRow {
+        kind: RowKind::Folder,
+        ..hint(name)
+    }
+}
+
+fn folder_state(rows: Vec<PaletteRow>, selected: usize) -> PaletteState {
+    let total = rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Folder)
+        .count();
+    PaletteState {
+        stage: PaletteStage::Argument {
+            replace_from_bytes: None,
+        },
+        draft: "/cd ".into(),
+        explicit_selection: selected > 0,
+        ..state_with(rows, selected, total)
+    }
+}
+
+#[test]
+fn folders_take_the_whole_row_and_a_long_one_keeps_its_end() {
+    let long = "documents/of the year/letters to the office/answers/";
+    let rows = vec![
+        hint("usage: /cd [<path>|-]"),
+        folder("my folder/"),
+        folder(long),
+    ];
+    let (text, buffer) = draw(&folder_state(rows.clone(), 0), 60, 8, 24);
+    assert!(text.contains("  my folder/"), "{text}");
+    assert!(text.contains(long), "{text}");
+    assert!(text.contains("Enter move"), "{text}");
+    assert!(text.contains("2 of 2"), "{text}");
+    for x in 0..60 {
+        for y in 0..3 {
+            assert!(!buffer[(x, y)].modifier.contains(Modifier::REVERSED));
+        }
+    }
+
+    let (text, _) = draw(&folder_state(rows.clone(), 0), 40, 8, 24);
+    let row = text.lines().find(|row| row.contains("answers/")).unwrap();
+    assert!(row.trim_start().starts_with('…'), "{text}");
+    assert!(row.trim_end().chars().count() <= 40, "{text}");
+
+    let (text, buffer) = draw(&folder_state(rows, 1), 80, 8, 24);
+    assert!(text.contains("Enter put in"), "{text}");
+    assert!(buffer[(2, 1)].modifier.contains(Modifier::REVERSED));
+}

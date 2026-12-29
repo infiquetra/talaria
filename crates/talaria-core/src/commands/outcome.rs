@@ -276,9 +276,7 @@ fn rpc_refusal(
         (4001, Some("cwd_unavailable")) => {
             format!("/{name} could not run: the session's working folder no longer exists.")
         }
-        (4001, Some("runtime_draining")) => {
-            format!("Hermes is restarting, so /{name} did not run. Try again in a moment.")
-        }
+        (4001, Some("runtime_draining")) => restarting(name),
         (5001, Some("storage_unavailable")) => {
             format!("Hermes could not read its session store, so /{name} did not run.")
         }
@@ -295,6 +293,28 @@ fn rpc_refusal(
         }
     };
     refused(name.to_owned(), text, false)
+}
+
+fn restarting(name: &str) -> String {
+    format!("Hermes is restarting, so /{name} did not run. Try again in a moment.")
+}
+
+/// The line for a command that found no connection.
+#[must_use]
+pub fn not_connected(name: &str) -> String {
+    format!("Talaria is not connected to Hermes, so /{name} did not run.")
+}
+
+/// Whether the command did not run because Hermes was away. It is not sent again by itself: a
+/// minute later it can mean something else. The person gets the line back instead.
+#[must_use]
+pub fn hermes_was_away(name: &str, outcome: &CommandOutcome) -> bool {
+    match outcome {
+        CommandOutcome::Failed { message } | CommandOutcome::Refused { message, .. } => {
+            *message == restarting(name) || *message == not_connected(name)
+        }
+        _ => false,
+    }
 }
 
 /// Turn a transport or refusal error into an outcome.
@@ -331,7 +351,7 @@ pub fn describe_error(
             ),
         },
         ErrorView::NotConnected => CommandOutcome::Failed {
-            message: format!("Talaria is not connected to Hermes, so /{name} did not run."),
+            message: not_connected(name),
         },
         ErrorView::BadResult => not_understood(name),
         ErrorView::LocalBug => CommandOutcome::Failed {

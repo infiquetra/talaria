@@ -1,6 +1,6 @@
 //! A short-lived link used by one fleet launch. No reconnect.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hermes_client::{
     Client, DiscoverOptions, EnsurePolicy, Inbound, Purpose, Scope, TicketError, connect,
@@ -25,6 +25,7 @@ pub enum LinkScope {
 pub struct LaunchLink {
     scope: LinkScope,
     profile: String,
+    home: PathBuf,
     client: Client,
     describe: DescribeSummary,
     drain: JoinHandle<()>,
@@ -105,6 +106,7 @@ impl LaunchLink {
         Ok(Self {
             scope,
             profile: foreground_profile.to_owned(),
+            home: home.to_path_buf(),
             client,
             describe,
             drain: tokio::spawn(drain(crate::passive_inbound::PassiveInbound::new(inbound))),
@@ -121,6 +123,10 @@ impl LaunchLink {
     #[must_use]
     pub fn profile(&self) -> &str {
         &self.profile
+    }
+
+    pub(crate) fn home(&self) -> &Path {
+        &self.home
     }
 
     pub(crate) fn client(&self) -> &Client {

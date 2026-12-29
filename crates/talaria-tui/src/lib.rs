@@ -22,6 +22,7 @@ pub mod history;
 pub mod history_search;
 pub mod hivecode_plan;
 pub mod hosts;
+pub mod instructions_view;
 pub mod kanban_view;
 pub mod key_sheet;
 pub mod keys;
