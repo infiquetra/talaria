@@ -250,6 +250,8 @@ pub enum PermissionsInput {
         /// The mode the event names.
         mode: ApprovalMode,
     },
+    /// Events of a session with this profile were lost, and one of them may have named another mode.
+    EventsLost,
     /// This window asks Hermes for a mode in another way than with `/permissions`: with
     /// `/approvals` or by saving a setting.
     ModeAsked {
@@ -400,7 +402,8 @@ struct ModeNews {
     heard: Option<ApprovalMode>,
     /// News came while a read was in flight.
     outdated: bool,
-    /// This gateway names the mode in its events; an older one never does.
+    /// This gateway names the mode in its events, or may have done so in one that was lost; an
+    /// older one never does.
     sends_mode: bool,
     /// The last mode that counted. It survives a reconnect.
     confirmed: Option<ApprovalMode>,
@@ -650,6 +653,13 @@ impl PermissionsState {
                 }
             }
             PermissionsInput::ModeAnnounced { mode } => self.mode_announced(mode, effects),
+            PermissionsInput::EventsLost => {
+                // The event that would say that approvals went off can be the one that is lost.
+                self.news.sends_mode = true;
+                if self.profile != Reading::NotRead {
+                    self.doubt_profile(effects);
+                }
+            }
             PermissionsInput::ModeAsked { mode } => self.news.asked.push((mode, None)),
             PermissionsInput::ModeAnswered => {
                 if self.news.settle(self.next_generation) {

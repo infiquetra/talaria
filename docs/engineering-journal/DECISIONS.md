@@ -22,6 +22,8 @@ open session when the mode has changed, whoever changed it. For the bypass of a 
 5. A change to `off` from elsewhere gives one line. A read at the end of a turn can find it before the event does. If this gateway has
    never named a mode in an event, the line waits for the first one that does, so an older gateway stays silent as before.
 6. A refusal that names `approvals.mode` puts the known mode in doubt too, and it is read once.
+7. Lost events do the same. Hermes v1.1.1 numbers events that a window never gets, so the next event leaves a gap: the client drops it
+   and asks for a snapshot, which does not name the mode. The event about the mode can be the one that is dropped.
 
 The code is in [`permissions.rs`](../../crates/talaria-core/src/permissions.rs), and which event counts is in
 [`approval_news.rs`](../../crates/talaria-app/src/app/approval_news.rs).

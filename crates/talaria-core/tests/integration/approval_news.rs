@@ -427,6 +427,25 @@ fn a_gateway_without_the_mode_in_its_events_stays_silent() {
 }
 
 #[test]
+fn a_mode_that_may_be_in_a_lost_event_is_read_and_told() {
+    let mut window = Window::open(Smart);
+    window.feed(PermissionsInput::EventsLost);
+    assert_eq!(*window.state.profile(), Reading::Pending);
+    window.confirm(Ok(Smart));
+    assert_eq!(*window.state.profile(), Reading::Known(Smart));
+    window.is_quiet("nothing had changed");
+
+    // No event of this gateway has named a mode yet. The one that would have is lost.
+    window.feed(PermissionsInput::EventsLost);
+    window.feed(PermissionsInput::EventsLost);
+    window.confirm(Ok(Smart));
+    window.confirm(Ok(Off));
+    assert_eq!(*window.state.profile(), Reading::Known(Off));
+    assert_eq!(window.told(), [OUTSIDE]);
+    window.is_quiet("told once");
+}
+
+#[test]
 fn a_pinned_mode_is_said_and_read_again() {
     let mut window = Window::open(Manual);
     window.command(Smart);
