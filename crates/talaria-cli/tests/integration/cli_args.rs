@@ -272,6 +272,36 @@ fn worktree_refuses_what_a_new_interactive_session_cannot_take() {
 }
 
 #[test]
+fn a_base_is_taken_only_beside_a_worktree_and_only_as_a_branch_or_a_pull_request() {
+    for base in ["release-2", "#7", "https://github.com/acme/app/pull/7"] {
+        for args in [
+            &["talaria", "-w", "--base", base][..],
+            &["talaria", "--bg", "-w", "--base", base, "hello"],
+        ] {
+            let cli = parse(args).expect("the grammar takes it");
+            assert_eq!(validate_print_options(&cli), Ok(()), "{args:?}");
+        }
+        for args in [
+            &["talaria", "--base", base][..],
+            &["talaria", "--bg", "--base", base, "hello"],
+            &["talaria", "-p", "--base", base, "hello"],
+        ] {
+            let cli = parse(args).expect("the grammar takes it");
+            let error = validate_print_options(&cli).expect_err("refused");
+            assert_eq!(error.what, "talaria --base needs --worktree.");
+            assert_eq!(error.next_step, HELP_STEP);
+        }
+    }
+    for base in ["", "-x", "--name", "a\u{1b}[31m", "refs/heads/main", "#0"] {
+        let cli = parse(&["talaria", "-w", "--base", base]).expect("the grammar takes it");
+        let error = validate_print_options(&cli).expect_err("refused");
+        assert!(error.what.starts_with("--base "), "{}", error.what);
+        assert!(!error.what.contains('\u{1b}'), "{:?}", error.what);
+        assert!(error.next_step.contains("nothing was started"));
+    }
+}
+
+#[test]
 fn worktree_refusals_exit_2_and_make_nothing() {
     let home = tempfile::tempdir().expect("home");
     let run = |args: &[&str]| {
@@ -294,6 +324,7 @@ fn worktree_refusals_exit_2_and_make_nothing() {
             "talaria --worktree cannot be combined with -p.",
         ),
         (&["--name", "fix"], "talaria --name needs --worktree."),
+        (&["--base", "fix"], "talaria --base needs --worktree."),
     ] {
         let (code, stderr, stdout) = run(args);
         assert_eq!(code, Some(2), "{args:?}: {stderr}");
@@ -346,6 +377,7 @@ fn help_says_worktree_opens_an_interactive_session() {
         "Talaria never removes a worktree a session opened in",
         "git worktree remove",
         "--name sets the worktree's name and needs --worktree.",
+        "Start the worktree from this branch of origin, or from a pull request",
     ] {
         assert!(
             flat.contains(sentence),

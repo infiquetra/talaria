@@ -4,6 +4,30 @@
 
 ## 2026-12-29
 
+### A worktree with a pull request gets nothing that belongs to the person
+
+**Decision.** `--base` names a branch of `origin` or a pull request, and nothing else
+([`base.rs`](../../crates/talaria-app/src/worktree/base.rs)). Every way to write a pull request (`#7`, `pull/7/head`,
+`refs/pull/7/head`, its address) becomes the same value, and a tree that starts there
+
+- gets nothing from `.worktreeinclude`: no copies of keys and no links into the own checkout,
+- is on a new `talaria/…` branch without an upstream, so a push can't go to the pull request by accident,
+- is made without Git hooks: a `post-checkout` hook that installs packages would run what that code says, and one that links keys
+  would bring them there,
+- says that the code is somebody else's and that its instruction files steer the agent.
+
+Any other text that begins with `refs/` is refused, so no second spelling gets round these rules. An address counts only when it is of
+the repository of `origin`.
+
+**Git's answer decides.** If `origin` answered and does not have the branch, the start fails, also when an old copy is here; the line
+names the copy. The copy is used only when `origin` could not be reached. A pull request has no copy, so then it is refused. All of
+this happens before a folder, a branch or a session is made.
+
+**Rejected.** `gh pr checkout`: it needs a sign-in, and it sets the upstream. A question before the start: a script can't answer it, and
+the person has just named the pull request. Fetching submodules: their addresses come from the code that was checked out.
+
+**Revisit when** Hermes can start a session that reads no instruction files of its folder.
+
 ### A folder after `/cd` is completed only when it arrives unchanged
 
 **Decision.** The list after `/cd` reads the disk on a thread of its own. A new letter replaces the look that waits, at most 50,000 names

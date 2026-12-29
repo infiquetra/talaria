@@ -529,13 +529,11 @@ impl ReviewState {
     }
 
     fn base_name(&self) -> Option<String> {
-        self.target.record.as_ref().map(|record| {
-            record
-                .base_ref
-                .strip_prefix("origin/")
-                .unwrap_or(&record.base_ref)
-                .to_owned()
-        })
+        let base_ref = self.target.record.as_ref()?.base_ref.as_str();
+        let name = base_ref.strip_prefix("origin/").unwrap_or(base_ref);
+        // The base can be somebody's pull request. That is no branch to open another one against,
+        // and the name of a branch never has a space.
+        (!name.contains(' ')).then(|| name.to_owned())
     }
 
     fn branch_name(&self) -> Option<&str> {
@@ -2097,6 +2095,24 @@ mod tests {
             "{}",
             notice(&state)
         );
+    }
+
+    #[test]
+    fn a_tree_with_somebodys_pull_request_offers_the_default_branch_as_base() {
+        let mut with_record = target(false);
+        with_record.record = Some(RecordView {
+            branch: "feature".to_owned(),
+            base_ref: "pull request #7".to_owned(),
+            base_commit: "abc".to_owned(),
+        });
+        let (mut state, _) = ReviewState::open(with_record, 1.0);
+        let _ = state.update(ReviewInput::Listed {
+            scope: Scope::Uncommitted,
+            result: Ok(listing(vec![file("a")])),
+        });
+        let _ = press(&mut state, ReviewKey::PullRequest);
+        let said = notice(&state);
+        assert!(said.contains("into main?"), "{said}");
     }
 
     #[test]

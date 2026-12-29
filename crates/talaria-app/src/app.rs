@@ -20363,7 +20363,21 @@ async fn open_session(
     };
     let opened = confirm_in_tree(connection, &service, opened, tree).await?;
     // Said only now that the gateway has confirmed the folder.
-    let notice = crate::launch::worktree_notice(&tree.path, &tree.branch);
+    let mut notice = if crate::worktree::is_pull_request(&tree.base_ref) {
+        crate::launch::foreign_worktree_notice(&tree.path, &tree.branch, &tree.base_ref)
+    } else {
+        crate::launch::worktree_notice(&tree.path, &tree.branch)
+    };
+    let elsewhere = crate::worktree::place::warning(
+        opened.state.terminal_backend(),
+        connection.home.as_deref(),
+        &connection.profile_name,
+    )
+    .await;
+    if let Some(warning) = elsewhere {
+        notice.push(' ');
+        notice.push_str(&warning);
+    }
     Ok((service, opened, Some(notice)))
 }
 
@@ -26254,6 +26268,7 @@ enum TreeCreate {
 struct TreeOpening {
     path: PathBuf,
     branch: String,
+    base_ref: String,
     create: tokio::sync::watch::Sender<TreeCreate>,
 }
 
@@ -26278,6 +26293,7 @@ impl LaunchTree {
         let opening = TreeOpening {
             path: record.path.clone(),
             branch: record.branch.clone(),
+            base_ref: record.base_ref.clone(),
             create,
         };
         let tree = Self {

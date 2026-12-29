@@ -142,7 +142,7 @@ Hermes v1.0.0.
 | Reopen the latest session here | `claude -c` | `codex resume --last` | `talaria -c` |
 | Get JSON | `--output-format json` | `--json`, one event per line | `--output-format json` |
 | Check the answer against a schema | `--json-schema` with the schema as text | `--output-schema` with a file | `--json-schema` with a file |
-| Work in a new Git worktree | `claude -w` | `codex exec --worktree` | `talaria -w` |
+| Work in a new Git worktree | `claude -w` | `codex exec --worktree` | `talaria -w`; add [`--base`](guide.md#start-from-another-branch-or-a-pull-request) for another branch or a pull request |
 
 ```bash
 talaria -p "Summarize the changes" --output-format json

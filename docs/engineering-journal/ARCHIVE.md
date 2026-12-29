@@ -5,8 +5,9 @@
 ## Outcomes of 2026-12-29
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
-[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers) and for
-[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged).
+[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
+[folder names](DECISIONS.md#a-folder-after-cd-is-completed-only-when-it-arrives-unchanged) and for
+[a worktree from a pull request](DECISIONS.md#a-worktree-with-a-pull-request-gets-nothing-that-belongs-to-the-person).
 
 ### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
 
@@ -18,6 +19,11 @@ end while a turn runs, and the turn goes on. So Talaria stops the turn first.
 
 [The folders that fit](../terminal-ui.md#folder-names-after-cd) stand in the list while you type. Tab completes one, Enter moves to
 what is typed. `/add-dir`, the other half of the entry, still waits for Hermes.
+
+### I-151. Worktrees from another branch or a pull request
+
+[`--base`](../guide.md#start-from-another-branch-or-a-pull-request) for `-w` and `--bg -w`, a notice for empty submodules, and a
+warning when the commands of the session can't reach the worktree. Isolation inside a remote backend still waits for Hermes.
 
 ## Outcomes of 2026-12-28
 

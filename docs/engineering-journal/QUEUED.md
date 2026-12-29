@@ -68,11 +68,6 @@ routes, and Talaria shows none of them. M.
 
 Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
 
-#### I-151. Worktrees from another branch or a pull request
-
-`--base`, a notice when submodule folders are empty, and a warning when the terminal backend can't work in the worktree. S each.
-Isolation inside a remote backend [waits for Hermes](#i-151-a-worktree-inside-a-remote-backend).
-
 #### I-152. Which program queued a row
 
 `client` is on the row since Hermes 1.1. S. The time [waits for Hermes](#i-152-when-a-row-was-queued).

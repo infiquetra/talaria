@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — `git worktree add` runs the person's own hook on somebody else's code
+
+**Evidence.** Git 2.43.0, a `post-checkout` hook in the repository, and `git worktree add` of a branch with another version of the same
+hook, with `core.hooksPath` set to the relative `.githooks`. The version of the own checkout ran, in the new tree. The version of
+the branch did not. `no_hook_works_on_a_pull_request` in
+[`worktree_base.rs`](../../crates/talaria-app/tests/integration/worktree_base.rs) shows the hook at work for a branch and absent for a
+pull request.
+
+**Mechanism.** Git finds the hook from the folder where the command was started and runs it in the new one. The program is the person's
+own, but what it does there (`npm install`, a script of the project) is what the checked-out files say.
+
+**Generalizable rule.** "Our own hook" is no reason to trust a run. Ask which files it reads.
+
 ## 2026-12-29 — Hermes archives a session that works when only its revision is sent
 
 **Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right

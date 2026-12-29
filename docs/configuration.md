@@ -786,7 +786,8 @@ session. Esc returns from answer focus to the list. Ctrl+C acts on the foregroun
 same), and `fleet_new_worktree` starts it in a new git worktree at `.worktrees/talaria-<name>` on
 the branch `talaria/<name>`, cut from freshly fetched `origin`. Files listed in `.worktreeinclude`
 are copied into the tree, but folders listed there are links to the main checkout's, so edits in
-them are shared; uncommitted changes in the main checkout are not carried into the tree.
+them are shared; uncommitted changes in the main checkout are not carried into the tree. To start from
+another branch or a pull request, use [`--base`](guide.md#start-from-another-branch-or-a-pull-request) in a shell.
 `fleet_review` (`v`) on a fleet row, or `/changes` for the foreground session, opens a review of
 the session's folder: `review_scope` switches between uncommitted changes and the branch's
 commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all` stage,

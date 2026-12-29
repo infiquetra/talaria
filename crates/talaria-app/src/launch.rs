@@ -465,6 +465,20 @@ pub fn worktree_notice(path: &Path, branch: &str) -> String {
     )
 }
 
+/// As [`worktree_notice`], for a tree with somebody else's code. `base_ref` names where it is
+/// from.
+#[must_use]
+pub fn foreign_worktree_notice(path: &Path, branch: &str, base_ref: &str) -> String {
+    format!(
+        "This session works in the new worktree {} on branch {}, with somebody else's code from \
+         {}. Its instruction files steer the agent. What .worktreeinclude lists was not brought \
+         into it.",
+        shown(&path.to_string_lossy()),
+        shown(branch),
+        shown(base_ref),
+    )
+}
+
 /// The notice a `talaria -w` launch shows from its first frame, before any session exists:
 /// only what is being opened. [`worktree_notice`] follows once the gateway has confirmed it.
 #[must_use]
