@@ -9921,7 +9921,8 @@ fn status_service(
     notices: &mut Vec<String>,
 ) -> Option<StatusCommandService> {
     let command = loaded.config.status.command.as_deref()?;
-    match parse_command(command) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match parse_command(command, home.as_deref()) {
         Ok(argv) => Some(StatusCommandService::new(
             CommandSpec {
                 argv,
