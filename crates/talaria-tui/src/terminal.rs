@@ -3118,6 +3118,50 @@ pub(crate) fn push_sgr(out: &mut String, params: &str) {
 }
 
 #[cfg(test)]
+mod size_watch_tests {
+    use super::SizeWatch;
+    use crossterm::event::Event;
+
+    const OLD: (u16, u16) = (80, 24);
+    const NEW: (u16, u16) = (100, 30);
+
+    fn resize((cols, rows): (u16, u16)) -> Event {
+        Event::Resize(cols, rows)
+    }
+
+    #[test]
+    fn a_size_nobody_reported_is_told_once() {
+        let mut watch = SizeWatch::new(Some(OLD));
+        assert_eq!(watch.changed(Some(OLD), || Some(OLD)), None);
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), Some(NEW));
+        assert_eq!(watch.changed(Some(NEW), || panic!("read again")), None);
+        // The library reports it late.
+        assert!(!watch.passes(&resize(NEW)));
+        // The same size again is a wish of the terminal to be drawn again.
+        assert!(watch.passes(&resize(NEW)));
+    }
+
+    #[test]
+    fn a_size_the_library_reported_is_not_told_again() {
+        let mut watch = SizeWatch::new(Some(OLD));
+        assert_eq!(watch.changed(Some(OLD), || Some(OLD)), None);
+        assert!(watch.passes(&resize(NEW)));
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), None);
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_read_changes_nothing() {
+        let mut watch = SizeWatch::new(Some(OLD));
+        assert_eq!(watch.changed(None, || Some(NEW)), None);
+        assert_eq!(watch.changed(Some((0, 0)), || Some(NEW)), None);
+        assert_eq!(watch.changed(Some(NEW), || None), None);
+        // It is asked for again the next time.
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), Some(NEW));
+        assert!(watch.passes(&Event::FocusGained));
+    }
+}
+
+#[cfg(test)]
 mod probe_input_tests {
     use super::decode_probe_events;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -3175,9 +3219,78 @@ fn take_probe_events(stop: &AtomicBool, paused: &AtomicBool) -> Vec<crossterm::e
     decode_probe_events(&input)
 }
 
+/// Sees a change of the window's size that the event library did not report.
+///
+/// The library reads keys and the signal for a new size from one wait, and it returns with the
+/// first of them. The other one can then stay unread until something else happens. So the reader
+/// compares the size itself each time it wakes, which costs one call to the system.
+struct SizeWatch {
+    /// What the terminal said last.
+    seen: Option<(u16, u16)>,
+    /// What the application was told last.
+    told: Option<(u16, u16)>,
+    /// A size that the application was told before the library reported it.
+    ahead: Option<(u16, u16)>,
+}
+
+impl SizeWatch {
+    fn new(told: Option<(u16, u16)>) -> Self {
+        Self {
+            seen: None,
+            told,
+            ahead: None,
+        }
+    }
+
+    /// The size to tell when the terminal has `now`. `read` asks for the size in the way the
+    /// rest of the application does, and only when something changed.
+    fn changed(
+        &mut self,
+        now: Option<(u16, u16)>,
+        read: impl FnOnce() -> Option<(u16, u16)>,
+    ) -> Option<(u16, u16)> {
+        let now = now.filter(|(cols, rows)| *cols > 0 && *rows > 0)?;
+        if self.seen == Some(now) {
+            return None;
+        }
+        let size = read().filter(|(cols, rows)| *cols > 0 && *rows > 0)?;
+        self.seen = Some(now);
+        if self.told.replace(size) == Some(size) {
+            return None;
+        }
+        self.ahead = Some(size);
+        Some(size)
+    }
+
+    /// Whether an event of the library goes on. A new size does once.
+    fn passes(&mut self, event: &crossterm::event::Event) -> bool {
+        let crossterm::event::Event::Resize(cols, rows) = event else {
+            return true;
+        };
+        let size = Some((*cols, *rows));
+        self.told = size;
+        self.ahead.take() != size
+    }
+}
+
+/// The size of the terminal that the keys come from.
+fn input_size() -> Option<(u16, u16)> {
+    let size = rustix::termios::tcgetwinsize(io::stdin()).ok()?;
+    Some((size.ws_col, size.ws_row))
+}
+
 /// Start the key reader. `None` when standard input is not a terminal. The closure
 /// returns false to stop the thread.
-pub fn spawn_input<F>(mut forward: F) -> Option<InputThread>
+pub fn spawn_input<F>(forward: F) -> Option<InputThread>
+where
+    F: FnMut(crossterm::event::Event) -> bool + Send + 'static,
+{
+    spawn_input_at(terminal_size().ok(), forward)
+}
+
+/// [`spawn_input`] for an application that was laid out for `size`. A size that changed since
+/// then is the first event.
+pub fn spawn_input_at<F>(size: Option<(u16, u16)>, mut forward: F) -> Option<InputThread>
 where
     F: FnMut(crossterm::event::Event) -> bool + Send + 'static,
 {
@@ -3194,6 +3307,7 @@ where
         let paused = Arc::clone(&paused);
         let acknowledged = Arc::clone(&acknowledged);
         thread::spawn(move || {
+            let mut watch = SizeWatch::new(size);
             while !stop.load(Ordering::SeqCst) {
                 if paused.load(Ordering::SeqCst) {
                     acknowledged.store(true, Ordering::SeqCst);
@@ -3210,10 +3324,15 @@ where
                 if stdin_hung_up() {
                     break;
                 }
+                if let Some((cols, rows)) = watch.changed(input_size(), || terminal_size().ok())
+                    && !forward(crossterm::event::Event::Resize(cols, rows))
+                {
+                    break;
+                }
                 match crossterm::event::poll(INPUT_POLL) {
                     Ok(true) => match crossterm::event::read() {
                         Ok(event) => {
-                            if !forward(event) {
+                            if watch.passes(&event) && !forward(event) {
                                 break;
                             }
                         }

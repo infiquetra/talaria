@@ -133,7 +133,7 @@ use talaria_tui::subagents::{
 };
 use talaria_tui::terminal::{
     InlineTerminal, InputThread, ScreenCast, ScrollbackZone, TerminalError, TerminalFeatures,
-    TerminalGuard, ZonedLines, probe_startup_full, spawn_input, terminal_size,
+    TerminalGuard, ZonedLines, probe_startup_full, spawn_input_at, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -10514,7 +10514,9 @@ fn session(
     )
     .map_err(TerminalError::Io)?;
     suspend::catch_interrupts_while_released().map_err(TerminalError::Io)?;
-    screen.input = spawn_input(move |event| sender.send(ScreenInput::Terminal(event)).is_ok());
+    screen.input = spawn_input_at(Some(size), move |event| {
+        sender.send(ScreenInput::Terminal(event)).is_ok()
+    });
     let outcome = runtime.block_on(app::run_with_remote_audio(
         launch,
         setup,
