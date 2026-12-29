@@ -1637,6 +1637,25 @@ async fn resume_by_id_builds_the_same_cells_as_replay() {
 }
 
 #[tokio::test]
+async fn an_archived_conversation_says_so_when_it_opens() {
+    for archived in [true, false] {
+        let rig = in_process().await;
+        let mut snapshot = resume_snapshot("/work/proj");
+        snapshot["info"]["archived"] = json!(archived);
+        rig.mock.set_resume_snapshot(snapshot);
+        let opened = rig
+            .open(by_id("local-session-1"))
+            .await
+            .expect("the session resumes");
+        let says = opened
+            .launch_notices
+            .iter()
+            .any(|text| text == talaria_app::sessions::ARCHIVED);
+        assert_eq!(says, archived, "{:?}", opened.launch_notices);
+    }
+}
+
+#[tokio::test]
 async fn resume_by_id_rejects_a_snapshot_for_another_session() {
     let rig = in_process().await;
     rig.mock.queue_resume_snapshot(snapshot_named("session-b"));

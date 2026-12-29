@@ -64,7 +64,7 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    async fn caller(&self, profile: &str) -> Result<SideCaller, String> {
+    pub(crate) async fn caller(&self, profile: &str) -> Result<SideCaller, String> {
         let service = super::app::side_service(
             &self.side,
             &self.is_open,
@@ -220,6 +220,7 @@ fn failure(error: CallFailure) -> Failure {
         }
         CallFailure::Dropped => Failure::Refused(DROPPED.to_owned()),
         CallFailure::TimedOut => Failure::Refused(SLOW.to_owned()),
+        CallFailure::NotConnected(why) => Failure::Refused(why),
         CallFailure::TooLarge => {
             Failure::Refused("The answer of Hermes was too large to read.".to_owned())
         }
@@ -415,7 +416,7 @@ async fn read_archive(
     Ok((facts, turns))
 }
 
-async fn live_sessions(caller: &SideCaller) -> Result<Vec<Value>, CallFailure> {
+pub(crate) async fn live_sessions(caller: &SideCaller) -> Result<Vec<Value>, CallFailure> {
     let params = json!({"scope": "live", "limit": 200, "picker": true});
     match list_sessions(caller, params).await {
         // An older gateway refuses the word `picker`.
@@ -642,21 +643,13 @@ async fn copy_once(job: &Job, work: &mut Work, link: &Link, order: &Order) -> St
             // Hermes says the same about a store that fails and about the id of a deleted copy. The
             // same request once more makes sure that the copy is not there, and then the next id
             // shows which of the two it is.
-            Err(CallFailure::Refused {
-                code,
-                message,
-                reason,
-            }) if reason.as_deref() == Some("storage_unavailable") => {
+            Err(error @ CallFailure::Refused { .. }) if is_no_store(&error) => {
                 if prepared.had_no_store {
                     prepared.next_id(order, &work.request_id);
                 } else {
                     prepared.had_no_store = true;
                 }
-                last = Some(CallFailure::Refused {
-                    code,
-                    message,
-                    reason,
-                });
+                last = Some(error);
             }
             // The title is taken. The whole request is undone then, so the ids are still free.
             Err(CallFailure::Refused { code: -32603, .. })
@@ -672,6 +665,11 @@ async fn copy_once(job: &Job, work: &mut Work, link: &Link, order: &Order) -> St
         Some(error) => refused(error),
         None => CopyEnd::Refused("Hermes did not take the copy. Nothing was copied.".to_owned()),
     })
+}
+
+fn is_no_store(error: &CallFailure) -> bool {
+    matches!(error, CallFailure::Refused { reason, .. }
+        if reason.as_deref() == Some("storage_unavailable"))
 }
 
 /// The import that a copy is made from. Hermes keeps one for each log.

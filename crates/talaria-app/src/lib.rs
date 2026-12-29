@@ -48,6 +48,7 @@ pub mod profiles;
 pub mod profiles_editor;
 pub mod prompts;
 pub mod providers;
+mod put_away;
 pub mod queue;
 pub mod rebuild;
 pub mod remote_store;

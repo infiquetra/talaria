@@ -2,6 +2,30 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — Hermes archives a session that works when only its revision is sent
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right
+`expected_revision` was accepted while the turn ran. The session was gone from `session.list` and still `working` in
+`session.active_list`. With `expected_generation` from before the turn, the same request was refused with `stale_generation`.
+`a_session_that_began_to_work_is_not_archived` in [`tests.rs`](../../crates/talaria-app/src/put_away/tests.rs) holds it, against a
+stand-in that behaves like this.
+
+**Mechanism.** `revision` counts changes of the stored conversation, such as its title. The start of a turn changes `execution_generation`
+only. Each number that is left out is a check that is left out.
+
+**Generalizable rule.** When a request takes several "expected" values, send all of them, and test each one alone against the real peer.
+
+## 2026-12-29 — `detached: true` is no answer to "did it end?"
+
+**Evidence.** `session.detach` with an `end_reason` answered `detached: true` for a resting session, for one with a running turn, for
+one that a second client had open and for one with a running scheduled job. Only the first one left `session.list`, after 0.02
+seconds.
+
+**Mechanism.** The field says that this client no longer looks at the session. The end is a wish that Hermes follows when nobody else
+looks, nothing runs and nothing is queued.
+
+**Generalizable rule.** Before you tell a person that something is done, read the place where they would see it.
+
 ## 2026-12-29 — A file that Git calls unchanged can have other bytes
 
 **Evidence.** The case "other line endings" of `a_folder_stays_with_anything_that_has_not_landed` in

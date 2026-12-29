@@ -2,6 +2,17 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-29
+
+These left QUEUED.md because they are done. DECISIONS.md has the reasons for
+[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers).
+
+### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
+
+[Shift+X and Shift+A](../terminal-ui.md#end-or-archive-a-session) in `/resume` and `/fleet`, each after one question. The archived
+conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
+end while a turn runs, and the turn goes on. So Talaria stops the turn first.
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the

@@ -238,6 +238,8 @@ mod providers_frame_render;
 mod providers_input;
 #[path = "integration/providers_render.rs"]
 mod providers_render;
+#[path = "integration/put_away.rs"]
+mod put_away;
 #[path = "integration/queue_keys.rs"]
 mod queue_keys;
 #[path = "integration/queue_preview.rs"]

@@ -108,6 +108,10 @@ picker_profile_prev = ["shift+tab"]
 picker_refresh = ["ctrl+r"]
 picker_source = ["s"]
 picker_open_copy = ["o"]
+picker_end = ["X"]
+picker_archive = ["A"]
+picker_archived = ["a"]
+picker_undo = ["u"]
 picker_close = ["q"]
 picker_format_markdown = ["m"]
 picker_format_json = ["j"]
@@ -125,6 +129,9 @@ fleet_open_in_pane = ["o"]
 fleet_peek = ["space"]
 fleet_reply = ["r"]
 fleet_stop = ["x"]
+fleet_end = ["shift+x"]
+fleet_archive = ["shift+a"]
+fleet_undo = ["u"]
 fleet_answer = ["a"]
 providers_next_tab = ["tab"]
 providers_prev_tab = ["shift+tab"]
@@ -758,6 +765,9 @@ and keeps the current field or selection. Ctrl+Z suspends to a shell with job co
 JSON in its export dialog); `session_picker_open` has no default; Esc and Ctrl+C are fixed. `picker_source`
 changes between Hermes, Claude Code and Codex, and `picker_open_copy` opens the copy that the question
 before a [copy](coming-from-other-agents.md#go-on-with-an-old-conversation) names.
+`picker_end` ends the selected session and `picker_archive` archives it, each after one question.
+`picker_archived` changes to the archived conversations and back; there `picker_archive` takes one
+back without a question. `picker_undo` takes back what was archived last, until the next action.
 
 With a local gateway and the fleet enabled, Alt+L (`fleet_view_open`) or `/fleet`
 opens the fleet list. Set `fleet_view_open = []` under `[keys]` to remove the
@@ -768,6 +778,8 @@ and its hint while keeping the count.
 The fleet overlay has its own key context.
 `fleet_peek` attaches and shows a session (moving the cursor never does), `fleet_reply` queues a
 prompt behind its running turn, `fleet_stop` asks first and stops on a second press,
+`fleet_end` and `fleet_archive` ask first and end or archive the session, `fleet_undo` takes back
+what was archived last until the next action,
 `fleet_answer` hands keys to the peeked card, and `fleet_open` makes the row the foreground
 session. Esc returns from answer focus to the list. Ctrl+C acts on the foreground session.
 `fleet_new` opens a dialog that starts a background session (`talaria --bg` from a shell does the
@@ -1146,7 +1158,7 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 402 action names. The default block holds 367 of them: 366 set to their default
+`[keys]` accepts 409 action names. The default block holds 374 of them: 373 set to their default
 keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 147 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
@@ -1155,9 +1167,9 @@ The block leaves out the other 35:
 - 9 model picker names. The [Keys](#keys) section names each one with its default keys.
 - 26 names that only [keybindings](keybindings.md) lists.
 
-[Keybindings](keybindings.md) lists 246 names, with what each one does. It leaves out the model
+[Keybindings](keybindings.md) lists 253 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for those of the capabilities screen, the scheduled
-jobs screen and the Learned tab, so the two pages together cover all 402.
+jobs screen and the Learned tab, so the two pages together cover all 409.
 
 ### `editor`
 

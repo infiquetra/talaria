@@ -226,6 +226,35 @@ async fn remote_reads_a_child_session_with_the_selected_profile_after_refresh() 
 }
 
 #[tokio::test]
+async fn the_archived_conversations_of_a_remote_keep_the_filter_in_the_address() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let name = RemoteName::parse("work").unwrap();
+    let store = TokenStore::new(temp.path(), name.clone());
+    store
+        .save(&TokenSet::for_test("good", "refresh", i64::MAX, 1))
+        .unwrap();
+    let cfg = RemoteConfig {
+        name,
+        base_url: format!("http://{}/prefix", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        provider: None,
+    };
+    let peer = tokio::spawn(async move {
+        let (mut stream, request) = client_request(&listener).await;
+        let route = "GET /prefix/api/sessions?archived=only&order=recent&limit=100&offset=200&profile=work%2F%26+team ";
+        assert!(request.starts_with(route), "{request}");
+        reply(&mut stream, 200, r#"{"sessions":[],"total":200}"#).await;
+    });
+    let answer = hermes_client::remote::archived_sessions(&cfg, &store, "work/& team", 200)
+        .await
+        .unwrap();
+    assert_eq!(answer["total"], 200);
+    peer.await.unwrap();
+}
+
+#[tokio::test]
 async fn child_session_read_ignores_root_probes_before_and_between_requests() {
     child_session_read(true).await;
 }

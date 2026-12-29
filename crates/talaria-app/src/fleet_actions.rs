@@ -268,6 +268,7 @@ async fn run_effect(peek: &mut PeekService, effect: FleetViewEffect) -> Vec<Flee
         | FleetViewEffect::Open(_)
         | FleetViewEffect::OpenInPane(_)
         | FleetViewEffect::FocusAnswer
+        | FleetViewEffect::PutAway(_)
         | FleetViewEffect::Review(_) => Vec::new(),
     }
 }
