@@ -136,8 +136,8 @@ impl Cell {
 
     /// Whether this cell is final and ready to be committed to scrollback once every earlier cell is also final.
     ///
-    /// A finished call of an open read-only run is final yet still waits, so its run commits
-    /// whole: see [`super::SessionState::open_read_run`].
+    /// A finished call of an open run is final yet still waits, so its run commits whole: see
+    /// [`super::SessionState::waiting_runs`].
     #[must_use]
     pub fn is_final(&self) -> bool {
         match self {

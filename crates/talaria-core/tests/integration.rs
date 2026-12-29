@@ -427,6 +427,8 @@ mod subagent_tree;
 mod text_sanitize;
 #[path = "integration/tool_generating.rs"]
 mod tool_generating;
+#[path = "integration/tool_runs.rs"]
+mod tool_runs;
 #[path = "integration/tool_view.rs"]
 mod tool_view;
 #[path = "integration/turn_author.rs"]

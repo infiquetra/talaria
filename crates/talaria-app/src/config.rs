@@ -14,6 +14,7 @@ pub use talaria_core::appearance::{ColorsSetting, ThemeMode};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet_attention::FleetScope;
 use talaria_core::layout::ToolVerbosity;
+use talaria_core::session::tool_runs::Folding;
 use toml::{Table, Value};
 
 /// The shared file for favourites and defaults on this machine.
@@ -387,6 +388,20 @@ pub struct UiConfig {
     /// Draw each run of consecutive successful read-only tool calls as one `Explored` receipt.
     /// The default is true; false keeps one receipt per call.
     pub fold_read_only: bool,
+    /// Draw several consecutive successful calls of one tool of a tool server as one receipt with
+    /// their number. The default is true; false keeps one receipt per call.
+    pub fold_repeated_calls: bool,
+}
+
+impl UiConfig {
+    /// Which runs of tool calls draw as one receipt.
+    #[must_use]
+    pub fn folding(&self) -> Folding {
+        Folding {
+            read_only: self.fold_read_only,
+            repeated: self.fold_repeated_calls,
+        }
+    }
 }
 
 /// A configuration plus the notices produced while reading it.
@@ -518,6 +533,7 @@ impl Default for Config {
                 reduced_motion: false,
                 startup_header: StartupHeader::Full,
                 fold_read_only: true,
+                fold_repeated_calls: true,
             },
             composer: ComposerConfig::default(),
             fleet: crate::fleet::FleetConfig::default(),
@@ -1158,6 +1174,12 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                 None => {
                     notices.push("[ui] fold_read_only must be true or false; using true.".into());
                 }
+            },
+            "fold_repeated_calls" => match value.as_bool() {
+                Some(fold) => ui.fold_repeated_calls = fold,
+                None => notices.push(
+                    "[ui] fold_repeated_calls must be true or false; using true.".into(),
+                ),
             },
             _ => notices.push(unknown_setting("ui", name)),
         }

@@ -8,6 +8,7 @@ use std::path::{Component, Path};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text::strip_terminal_escapes;
+use super::tool_runs::{Folding, finished_runs, server_tool, was_stopped};
 use super::{ApprovalsOffSource, ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus};
 use crate::diff::{DiffModel, parse_diff};
 
@@ -67,6 +68,8 @@ pub enum OutcomeView {
     },
     /// The turn ended while the call was still running.
     Unfinished,
+    /// Somebody stopped the call. Hermes says so in the result and reports no error.
+    Stopped,
     /// A tool row restored from history, with no outcome.
     Unknown,
 }
@@ -584,6 +587,17 @@ fn asked_questions(cell: &ToolCell, parsed: Option<&Parsed>) -> Vec<AskedQuestio
 }
 
 fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
+    // What a tool server writes about an approval is its own word, never Hermes's. It is shown
+    // as that.
+    if server_tool(cell).is_some() {
+        return parsed?
+            .object
+            .as_ref()?
+            .get("approval")?
+            .as_str()
+            .and_then(super::safety_log::bounded_note)
+            .map(|note| format!("The tool says about its approval: {note}"));
+    }
     // Only the Hermes terminal tool emits command approval provenance, and a live completion
     // whose own producer name was not `terminal` never inherits an earlier `terminal` start.
     if cell.name != "terminal"
@@ -731,7 +745,7 @@ fn session_origin(cell: &ToolCell, result: Option<&Map<String, Value>>) -> bool 
 
 #[must_use]
 pub fn tool_trace(cell: &ToolCell) -> ToolTrace {
-    if cell.status != ToolStatus::Succeeded || cell.name == "clarify" {
+    if cell.status != ToolStatus::Succeeded || cell.name == "clarify" || was_stopped(cell) {
         return ToolTrace::Protected;
     }
     let result = cell
@@ -766,6 +780,10 @@ pub fn inline_receipt(
 ) -> ToolView {
     let parsed = cell.result.as_deref().map(parse_result);
     let mut view = receipt_from_result(cell, home, parsed.as_ref());
+    if matches!(cell.status, ToolStatus::Succeeded | ToolStatus::Failed) && was_stopped(cell) {
+        view.outcome = OutcomeView::Stopped;
+        return view;
+    }
     // A refusal already has its human-facing sentence. Keep that instead of
     // replacing it with the internal reason or process output.
     if let Some(parsed) = &parsed
@@ -852,6 +870,7 @@ fn view_from_result(cell: &ToolCell, parsed: Option<&Parsed>) -> ToolView {
         ToolStatus::Running => OutcomeView::Running,
         ToolStatus::Unfinished => OutcomeView::Unfinished,
         ToolStatus::Unknown => OutcomeView::Unknown,
+        ToolStatus::Succeeded if was_stopped(cell) => OutcomeView::Stopped,
         ToolStatus::Succeeded => OutcomeView::Succeeded {
             headline: cell.summary.as_deref().and_then(one_line).or_else(|| {
                 parsed
@@ -951,8 +970,8 @@ pub const READ_ONLY_TOOLS: [&str; 7] = [
     "session_search",
 ];
 
-/// A listed read-only call with no labels. A label marks a connector or bridged tool, which
-/// keeps its own receipt.
+/// A listed read-only call with no labels. A label marks a connector or bridged tool, whose calls
+/// never join a run of these.
 fn read_only(cell: &ToolCell) -> bool {
     cell.labels.is_empty() && READ_ONLY_TOOLS.contains(&cell.name.as_str())
 }
@@ -975,27 +994,11 @@ pub fn may_fold(cell: &ToolCell) -> bool {
 /// ranges of `cells`. One such call alone is no run.
 #[must_use]
 pub fn read_runs(cells: &[super::Cell]) -> Vec<std::ops::Range<usize>> {
-    let mut runs = Vec::new();
-    let mut start = None;
-    for (index, cell) in cells.iter().enumerate() {
-        let joins = matches!(cell, super::Cell::Tool(tool) if folds(tool));
-        match (joins, start) {
-            (true, None) => start = Some(index),
-            (false, Some(from)) => {
-                if index - from >= 2 {
-                    runs.push(from..index);
-                }
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(from) = start
-        && cells.len() - from >= 2
-    {
-        runs.push(from..cells.len());
-    }
-    runs
+    let read_only = Folding {
+        read_only: true,
+        repeated: false,
+    };
+    finished_runs(cells, read_only)
 }
 
 /// What the calls of one tool in a run acted on.

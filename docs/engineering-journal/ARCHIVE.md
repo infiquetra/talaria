@@ -26,6 +26,13 @@ and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every
 review after a typed yes. DECISIONS.md has
 [the reasons](DECISIONS.md#nothing-is-posted-at-github-without-a-typed-yes-and-a-run-is-posted-once).
 
+### I-131, a part. One receipt for repeated calls of a tool server
+
+Consecutive successful calls of one tool of a tool server are
+[one receipt with their number](../terminal-ui.md#several-calls-of-one-tool-of-a-tool-server). DECISIONS.md has
+[what belongs together](DECISIONS.md#calls-of-a-tool-server-share-a-receipt-only-when-they-are-the-same-tool-and-all-succeeded). The
+search in the text of all sessions is still in [QUEUED.md](QUEUED.md#i-131-search-in-the-text-of-all-sessions).
+
 ### I-149. A prompt typed while Hermes restarts
 
 It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the

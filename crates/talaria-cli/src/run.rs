@@ -67,6 +67,7 @@ use talaria_core::providers::{ProvidersEffect, ProvidersView};
 use talaria_core::put_away::{Input as PutAwayInput, Place};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
+use talaria_core::session::tool_runs::{Folding, finished_runs};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
@@ -1980,7 +1981,7 @@ struct Transcript {
 /// the callback sequence, rather than a cell index, determines its position.
 enum WorkspaceCommit {
     /// A finished cell, with how long it streamed when it is a reasoning block the screen
-    /// timed, and its place in a run of read-only calls. Both are kept here because a later
+    /// timed, and its place in a run of calls. Both are kept here because a later
     /// session reuses the cell's id.
     Cell(Box<Cell>, Option<Duration>, RunPart),
     Lines(Vec<Line<'static>>),
@@ -1989,7 +1990,7 @@ enum WorkspaceCommit {
     UnrecordedLines(Vec<Line<'static>>),
 }
 
-/// Where a committed tool call stands in a run of read-only calls that reached scrollback
+/// Where a committed tool call stands in a run of calls that reached scrollback
 /// together and draws as one receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunPart {
@@ -2003,9 +2004,9 @@ enum RunPart {
     Member,
 }
 
-/// Each cell's place in the runs of read-only calls among `cells`, which reached scrollback
-/// together. With folding off, every cell is alone.
-fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
+/// Each cell's place in the runs among `cells` that draw as one receipt, which reached scrollback
+/// together.
+fn run_parts(cells: &[Cell], folding: Folding) -> Vec<RunPart> {
     let mut parts: Vec<_> = cells
         .iter()
         .map(|cell| match cell {
@@ -2013,18 +2014,16 @@ fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
             _ => RunPart::Alone,
         })
         .collect();
-    if fold {
-        for run in talaria_core::session::tool_view::read_runs(cells) {
-            parts[run.start] = RunPart::Lead(run.len());
-            for part in &mut parts[run.start + 1..run.end] {
-                *part = RunPart::Member;
-            }
+    for run in finished_runs(cells, folding) {
+        parts[run.start] = RunPart::Lead(run.len());
+        for part in &mut parts[run.start + 1..run.end] {
+            *part = RunPart::Member;
         }
     }
     parts
 }
 
-/// The workspace's one receipt for each run of read-only calls, by entry position: the
+/// The workspace's one receipt for each run of calls, by entry position: the
 /// committed entries, then the live cells after them, where `open` holds the runs that still
 /// wait, as ranges of `live`. `None` leaves the entry to the transcript renderer; a run's later
 /// calls draw nothing.
@@ -2032,7 +2031,7 @@ fn workspace_fold_rows(
     history: &[WorkspaceCommit],
     live: &[Cell],
     open: Vec<std::ops::Range<usize>>,
-    fold: bool,
+    folding: Folding,
     tools: &ToolCellLines,
     width: u16,
 ) -> Vec<Option<Vec<Line<'static>>>> {
@@ -2065,16 +2064,12 @@ fn workspace_fold_rows(
                     _ => None,
                 })
                 .collect();
-            Some(tools.explored_lines(&run, width, false))
+            Some(tools.run_lines(&run, width, false))
         }
         WorkspaceCommit::Cell(_, _, RunPart::Member) => Some(Vec::new()),
         _ => None,
     });
-    let plan = if fold {
-        FoldPlan::of(live, open)
-    } else {
-        FoldPlan::none()
-    };
+    let plan = FoldPlan::with(live, open, folding);
     committed
         .chain(live.iter().map(|cell| plan.lines(cell, width, tools)))
         .collect()
@@ -7079,6 +7074,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.config.ui.tool_verbosity
     }
 
+    fn fold_repeated_calls(&self) -> bool {
+        self.config.ui.fold_repeated_calls
+    }
+
     fn sync_tool_display(&mut self, view: &View<'_>) {
         use talaria_app::app::ToolApprovals;
         use talaria_core::session::ApprovalsOffSource;
@@ -8509,15 +8508,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 let cards = &self.prompts;
                 let (reasoning, reasoning_clock) = (self.reasoning, &self.reasoning_clock);
                 let transcript_key = self.keymap.label(Action::TranscriptOpen);
-                // A run of read-only calls draws as one receipt; while it is open, that is one
+                // A run of calls draws as one receipt; while it is open, that is one
                 // row however many calls it holds.
                 let live = state.live_tail();
                 let offset = state.final_prefix_len();
                 let open = state
-                    .waiting_read_runs()
+                    .waiting_runs()
                     .into_iter()
                     .map(|run| run.start - offset..run.end - offset);
-                let plan = FoldPlan::for_display(live, open, self.config.ui.fold_read_only, tools);
+                let plan = FoldPlan::for_display(live, open, self.config.ui.folding(), tools);
                 // A long open reply drawn from its last lines only: the cut marker's count is
                 // then a floor.
                 let mut shortened = false;
@@ -9311,7 +9310,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let committed = self.workspace_committed_cells;
             let open: Vec<std::ops::Range<usize>> = view
                 .state
-                .map(SessionState::waiting_read_runs)
+                .map(SessionState::waiting_runs)
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|run| Some(run.start.checked_sub(committed)?..run.end - committed))
@@ -9320,7 +9319,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 &self.workspace_history,
                 live,
                 open,
-                self.config.ui.fold_read_only,
+                self.config.ui.folding(),
                 &self.cells,
                 body_width,
             );
@@ -9513,7 +9512,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn retain_workspace_cells(&mut self, cells: &[Cell]) {
         let now = Instant::now();
-        let parts = run_parts(cells, self.config.ui.fold_read_only);
+        let parts = run_parts(cells, self.config.ui.folding());
         self.workspace_history
             .extend(cells.iter().zip(parts).map(|(cell, part)| {
                 let took = match cell {
@@ -9532,13 +9531,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
-        // Each run of read-only calls in this commit reaches scrollback as one receipt.
-        let plan = FoldPlan::for_display(
-            cells,
-            None,
-            self.config.ui.fold_read_only,
-            &self.in_force.cells,
-        );
+        // Each run of calls in this commit reaches scrollback as one receipt.
+        let plan =
+            FoldPlan::for_display(cells, None, self.config.ui.folding(), &self.in_force.cells);
         let render = FoldedCells::new(&render, &self.in_force.cells, &plan);
         let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
@@ -17437,6 +17432,52 @@ mod tests {
         let output = committed_reads(false, &cells);
         assert!(!output.contains("Explored"), "{output:?}");
         assert_eq!(output.matches("Read").count(), 2, "{output:?}");
+    }
+
+    fn server_call(id: u64) -> Cell {
+        let Cell::Tool(mut tool) = read_call(id, "") else {
+            unreachable!("a tool cell");
+        };
+        tool.name = "mcp__lab__echo".to_owned();
+        tool.args = Some(json!({"text": format!("text {id}")}));
+        tool.labels = vec![json!({
+            "kind": "mcp", "app": "Lab", "action": "echo", "text": "Lab echo",
+            "name": "mcp__lab__echo", "emoji": "", "preview": "",
+        })];
+        tool.result = Some(json!({"result": "ok"}).to_string());
+        Cell::Tool(tool)
+    }
+
+    #[test]
+    fn calls_of_one_server_tool_are_one_receipt_in_scrollback_and_in_the_workspace() {
+        use talaria_app::app::Screen;
+        for fold in [true, false] {
+            let buf = FoldBuf::default();
+            let history = tempfile::tempdir().unwrap();
+            let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+            screen.config.ui.fold_repeated_calls = fold;
+            assert_eq!(Screen::fold_repeated_calls(&screen), fold);
+            Screen::commit_cells(
+                &mut screen,
+                &[server_call(1), server_call(2), server_call(3)],
+            );
+            let scrollback = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+            let mut state = AppState::new("workspace-server-calls");
+            state.layout.preferences.work_panel = true;
+            screen.draw(&state.view());
+            let workspace: String = screen
+                .terminal
+                .active_buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            for output in [scrollback, workspace] {
+                let names = if fold { 1 } else { 3 };
+                assert_eq!(output.matches("Lab echo").count(), names, "{output:?}");
+                assert_eq!(output.contains("3 calls"), fold, "{output:?}");
+            }
+        }
     }
 
     #[test]

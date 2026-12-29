@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [One line for several calls of the same tool of a tool server](docs/terminal-ui.md#several-calls-of-one-tool-of-a-tool-server), such as `Lab · echo · 12 calls`, instead of twelve lines. A call that failed, was stopped or carries a note about an approval keeps its own line. The transcript view still has every call. `[ui] fold_repeated_calls = false` turns it off.
 - [Steer a session from the fleet view](docs/terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it): in the reply line, Alt+K hands your text to the turn that runs, and Enter queues it as before. If the turn ends before the agent has read it, the text comes back into the line and Enter sends it as a new prompt. The key is `fleet_steer` under `[keys]`.
 - The peek of a session in `/fleet` says [how far its plan is](docs/terminal-ui.md#how-far-a-session-is): `Plan: 1 of 3 done · Write the tests`.
 - `/fleet` shows [what every session has cost](docs/terminal-ui.md#what-the-sessions-have-cost), also those that another program opened, as far as Hermes knows it. `incl.` stands for a plan, and nothing for a cost that is not known.

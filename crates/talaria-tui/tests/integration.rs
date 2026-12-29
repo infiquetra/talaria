@@ -257,6 +257,8 @@ mod queue_preview;
 mod reasoning_label;
 #[path = "integration/reopened_session.rs"]
 mod reopened_session;
+#[path = "integration/repeated_calls.rs"]
+mod repeated_calls;
 #[path = "integration/replay_commit.rs"]
 mod replay_commit;
 #[path = "integration/reply_commit.rs"]
