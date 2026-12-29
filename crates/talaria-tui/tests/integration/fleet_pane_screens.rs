@@ -273,9 +273,8 @@ fn expect_screen(
     for (index, line) in body.into_iter().take(room).enumerate() {
         lines[index] = line.trim_end().to_owned();
     }
-    if let Some(notice) = notice {
-        lines[height - 2] = notice.trim_end().to_owned();
-    }
+    let notice = notice.unwrap_or(super::fleet_view_screens::PUT_AWAY_KEYS);
+    lines[height - 2] = notice.trim_end().to_owned();
     lines[height - 1] = fit(FOOTER, width).trim_end().to_owned();
     lines
 }

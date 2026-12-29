@@ -119,6 +119,8 @@ mod capabilities_replay;
 #[path = "integration/capabilities_service.rs"]
 mod capabilities_service;
 
+#[path = "integration/cd_folders.rs"]
+mod cd_folders;
 #[path = "integration/checklist_wiring.rs"]
 mod checklist_wiring;
 
@@ -341,6 +343,9 @@ mod prompt_history;
 #[path = "integration/prompt_skills.rs"]
 mod prompt_skills;
 
+#[path = "integration/prompt_waits.rs"]
+mod prompt_waits;
+
 #[path = "integration/prompts_props.rs"]
 mod prompts_props;
 
@@ -528,6 +533,10 @@ mod workflow_results;
 #[path = "integration/workspace_service.rs"]
 mod workspace_service;
 
+#[path = "integration/instructions.rs"]
+mod instructions;
+#[path = "integration/worktree_base.rs"]
+mod worktree_base;
 #[path = "integration/worktree_git.rs"]
 mod worktree_git;
 

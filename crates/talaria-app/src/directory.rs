@@ -261,7 +261,7 @@ impl DirectoryService {
                 }
                 let scope = match origin {
                     RowOrigin::Live => "live",
-                    RowOrigin::Stored => "stored",
+                    RowOrigin::Stored | RowOrigin::Archived => "stored",
                 };
                 // CanonicalListParams serializes even a false picker flag.
                 // Older gateways reject the presence of the key itself.

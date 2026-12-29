@@ -19,6 +19,7 @@ use talaria_core::session::SessionState;
 
 use crate::keys::{Action, Key, KeyCode, KeyKind, KeyMap};
 use crate::prompts::PromptStack;
+use crate::put_away::{self, Foot, PutAwayKeys};
 
 use rows::{
     Columns, body_lines, cut, cut_tail, draw_body_line, draw_text, header_text, not_listed_lines,
@@ -206,6 +207,7 @@ pub struct FleetKeyLabels {
     pub skip: Option<String>,
     pub review: Option<String>,
     pub filter: Option<String>,
+    pub put_away: PutAwayKeys,
 }
 
 impl Default for FleetKeyLabels {
@@ -222,6 +224,7 @@ impl Default for FleetKeyLabels {
             skip: some("pagedown"),
             review: some("v"),
             filter: some("/"),
+            put_away: PutAwayKeys::default(),
         }
     }
 }
@@ -242,6 +245,7 @@ impl FleetKeyLabels {
             skip: label(Action::FleetPageDown),
             review: label(Action::FleetReview),
             filter: label(Action::FleetFilter),
+            put_away: PutAwayKeys::of_the_fleet(map),
         }
     }
 }
@@ -495,7 +499,12 @@ impl FleetView {
             return;
         }
         let width = usize::from(area.width);
-        let notice_row = area.bottom() - 2;
+        let foot = foot(state, theme, area);
+        let notice_row = match &foot {
+            Some(foot) if foot.asks() => area.bottom().saturating_sub(foot.height()),
+            Some(foot) => (area.bottom() - 1).saturating_sub(foot.height()),
+            None => area.bottom() - 2,
+        };
         let footer_row = area.bottom() - 1;
 
         if !matches!(panel, Some(Panel::Session(_)))
@@ -522,7 +531,16 @@ impl FleetView {
             }
             draw_text(buf, area.x, area.y, LOOKING, width, theme.notice);
         }
-        draw_notice(state, area, buf, theme, notice_row, views);
+        match &foot {
+            Some(foot) => foot.draw(area, buf, views, theme.notice),
+            None => draw_notice(state, area, buf, theme, notice_row, views),
+        }
+        if foot.as_ref().is_some_and(Foot::asks) {
+            if let Some(v) = views {
+                v.finish(area, buf, t::LIST_BACKGROUND, true);
+            }
+            return;
+        }
         let footer = cut(
             &footer_text(state, theme, has_card, panel.as_ref()),
             width,
@@ -705,6 +723,31 @@ fn draw_body(
     }
 }
 
+/// Whether all of the question in front is on the screen. A yes counts only then.
+#[must_use]
+pub fn is_question_whole(state: &FleetViewState, area: Rect) -> bool {
+    area.width >= MIN_WIDTH
+        && area.height >= MIN_HEIGHT
+        && state
+            .question()
+            .is_some_and(|(_, text)| put_away::shows_whole(&text, area))
+}
+
+/// What stands below the list in place of the notice: a question, or a sentence about an end or an
+/// archive.
+fn foot(state: &FleetViewState, theme: &FleetTheme, area: Rect) -> Option<Foot> {
+    match state.focus() {
+        Focus::ConfirmStop => {
+            let (_, text) = state.question()?;
+            let yes = put_away::hints(&[(&theme.keys.stop, "stop it")]);
+            let keys = format!("{yes} · any other key keeps it running");
+            Some(Foot::question(&text, &keys, area))
+        }
+        Focus::PutAway | Focus::List => Foot::of(state.put_away(), &theme.keys.put_away, area),
+        _ => None,
+    }
+}
+
 fn draw_notice(
     state: &FleetViewState,
     area: Rect,
@@ -725,6 +768,15 @@ fn draw_notice(
         return;
     }
     let Some(notice) = state.notice() else {
+        let keys = &theme.keys.put_away;
+        let text = put_away::hints(&[(&keys.end, "end"), (&keys.archive, "archive")]);
+        if can_be_put_away(state) {
+            let hints = match views {
+                Some(v) => crate::chrome::hints(v, &text, t::FLEET_SECONDARY, theme.footer),
+                None => ratatui::text::Line::styled(text, theme.footer),
+            };
+            buf.set_line(area.x, row, &hints, area.width);
+        }
         return;
     };
     let width = usize::from(area.width);
@@ -752,6 +804,17 @@ fn draw_notice(
             theme.notice,
         );
     }
+}
+
+/// Whether the cursor is on a session of Hermes, and nothing else is in front.
+fn can_be_put_away(state: &FleetViewState) -> bool {
+    *state.focus() == Focus::List
+        && state.triage_request().is_none()
+        && state.selected_run().is_none()
+        && state
+            .cursor()
+            .and_then(|key| state.find_row(key))
+            .is_some_and(|row| row.backend() == talaria_core::fleet::FleetBackend::Hermes)
 }
 
 fn footer_text(
@@ -796,10 +859,8 @@ fn footer_text(
                 |hint| format!("{BACK_TO_LIST} · {hint}"),
             )
         }
-        Focus::ConfirmStop => theme.keys.stop.as_ref().map_or_else(
-            || "Esc cancel".to_owned(),
-            |key| format!("Esc cancel · {key} confirm stop"),
-        ),
+        // The question has its keys below it.
+        Focus::ConfirmStop | Focus::PutAway => String::new(),
         Focus::List => {
             let escape = if !state.filter_text().is_empty() {
                 "clear filter"

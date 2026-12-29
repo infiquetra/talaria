@@ -551,6 +551,8 @@ fn flight_route(path: &str) -> (&'static str, bool) {
         "/api/learning/node" => ("/api/learning/node", false),
         // Usage totals name the models and what was spent on them: the route, never the body.
         "/api/analytics/usage" => ("/api/analytics/usage", false),
+        // Titles and first words of conversations: the route, never the body.
+        "/api/sessions" => ("/api/sessions", false),
         _ => {
             let template = [
                 ("/api/auth/", "/api/auth/*"),

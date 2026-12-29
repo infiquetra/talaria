@@ -1207,3 +1207,89 @@ fn the_selection_waits_for_the_changed_prompt() {
     desk.list(&[A, C, ("b2", "sub-1", "bravo two", "queued")]);
     assert_eq!(desk.state.queue.selection, aid("b2"));
 }
+
+/// A row names the program that sent it, and never this window.
+#[test]
+fn a_row_names_the_program_that_sent_it() {
+    let row = |id: &str, input: &str, client: Value| {
+        let mut row = wire(0, &(id, input, "hello", "queued"));
+        row["client"] = client;
+        row
+    };
+    let mut result = row("result", "in-4", json!({"name": "build-bot"}));
+    result["automation"] = json!(true);
+    let pending = [
+        row(
+            "bot",
+            "in-1",
+            json!({"name": "build-bot", "version": "1.0", "kind": "webapp"}),
+        ),
+        row(
+            "own",
+            "talaria-0123-7",
+            json!({"name": "talaria", "kind": "tui"}),
+        ),
+        row(
+            "window",
+            "talaria-4567-1",
+            json!({"name": "talaria", "kind": "tui"}),
+        ),
+        row("plain", "in-3", Value::Null),
+        result,
+    ];
+    let mut desk = Desk::new();
+    desk.info(json!({"pending": pending, "running": true}));
+    let mut view = desk.state.queue.view(true);
+    view.leave_out_own("talaria-0123-");
+    let named: Vec<(&str, &str)> = view
+        .sent_by
+        .iter()
+        .map(|(id, name)| (id.0.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(named, [("bot", "build-bot"), ("window", "talaria")]);
+    // A row that left takes its name along.
+    desk.list(&[]);
+    assert!(desk.state.queue.view(true).sent_by.is_empty());
+}
+
+fn typed_cells(state: &SessionState, text: &str) -> usize {
+    let is_it = |cell: &&Cell| matches!(cell, Cell::User(user) if user.text == text);
+    state.cells().iter().filter(is_it).count()
+}
+
+/// A prompt that the person took back is forgotten, and what stands on the screen stays there.
+#[test]
+fn a_prompt_that_was_taken_back_is_forgotten_without_a_word() {
+    let mut state = SessionState::empty(SessionId::new(SESSION));
+    let submit = |id: &str| Event::Submit {
+        text: "hello".into(),
+        display: "hello".into(),
+        submission_id: id.into(),
+        attachments: Vec::new(),
+    };
+    update(&mut state, submit("s1"));
+    let cells = state.cells().len();
+    let dropped = Event::SubmitDropped {
+        submission_id: "s1".into(),
+    };
+    assert!(update(&mut state, dropped).is_empty());
+    assert_eq!(state.cells().len(), cells);
+    assert!(state.queue.ledger.is_empty());
+    // A turn that starts now is not taken for that prompt.
+    update(&mut state, ev(1, "message.start", json!({})));
+    assert_eq!(typed_cells(&state, "hello"), 1);
+}
+
+/// A session read again from Hermes learns of a prompt whose cell the screen already shows.
+#[test]
+fn a_prompt_on_the_screen_is_carried_into_a_session_read_again() {
+    let mut fresh = SessionState::empty(SessionId::new(SESSION));
+    talaria_core::session::reducer::restore_submit(&mut fresh, "hello", "hello", "s1", &[]);
+    assert_eq!(typed_cells(&fresh, "hello"), 1);
+    assert!(fresh.queue.ledger.contains_key(&SubmissionId("s1".into())));
+    let admitted = Event::SubmitDropped {
+        submission_id: "s1".into(),
+    };
+    update(&mut fresh, admitted);
+    assert_eq!(typed_cells(&fresh, "hello"), 1);
+}

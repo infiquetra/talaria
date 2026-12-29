@@ -52,6 +52,12 @@ pub enum Event {
         /// Plain error text from the application.
         reason: String,
     },
+    /// The person has the prompt back, or it is kept elsewhere: forget the submit without a word.
+    /// The user cell, if placed, stays.
+    SubmitDropped {
+        /// Id of the entry to drop.
+        submission_id: String,
+    },
     /// A person stopped the foreground turn and wants queued prompts to wait.
     Stop,
     /// Interrupt the running turn without holding the queue. Seals nothing.

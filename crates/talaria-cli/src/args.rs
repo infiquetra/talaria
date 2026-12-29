@@ -9,6 +9,7 @@ use clap::{ColorChoice, CommandFactory, Parser};
 
 use talaria_app::bg::explicit_slug;
 use talaria_app::launch::{Launch, StartMode, UsageError, new_session_options, parse_effort};
+use talaria_app::worktree::Base;
 
 // The binary enables capture before dispatch. Library callers and command parsers stay inert.
 static CAPTURE_ENABLED: OnceLock<bool> = OnceLock::new();
@@ -116,7 +117,7 @@ fn reject_bench(value: &str) -> Result<String, String> {
     version,
     about = "Talk to a Hermes session from the terminal.",
     color = ColorChoice::Never,
-    after_long_help = "talaria <command> --help shows the options of one command.\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nUse --budget-tokens N to stop when reported token usage exceeds N, excluding cache reads.\nOne budget covers the entire invocation, including streamed turns and schema correction.\nOn exit 5 the turn may have stopped part-way. Check the session before retrying.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n5 token budget exhausted, 124 timed out, 129 hangup, 130 interrupted,\n141 output pipe closed with stream-json, 143 terminated.\nAutomation guide: docs/print-mode-in-scripts.md\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
+    after_long_help = "talaria <command> --help shows the options of one command.\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nUse --budget-tokens N to stop when reported token usage exceeds N, excluding cache reads.\nOne budget covers the entire invocation, including streamed turns and schema correction.\nOn exit 5 the turn may have stopped part-way. Check the session before retrying.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n5 token budget exhausted, 124 timed out, 129 hangup, 130 interrupted,\n141 output pipe closed with stream-json, 143 terminated.\nAutomation guide: docs/print-mode-in-scripts.md\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. --base NAME starts from another branch of origin, and --base '#123' or the address of a\npull request from the newest commit of that pull request. That is somebody else's code: its\ninstruction files steer the agent, and nothing from .worktreeinclude is brought into the tree.\nOtherwise folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree. So does --base.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
 )]
 pub struct Cli {
     /// Skip the local flight recording for this invocation.
@@ -161,7 +162,7 @@ pub struct Cli {
         long,
         value_name = "PATH",
         value_parser = talaria_app::launch::remote_cwd,
-        conflicts_with_all = ["worktree", "name", "resume"],
+        conflicts_with_all = ["worktree", "name", "base", "resume"],
     )]
     pub cwd: Option<String>,
     /// Start interactive sessions with Hyper on: plain prompts are handled as workflows.
@@ -177,6 +178,10 @@ pub struct Cli {
     /// Name for the worktree. Needs `--worktree`.
     #[arg(long)]
     pub name: Option<String>,
+    /// Start the worktree from this branch of origin, or from a pull request as '#123' or by its
+    /// address, in place of the default branch. Needs `--worktree`.
+    #[arg(long, value_name = "BRANCH", allow_hyphen_values = true)]
+    pub base: Option<String>,
     /// The prompt for -p or --bg. Without one it is read from standard input.
     #[arg(value_name = "PROMPT")]
     pub prompt: Option<String>,
@@ -210,6 +215,11 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Where the worktree starts. The check of the options has refused a text that is no base.
+    pub(crate) fn worktree_base(&self) -> Option<Base> {
+        self.base.as_deref().and_then(|base| Base::parse(base).ok())
+    }
+
     pub(crate) fn token_budget(&self) -> Option<u64> {
         let value = self.budget_tokens.as_deref()?;
         if !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -641,6 +651,10 @@ pub struct PrintUsageError {
 pub const WORKTREE_WITH_REMOTE: &str =
     "talaria --worktree makes its worktree on this machine; it cannot be combined with --remote.";
 
+/// What `--base` takes, said after a refusal of something else.
+const BASE_FORMS: &str = "Give a branch of origin by its name, or a pull request as '#123' or by its address; \
+     nothing was started.";
+
 pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
     let error = |what: String, next_step: String| PrintUsageError { what, next_step };
     let help = |what: &str| error(what.into(), "Run talaria --help.".into());
@@ -686,6 +700,12 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
                 "talaria --name needs at least one ASCII letter or digit.",
             ));
         }
+    }
+    if let Some(base) = &cli.base {
+        if !cli.worktree {
+            return Err(help("talaria --base needs --worktree."));
+        }
+        Base::parse(base).map_err(|what| error(what, BASE_FORMS.into()))?;
     }
     if cli.bg && cli.timeout.is_some() {
         return Err(help("--timeout only works with -p."));

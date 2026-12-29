@@ -286,6 +286,9 @@ The same keys work in the list of skills that opens for a name [inside a prompt]
 On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, type
 `/queue resume`, or send a new message (held prompts run first).
 
+While a prompt [waits for Hermes to come back](guide.md#when-hermes-restarts), Alt+Up and Esc take the newest one
+back into the empty composer.
+
 ## Session picker keys
 
 | Action | Default keys | What it does | Config name |
@@ -306,11 +309,17 @@ On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, ty
 | Picker refresh | Ctrl+R | Refresh the view. | `picker_refresh` |
 | Picker source | S | Switch between Hermes, Claude Code and Codex. | `picker_source` |
 | Picker open copy | O | Open the copy that exists already. | `picker_open_copy` |
+| Picker end | Shift+X | End the selected session, after a question. | `picker_end` |
+| Picker archive | Shift+A | Archive the selected conversation after a question, or take an archived one back. | `picker_archive` |
+| Picker archived | A | Show the archived conversations, or the sessions again. | `picker_archived` |
+| Picker undo | U | Take back the conversation that was just archived. | `picker_undo` |
 | Picker close | Q | Close this view. | `picker_close` |
 
 When Hermes supports folder filtering, Right shows all folders and Left returns to this folder. These keys are fixed in the list and search views. With paging available, Down or PageDown past the last row loads the next page.
 
 With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-on-with-an-old-conversation) in front, Enter reads the end of one, the movement keys scroll it, and Tab chooses the profile that a copy goes into. The question before a copy takes Enter or Y for yes and Esc or N for no. An Enter that is held, or that comes at once after another key, does not count. Rename, branch, export and search work on Hermes sessions only.
+
+The question before a session [ends or is archived](terminal-ui.md#end-or-archive-a-session) takes Y or Enter for yes and N or Esc for no. It takes them only when all of it is on the screen and a quarter of a second has passed, so a key that was meant for something else does not count. These keys are fixed, and they are the same in the fleet.
 
 ## Session picker export keys
 
@@ -336,6 +345,9 @@ With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-
 | Fleet peek | Space | Peek at the selected session. | `fleet_peek` |
 | Fleet reply | R | Reply to the selected session. | `fleet_reply` |
 | Fleet stop | X | Request that the selected session stop. | `fleet_stop` |
+| Fleet end | Shift+X | End the selected session, after a question. | `fleet_end` |
+| Fleet archive | Shift+A | Archive the selected session, after a question. | `fleet_archive` |
+| Fleet undo | U | Take back the session that was just archived. | `fleet_undo` |
 | Fleet answer | A | Answer the selected session’s prompt. | `fleet_answer` |
 | Fleet filter | / | Filter the list. | `fleet_filter` |
 | Fleet profile next | Tab | Move to the next item. | `fleet_profile_next` |
@@ -343,6 +355,8 @@ With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-
 | Fleet new | N | Create a background session. | `fleet_new` |
 | Fleet new worktree | W | Create a background session in a worktree. | `fleet_new_worktree` |
 | Fleet review | V | Review the selected session’s changes. | `fleet_review` |
+
+The question before a stop takes the stop key once more as its yes and any other key as its no, after a quarter of a second as well.
 
 During a triage pass started with Alt+A (or A in the fleet list when no card is ready), PageDown skips the current background request for this pass and Esc returns to the list.
 

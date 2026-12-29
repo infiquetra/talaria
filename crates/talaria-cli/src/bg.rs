@@ -9,7 +9,7 @@ use talaria_app::bg::dialog::stage_text;
 use talaria_app::bg::outcome::{render_json_for, render_text_for};
 use talaria_app::bg::{
     CancelToken, LaunchConn, LaunchError, LaunchIds, LaunchOrigin, LaunchOutcome, LaunchRequest,
-    Stage, WorktreeWanted, exit_code, explicit_slug, run_launch, slugify,
+    Stage, WorktreeWanted, exit_code, explicit_slug, run_launch_from, slugify,
 };
 use talaria_app::commands::fresh_submission_id;
 use talaria_app::connection::OpenConnection;
@@ -17,7 +17,7 @@ use talaria_app::failure::{self, LaunchFailure};
 use talaria_app::headless::input::{MAX_STDIN_BYTES, PromptError, assemble_prompt};
 use talaria_app::launch::{Launch, new_request_id, worktree_unused_line};
 use talaria_app::models::{FlagsGiven, OfferedCreateKeys, apply_saved_default};
-use talaria_app::worktree::{self, GitRunner, WorktreeRecord};
+use talaria_app::worktree::{self, Base, GitRunner, WorktreeRecord};
 use tokio::sync::watch;
 
 use crate::args::Cli;
@@ -151,7 +151,9 @@ async fn background(cli: &Cli, launch: Launch, json: bool) -> u8 {
         submission_id: fresh_submission_id(),
     };
     let submission_id = ids.submission_id.clone();
-    let outcome = run_launch(&conn, &GitRunner::from_env(), request, ids, None, cancel).await;
+    let git = GitRunner::from_env();
+    let base = cli.worktree_base();
+    let outcome = run_launch_from(&conn, &git, request, ids, base, None, cancel).await;
     if let LaunchOutcome::Launched(launched) = &outcome
         && let Some(writer) = hermes_client::record::flight()
     {
@@ -189,6 +191,7 @@ pub fn run_in_worktree(cli: Cli) -> ExitCode {
             ));
         }
     };
+    let base = cli.worktree_base();
     let mut launch = match cli.into_launch() {
         Ok(launch) => launch,
         Err(error) => return ExitCode::from(refuse(&LaunchFailure::from(error))),
@@ -217,7 +220,7 @@ pub fn run_in_worktree(cli: Cli) -> ExitCode {
             "the async runtime could not start",
         )));
     };
-    let prepared = runtime.block_on(prepare_tree(&launch, &slug));
+    let prepared = runtime.block_on(prepare_tree(&launch, &slug, base.as_ref()));
     // The screen listens for signals itself; the preparation's listeners end here.
     drop(runtime);
     let record = match prepared {
@@ -259,7 +262,11 @@ fn remove_unused(record: &WorktreeRecord) {
 /// Make the tree, writing one progress line and any warnings to standard error. A refusal is
 /// written here with its next step and comes back as the exit code: 1, or the code of the
 /// signal that stopped the launch, which leaves no tree behind.
-async fn prepare_tree(launch: &Launch, slug: &str) -> Result<WorktreeRecord, u8> {
+async fn prepare_tree(
+    launch: &Launch,
+    slug: &str,
+    base: Option<&Base>,
+) -> Result<WorktreeRecord, u8> {
     let Some((cancel, stopped)) = cancel_on_signals() else {
         say(
             "could not listen for shutdown signals.",
@@ -279,8 +286,16 @@ async fn prepare_tree(launch: &Launch, slug: &str) -> Result<WorktreeRecord, u8>
             i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
         });
     let git = GitRunner::from_env();
-    let prepared =
-        worktree::prepare_worktree(&git, &launch.folder, slug, &launch.profile, now, &cancel).await;
+    let prepared = worktree::prepare_worktree_from(
+        &git,
+        &launch.folder,
+        slug,
+        &launch.profile,
+        now,
+        base,
+        &cancel,
+    )
+    .await;
     let clean = |text: &str| talaria_core::text::sanitize(text).into_owned();
     let signal = *stopped.borrow();
     match (prepared, signal) {

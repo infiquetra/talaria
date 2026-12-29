@@ -102,6 +102,8 @@ mod print_args;
 mod print_process;
 #[path = "integration/profiles_cmd.rs"]
 mod profiles_cmd;
+#[path = "integration/prompt_waits.rs"]
+mod prompt_waits;
 #[path = "integration/remote_cli.rs"]
 mod remote_cli;
 #[path = "integration/reply_scrollback.rs"]

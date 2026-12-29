@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod archived_api;
 pub mod audio_api;
 pub mod capabilities_api;
 pub mod channel;

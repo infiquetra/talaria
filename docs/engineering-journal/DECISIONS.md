@@ -61,6 +61,164 @@ nothing. A folder that Hermes reports and that is in none of them stays closed, 
 
 **Revisit when.** A session can work in several repositories at once.
 
+### An instruction file opens without a question only when three sides agree
+
+**Decision.** `/instructions` opens a file at once only if Hermes named it for this session, its own name is one that Hermes gives to
+instruction files, and the disk shows a regular file, no link, in the project or directly in the folder of this Hermes profile
+([`instructions.rs`](../../crates/talaria-app/src/instructions.rs)). For everything else a question shows the whole path, for a link the
+path it leads to. A key file (`.env`, `auth.json`, `.ssh/…` and the others that Hermes keeps from its own tools) never opens, by its
+own name or behind a link.
+
+- The path comes from a program that reads other people's repositories. `AGENTS.md` can be a link to anything.
+- The project ends at the Git repository. If that holds the person's whole home, only the session's own folder counts.
+- The file is looked at again just before the editor starts, and it must be the same one. It is the last argument of the editor,
+  and no shell reads it.
+- A yes counts only while the whole path fits on the screen.
+- `AGENTS.md` is made by the editor, not by Talaria. A person who closes the editor without saving has no empty file.
+
+**What a recording keeps.** The label and the state of each file. The path is taken out of the answer of `session.context_breakdown`
+before it is recorded, and a frame with the question in it is withheld whole, as with approval rules. A stand-in in one part of a frame
+would need a second drawing of each frame.
+
+**Rejected.** An editor inside Talaria. Reading the file to show it: then its content would be on the screen and in a recording. Rows
+for the files in the block of `/context`: that block is part of the conversation and has no selection.
+
+**Revisit when** Hermes reads changed instruction files in a running session.
+
+### A worktree with a pull request gets nothing that belongs to the person
+
+**Decision.** `--base` names a branch of `origin` or a pull request, and nothing else
+([`base.rs`](../../crates/talaria-app/src/worktree/base.rs)). Every way to write a pull request (`#7`, `pull/7/head`,
+`refs/pull/7/head`, its address) becomes the same value, and a tree that starts there
+
+- gets nothing from `.worktreeinclude`: no copies of keys and no links into the own checkout,
+- is on a new `talaria/…` branch without an upstream, so a push can't go to the pull request by accident,
+- is made without Git hooks: a `post-checkout` hook that installs packages would run what that code says, and one that links keys
+  would bring them there,
+- says that the code is somebody else's and that its instruction files steer the agent.
+
+Any other text that begins with `refs/` is refused, so no second spelling gets round these rules. An address counts only when it is of
+the repository of `origin`.
+
+**Git's answer decides.** If `origin` answered and does not have the branch, the start fails, also when an old copy is here; the line
+names the copy. The copy is used only when `origin` could not be reached. A pull request has no copy, so then it is refused. All of
+this happens before a folder, a branch or a session is made.
+
+**Rejected.** `gh pr checkout`: it needs a sign-in, and it sets the upstream. A question before the start: a script can't answer it, and
+the person has just named the pull request. Fetching submodules: their addresses come from the code that was checked out.
+
+**Revisit when** Hermes can start a session that reads no instruction files of its folder.
+
+### A folder after `/cd` is completed only when it arrives unchanged
+
+**Decision.** The list after `/cd` reads the disk on a thread of its own. A new letter replaces the look that waits, at most 50,000 names
+or two seconds of a folder are read, and an answer counts only for the text it was asked for. Each name goes through the parser of
+`/cd` before it is listed. One that would come back as something else (`-`, `~x`, a space at the end, a control character) is
+left out. No row is marked by itself: Enter moves to what is typed, and a row that the arrow keys chose fills the line first.
+
+- A network folder can hang for minutes, and a system call can't be stopped. So a hanging look keeps its thread, and at most a few
+  threads can hang; typing never waits for one.
+- A Tab that was pressed before the answer counts when it comes, but only for the same line.
+- On a remote gateway nothing is read. This disk has other folders than that machine.
+
+**Rejected.** Quotes or backslashes in the completed line: `/cd` takes the text as it is, so they would become part of the name. The
+completion of Hermes (`complete.path`): it lists files too, and it answers for the folder of the gateway.
+
+**Revisit when** Hermes completes folders for a session on another machine.
+
+### A prompt that waits for Hermes is sent at most once, and its id decides it
+
+A restart of Hermes takes 20 to 40 seconds. A prompt that was sent in that time came back as "Hermes refused the prompt
+(not_connected)", although nobody had refused anything.
+
+**Decision.** A prompt that Hermes can't take now waits, and is sent when its session is attached again.
+
+1. **The submission id decides, not the text and not the clock.** A prompt gets its id once and keeps it. Hermes stores one admission for
+   each id and answers a second request with the first one's receipt, so a prompt without a receipt is settled by sending the same request
+   again. That is safe whether Hermes has it, has run it, or has never seen it. A row of the queue with that id settles it too.
+2. **One rule for "never left" and "no receipt".** Both wait. The difference is only in what may come back: a text that may have run never
+   goes into the input box, where Enter would send it under a new id. It goes into the prompt history, with a line that says so.
+3. **It belongs to the session it was typed for.** The next one of a session leaves when Hermes has answered the one before, so the order
+   holds. If the session can't be opened any more, the text goes back to the person.
+4. **Two minutes for each prompt, then nothing is sent later.** A prompt that runs an hour later answers a question that nobody has any more.
+5. **One time for the next look, and none while nothing waits.** It is the earliest of the deadlines and, while the connection is up, of the
+   next try. `runtime_draining` with a connection that stays is tried every ten seconds.
+6. **Commands are not repeated.** `/undo` or `/goal` can mean something else after a restart. The line goes back into the empty box.
+   A command that Talaria runs itself and that needs Hermes does not even start while Hermes is away. So there is one place for all of
+   them, and none can run and be in the box too.
+7. **What comes back by itself stays together.** The next prompt goes below one that came back before it, while nobody has touched that.
+
+The rules are in [`waiting.rs`](../../crates/talaria-core/src/queue/waiting.rs) of the core, without a clock and without a connection. What
+the application does with them is in [its own `waiting.rs`](../../crates/talaria-app/src/app/waiting.rs).
+
+**Rejected.** Look for the text in the conversation that Hermes sends after the restart: two prompts can say the same, and Hermes joins
+prompts that waited together into one message. Keep the prompts over a restart of Talaria: what was typed for a conversation in front
+would then be sent into one that nobody looks at. Say that Hermes lost a prompt when its receipt says `completed` and no message has
+its text: the same is true of one that ran and was undone, so the sign is not certain.
+
+**Known limit.** A prompt for a session of another profile leaves when that profile is in front again, because each connection has one
+profile. If that takes more than two minutes, the text goes back to the person.
+
+**Revisit when.** Hermes stores prompts for a client that is away, or changes what it answers to an id that it has.
+
+### The reader of keys compares the size of the window itself
+
+`crossterm` waits for keys and for the signal of a new size at once. When both were there, its usual reader returned with the first and
+lost sight of the other: a new size stayed unseen, or a key waited for the next one.
+
+**Decision.** Three things together.
+
+1. The program is built with the library's other reader, the feature `use-dev-tty`. It asks again for what it has not read, so neither
+   waits. It reads the same terminal, and brings in one small crate that the tests had already.
+2. Each time the reader of keys wakes, it asks the system for the size, which is one call. If that is not the size it saw last, it sends the
+   change itself, and drops the report of the library that can follow, so a change is handled once. This is for a change that brings no
+   signal, such as one while a shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the
+   first look afterwards finds the new size. A size that can't be read changes nothing.
+3. The wait of 25 milliseconds is ours, on standard input. The library is asked only when something is there to read, for a few looks after
+   each of its events, because it can hold more of them, and four times a second for a signal without a new size, with which a terminal asks
+   to be drawn again. Left to wait itself, that reader goes round without sleeping for the last part of a millisecond of every wait,
+   [which cost six times the processor time](LEARNINGS.md#2026-12-29--a-wait-that-is-cut-to-whole-milliseconds-does-not-sleep-at-its-end).
+
+**Rejected.** A signal handler of our own: two in one program, and the key would still wait. The size at each frame: a change without a
+frame would stay unseen, and an idle screen draws none.
+
+**Revisit when.** The library's usual reader reads all that one wait reports. That is not so on its main branch today.
+
+### An end is said when the list says it, and an archive sends two numbers
+
+**Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first
+(`session.resume` without messages, on the side connection) and then ask one question that names what is lost. The rules are in
+[`put_away.rs`](../../crates/talaria-core/src/put_away.rs) of the core, the calls in
+[`put_away.rs`](../../crates/talaria-app/src/put_away.rs) of the application. The two views share them.
+
+**An end** has a fixed order: remove the queued prompts that the question counted, look again, stop the turn with its generation, wait
+until it rests, send `session.detach` with `end_reason: "user_exit"`, and read `session.list` and `session.active_list`. Each step
+can end it with a sentence, and nothing is sent after that.
+
+- Hermes answers `detached: true` to every end, also when it keeps the session. Only the lists know.
+- A stop starts the next queued prompt, which costs tokens. With `hold_queue` the session never ends. So the prompts go first, and only
+  those that the person was asked about.
+- An end without a stop leaves an open question open for up to 90 seconds. Then the model is asked again.
+- Hermes does not say why it keeps a session. Another client is the usual reason and not the only one, so the sentence says "may".
+
+**An archive** sends `expected_revision` and `expected_generation`. A turn that begins changes only the second. With the first
+alone, Hermes archives a session that works, and it goes on out of sight. After a conflict Talaria looks again. A session
+that works or waits now is refused; any other gets one more try with the numbers that the conflict named. An answer that was
+lost is never followed by a second request: `info.archived` says what happened.
+
+**The archived conversations** come from `GET /api/sessions?archived=only`, because no form of `session.list` has a closed one. The
+rows have the two numbers, so taking one back needs no look.
+
+**Keys.** Shift+X and Shift+A, because the fleet has `x` for a stop and `a` for an answer, and a capital letter is not hit by accident.
+In the search of `/resume` they are letters. The question takes a yes a quarter of a second after all of it is on the screen. The
+question before a stop had no such pause, so two `x` in one go stopped a turn; it has the same one now.
+
+**Rejected.** *Delete*: it can't be undone. *Asking without the look*: the question could not say what is lost. *The way of `rename`*,
+which sends revision 0 and corrects itself with its one retry: a real conflict would have none left. *Showing "ended" for a session
+that a person ended here*: they know it.
+
+**Revisit when** Hermes says in its answer whether the session ended, or lists archived conversations over its socket.
+
 ### A folder goes without `--force` when all its files have landed
 
 **Decision.** `worktrees prune`, and `worktrees remove` without `--force`, take a folder with uncommitted files when each of them is

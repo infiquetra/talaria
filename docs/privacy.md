@@ -171,6 +171,13 @@ the editor ends, also when it failed or when Talaria was closed. If Talaria was 
 to the tab removes it. Your editor can keep copies in places of its own, such as an undo file or a
 backup. When you copy a text, it goes to the clipboard of your terminal.
 
+### Instruction files
+
+Where your instruction files are is in no request log and no flight recording: the answer of Hermes is
+recorded with the name and the state of each file and without its path. The list of `/instructions`
+is recorded with the same names. While a question there shows a whole path, the screen is left out. What is
+in a file never passes through Talaria's screen or its recordings; your editor shows it.
+
 ### Conversations of other programs
 
 The session picker can show conversations of Claude Code and Codex. Hermes reads their logs on the

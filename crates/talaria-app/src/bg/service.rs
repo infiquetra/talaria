@@ -21,7 +21,7 @@ use crate::bg::request::LaunchRequest;
 use crate::bg::wire;
 use crate::failure;
 use crate::fleet::FleetHandle;
-use crate::worktree::{self, GitRunner};
+use crate::worktree::{self, Base, GitRunner};
 
 /// Launches of one Talaria process that may be starting at once.
 const MAX_IN_FLIGHT: usize = 3;
@@ -96,14 +96,39 @@ pub async fn run_launch(
     fleet: Option<&dyn LaunchFleet>,
     cancel: CancelToken,
 ) -> LaunchOutcome {
-    run_staged(conn, git, request, ids, fleet, &cancel, &|_| {}).await
+    run_launch_from(conn, git, request, ids, None, fleet, cancel).await
 }
 
+/// As [`run_launch`], with a worktree that starts at `base` in place of the default branch.
+pub async fn run_launch_from(
+    conn: &LaunchConn,
+    git: &GitRunner,
+    request: LaunchRequest,
+    ids: LaunchIds,
+    base: Option<Base>,
+    fleet: Option<&dyn LaunchFleet>,
+    cancel: CancelToken,
+) -> LaunchOutcome {
+    run_staged(
+        conn,
+        git,
+        request,
+        ids,
+        base.as_ref(),
+        fleet,
+        &cancel,
+        &|_| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_staged(
     conn: &LaunchConn,
     git: &GitRunner,
     request: LaunchRequest,
     ids: LaunchIds,
+    base: Option<&Base>,
     fleet: Option<&dyn LaunchFleet>,
     cancel: &CancelToken,
     stage: &(dyn Fn(Stage) + Sync),
@@ -131,6 +156,7 @@ async fn run_staged(
             exit_code: 2,
         });
     }
+    let has_tree = request.worktree.is_some();
     let profile = request.profile.clone();
     let routed = conn.routed_profile(&profile);
     let routed = routed.as_deref();
@@ -151,8 +177,16 @@ async fn run_staged(
             LaunchEffect::Describe => LaunchInput::Described(conn.describe()),
             LaunchEffect::PrepareWorktree { folder, slug } => {
                 stage(Stage::Fetching);
-                match worktree::prepare_worktree(git, &folder, &slug, &profile, now_unix(), cancel)
-                    .await
+                match worktree::prepare_worktree_from(
+                    git,
+                    &folder,
+                    &slug,
+                    &profile,
+                    now_unix(),
+                    base,
+                    cancel,
+                )
+                .await
                 {
                     Ok((record, mut found)) => {
                         warnings.append(&mut found);
@@ -179,8 +213,14 @@ async fn run_staged(
                 };
                 let created = create(conn, &params).await;
                 match created {
-                    Ok(created) => {
+                    Ok((created, backend)) => {
                         model.clone_from(&created.model);
+                        if has_tree {
+                            let home = conn.home();
+                            warnings.extend(
+                                worktree::place::warning(backend.as_deref(), home, &profile).await,
+                            );
+                        }
                         LaunchInput::Created(created)
                     }
                     Err(failure) => LaunchInput::Failed {
@@ -291,11 +331,12 @@ fn failed(step: Step, failure: CallFailure) -> LaunchInput {
 }
 
 /// `session.create`, sent again once, identically, when the first reply was lost on a
-/// connection that is still the same one. The request id makes the second send safe.
+/// connection that is still the same one. The request id makes the second send safe. Beside the
+/// session: where Hermes says its commands run.
 async fn create(
     conn: &LaunchConn,
     params: &serde_json::Value,
-) -> Result<crate::bg::machine::CreatedSession, CallFailure> {
+) -> Result<(crate::bg::machine::CreatedSession, Option<String>), CallFailure> {
     let generation = conn.generation();
     let mut reply = conn
         .call("session.create", params.clone(), wire::CREATE_TIMEOUT)
@@ -306,7 +347,12 @@ async fn create(
             .await;
     }
     let snapshot = reply?;
-    wire::read_created(&snapshot).map_err(CallFailure::Malformed)
+    let backend = snapshot
+        .pointer("/info/terminal_backend")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let created = wire::read_created(&snapshot).map_err(CallFailure::Malformed)?;
+    Ok((created, backend))
 }
 
 /// The view a just-admitted session has before the fleet's first read of it.
@@ -515,6 +561,7 @@ async fn launch_on_link(
         &shared.git,
         request,
         ids,
+        None,
         fleet.as_deref(),
         cancel,
         &notify,

@@ -180,7 +180,7 @@ pub async fn open_review_file(
     .map_err(|_| "The editor task did not finish.")?
 }
 
-fn run_editor(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+pub(crate) fn run_editor(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
     command
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
