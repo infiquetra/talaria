@@ -97,10 +97,14 @@ pub(crate) enum CallFailure {
         code: i64,
         message: String,
         reason: Option<String>,
+        /// What Hermes sent with the refusal, such as the numbers of a session that changed.
+        data: Value,
     },
     TooLarge,
     Dropped,
     TimedOut,
+    /// There is no connection, so nothing was sent.
+    NotConnected(String),
 }
 
 /// Calls that take long, over the side connection. The service stays free for others meanwhile.
@@ -132,6 +136,7 @@ impl SideCaller {
                 code: error.code,
                 message: error.message,
                 reason: error.reason,
+                data: error.data.unwrap_or_default(),
             }),
             Err(CallError::TimedOut { .. }) => Err(CallFailure::TimedOut),
             Err(_) if self.ending.was_too_large().await => Err(CallFailure::TooLarge),

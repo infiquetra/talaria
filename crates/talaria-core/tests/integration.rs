@@ -313,6 +313,8 @@ mod providers_rules;
 mod providers_signin;
 #[path = "integration/providers_steps.rs"]
 mod providers_steps;
+#[path = "integration/put_away.rs"]
+mod put_away;
 #[path = "integration/queue_intents.rs"]
 mod queue_intents;
 #[path = "integration/queue_reorder.rs"]

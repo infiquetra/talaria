@@ -233,6 +233,18 @@ pub enum FleetInput {
         /// Seconds since 1970.
         at: f64,
     },
+    /// The person ended or archived this session, and Hermes confirmed it.
+    PutAway {
+        /// Row.
+        key: RowKey,
+        /// Archived, and not ended. It can stay open in Hermes.
+        archived: bool,
+    },
+    /// The person took this conversation back from the archive.
+    TakenBack {
+        /// Row.
+        key: RowKey,
+    },
     /// The link dropped.
     ConnectionLost {
         /// Seconds since 1970.
@@ -531,9 +543,20 @@ pub struct FleetRegistry {
     quiet_after: Option<f64>,
     /// The home folder shown as `~` in a row's folder.
     user_home: Option<String>,
+    /// Ended or archived here, and whether archived. A list that was on its way then still has
+    /// them. An archived one stays out until a list came without it.
+    put_away: HashMap<RowKey, bool>,
 }
 
 impl FleetRegistry {
+    /// Whether a list still has a session that the person ended or archived. An archived one that
+    /// works or waits again has its row, because it spends.
+    fn hides(&self, key: &RowKey, is_active: bool) -> bool {
+        self.put_away
+            .get(key)
+            .is_some_and(|archived| !(*archived && is_active))
+    }
+
     /// An empty registry.
     pub fn new() -> FleetRegistry {
         FleetRegistry::default()
@@ -1138,6 +1161,13 @@ pub fn update(reg: &mut FleetRegistry, input: FleetInput) -> Vec<FleetEffect> {
         FleetInput::Unsubscribed { key, at: _ } => on_unsubscribed(reg, &key, &mut dirty),
         FleetInput::Foreground { key, at } => on_foreground(reg, key, at, &mut dirty),
         FleetInput::Acknowledge { key, at } => on_acknowledge(reg, &key, at, &mut dirty),
+        FleetInput::PutAway { key, archived } => {
+            reg.remove_row(&key, &mut dirty);
+            reg.put_away.insert(key, archived);
+        }
+        FleetInput::TakenBack { key } => {
+            reg.put_away.remove(&key);
+        }
         FleetInput::ConnectionLost { at: _ } => on_connection_lost(reg, &mut dirty),
     }
     if dirty || reg.queue.changed || reg.profiles != profiles_before {
@@ -1238,6 +1268,9 @@ fn on_roster(
             session_id: listed_row.session_id.clone(),
         };
         listed.insert(listed_row.session_id.clone());
+        if reg.hides(&key, listed_row.running) {
+            continue;
+        }
         let created = !reg.rows.contains_key(&key);
         if created {
             reg.create_row(key.clone(), at, dirty);
@@ -1339,6 +1372,10 @@ fn on_roster(
             }
         });
     }
+    // The next list was asked for after the end, so it is right again.
+    reg.put_away.retain(|key, archived| {
+        key.profile != profile || (*archived && listed.contains(&key.session_id))
+    });
     for key in reg.keys_of(profile) {
         if listed.contains(&key.session_id) {
             continue;
@@ -1500,6 +1537,9 @@ fn on_liveness(
             session_id: item.session_id.clone(),
         };
         present.insert(item.session_id.clone());
+        if reg.hides(&key, item.status == LiveStatus::Waiting) {
+            continue;
+        }
         if !reg.rows.contains_key(&key) {
             if item.status != LiveStatus::Waiting {
                 if listed_once {
@@ -2087,6 +2127,7 @@ fn on_foreground(reg: &mut FleetRegistry, key: Option<RowKey>, at: f64, dirty: &
     }
     reg.foreground = key.clone();
     if let Some(new) = key {
+        reg.put_away.remove(&new);
         // The foreground session always has a row, listed or not yet.
         if !reg.rows.contains_key(&new) {
             reg.create_row(new.clone(), at, dirty);

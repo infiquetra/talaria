@@ -1,11 +1,12 @@
 //! The picker's state machine: modes, inputs and effects (#231).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::export::{ExportFormat, REDACT_BY_DEFAULT};
 use super::foreign::{ForeignEffect, ForeignInput, ForeignKey, ForeignSource, ForeignState, Next};
 use super::rows::{DirectoryRow, RowKey, RowOrigin, matches_folded, order};
 use super::title::{TitleError, clean_title};
+use crate::put_away::{self, Deed, Numbers};
 
 /// How one profile's lists are doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,6 +192,8 @@ pub struct PickerState {
     foreign: Option<Box<ForeignState>>,
     /// Whether these are in front of the sessions of Hermes.
     shows_foreign: bool,
+    /// Ending, archiving, and the archived conversations.
+    away: Box<Away>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -225,6 +228,7 @@ impl PickerState {
             save_folder: ".".to_owned(),
             foreign: None,
             shows_foreign: false,
+            away: Box::new(Away::new()),
         }
     }
 
@@ -260,6 +264,18 @@ impl PickerState {
                 .cloned()
                 .unwrap_or_else(|| "default".to_owned()),
         }
+    }
+
+    /// The end or the archive that a person started here.
+    #[must_use]
+    pub fn put_away(&self) -> &put_away::PutAway {
+        &self.away.work
+    }
+
+    /// Whether the archived conversations are in front of the two lists.
+    #[must_use]
+    pub fn shows_archived(&self) -> bool {
+        self.away.shows_archived
     }
 
     fn follow(&mut self, next: Vec<Next>) -> Vec<PickerEffect> {
@@ -352,6 +368,10 @@ impl PickerState {
                 | PickerAction::Branch
                 | PickerAction::Export
                 | PickerAction::Search
+                | PickerAction::End
+                | PickerAction::Archive
+                | PickerAction::Archived
+                | PickerAction::Undo
                     if foreign.can_change_source() =>
                 {
                     foreign.say(HERMES_ONLY);
@@ -415,7 +435,12 @@ impl PickerState {
 
     /// The notice line, if any.
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref().or(self.list_hint.as_deref())
+        self.away
+            .work
+            .notice()
+            .filter(|_| matches!(self.mode, PickerMode::List))
+            .or(self.notice.as_deref())
+            .or(self.list_hint.as_deref())
     }
 
     /// Preserve actionable notices when the picker closes. List hints belong to the picker.
@@ -469,12 +494,22 @@ impl PickerState {
         self.capabilities
     }
 
+    /// Whether Hermes filters the list. The archived conversations are all here already.
     pub fn server_search(&self) -> bool {
-        self.capabilities.is_some_and(|caps| caps.cursor)
+        !self.away.shows_archived && self.capabilities.is_some_and(|caps| caps.cursor)
     }
 
     pub fn folder_filter(&self) -> bool {
-        self.capabilities.is_some_and(|caps| caps.picker)
+        !self.away.shows_archived && self.capabilities.is_some_and(|caps| caps.picker)
+    }
+
+    /// The parts of the list that is in front.
+    fn origins(&self) -> &'static [RowOrigin] {
+        if self.away.shows_archived {
+            &[RowOrigin::Archived]
+        } else {
+            &[RowOrigin::Live, RowOrigin::Stored]
+        }
     }
 
     /// The request to send when the picker emits a list effect.
@@ -492,7 +527,7 @@ impl PickerState {
         self.profiles
             .iter()
             .find(|profile| {
-                [RowOrigin::Live, RowOrigin::Stored].iter().any(|origin| {
+                self.origins().iter().any(|origin| {
                     matches!(
                         self.loads.get(&((**profile).clone(), *origin)),
                         Some(ProfileLoad::Pending)
@@ -540,16 +575,20 @@ impl PickerState {
         self.list_hint = None;
         self.unavailable.clear();
         self.loads.clear();
-        for profile in &self.profiles {
-            for origin in [RowOrigin::Live, RowOrigin::Stored] {
+        self.away.settled.clear();
+        for origin in self.origins() {
+            for profile in &self.profiles {
                 self.loads
-                    .insert((profile.clone(), origin), ProfileLoad::Pending);
+                    .insert((profile.clone(), *origin), ProfileLoad::Pending);
             }
         }
     }
 
     fn begin_listing(&mut self, generation: u64) -> Vec<PickerEffect> {
         self.reset_listing(generation);
+        if self.away.shows_archived {
+            return vec![PickerEffect::ListArchived { generation }];
+        }
         vec![PickerEffect::List { generation }]
     }
 
@@ -622,26 +661,175 @@ impl PickerState {
         let held = self.held_key();
         self.loads
             .insert((profile.clone(), origin), ProfileLoad::Loaded);
+        let generation = self.list_generation;
+        if origin == RowOrigin::Live && !append {
+            self.away.archived.retain(|key, since| {
+                key.profile != profile
+                    || *since == generation
+                    || rows.iter().any(|row| row.key == *key)
+            });
+        }
+        let settled = &self.away.settled;
+        let archived = &self.away.archived;
         if !append {
-            self.rows
-                .retain(|row| !(row.key.profile == profile && row.origin == origin));
+            self.rows.retain(|row| {
+                row.key.profile != profile
+                    || row.origin != origin
+                    // It ended while this reply was on its way, so the reply does not have it.
+                    || (origin == RowOrigin::Stored
+                        && settled.get(&row.key) == Some(&Settled::Ended))
+            });
         }
         if skipped > 0 {
             self.notice = Some(format!(
                 "{skipped} rows from Hermes could not be read and are not shown."
             ));
-        } else if rows.len() == 100 && (origin == RowOrigin::Live || !self.server_search()) {
+        } else if rows.len() == 100
+            && (origin == RowOrigin::Live || (origin == RowOrigin::Stored && !self.server_search()))
+        {
             let scope = match origin {
                 RowOrigin::Live => "live",
                 RowOrigin::Stored => "earlier",
+                RowOrigin::Archived => "archived",
             };
             self.list_hint = Some(format!(
                 "{profile}: only the newest 100 {scope} sessions are listed."
             ));
         }
-        self.rows.extend(rows);
+        self.rows.extend(rows.into_iter().filter_map(|mut row| {
+            if origin != RowOrigin::Archived && !row.running && archived.contains_key(&row.key) {
+                return None;
+            }
+            match settled.get(&row.key) {
+                Some(Settled::Hidden) => return None,
+                Some(Settled::Ended) if row.origin == RowOrigin::Live => {
+                    row.origin = RowOrigin::Stored;
+                    row.running = false;
+                }
+                _ => {}
+            }
+            Some(row)
+        }));
         self.order_rows();
         self.sync_cursor(held);
+    }
+
+    /// From the two lists to the archived conversations, and back.
+    fn toggle_archived(&mut self) -> Vec<PickerEffect> {
+        if self.capabilities.is_none() {
+            // The profiles are not known yet.
+            self.notice = Some(NO_ANSWER_YET.into());
+            return Vec::new();
+        }
+        self.away.shows_archived = !self.away.shows_archived;
+        self.notice = None;
+        self.change_filter()
+    }
+
+    /// The key for ending or archiving the selected session.
+    fn put_away_start(&mut self, deed: Deed) -> Vec<PickerEffect> {
+        let Some(row) = self.selected() else {
+            return Vec::new();
+        };
+        let (key, title) = (row.key.clone(), sentence_title(row));
+        let step = if deed == Deed::Archive && self.away.shows_archived {
+            let numbers = self.away.numbers.get(&key).copied().unwrap_or_default();
+            self.away.work.take_back(key, &title, numbers)
+        } else {
+            let is_in_front = self.foreground.as_ref() == Some(&key);
+            self.away.work.start(deed, key, &title, is_in_front)
+        };
+        put_away_effects(step)
+    }
+
+    fn put_away_input(&mut self, input: put_away::Input) -> Vec<PickerEffect> {
+        let step = match input {
+            put_away::Input::Yes => self.away.work.yes(),
+            put_away::Input::No => {
+                self.away.work.no();
+                return Vec::new();
+            }
+            put_away::Input::Sent(op) => {
+                self.away.work.awaits(op);
+                return Vec::new();
+            }
+            put_away::Input::Answered { op, outcome } => {
+                let step = self.away.work.answer(op, outcome).unwrap_or_default();
+                // The person went on to something else, so this is no moment for a question.
+                if self.away.work.asks()
+                    && (self.shows_foreign || !matches!(self.mode, PickerMode::List))
+                {
+                    self.away.work.no();
+                    self.away.work.other_key();
+                }
+                step
+            }
+        };
+        let mut effects = Vec::new();
+        if let Some(change) = &step.change
+            && !self.follow_change(change)
+        {
+            effects = self.begin_listing(self.generation + 1);
+        }
+        effects.extend(put_away_effects(step));
+        effects
+    }
+
+    /// Show what became of a session. False when that takes another list from Hermes: the person
+    /// changed to the other list meanwhile.
+    fn follow_change(&mut self, change: &put_away::Change) -> bool {
+        use put_away::Change;
+        let held = self.held_key();
+        match change {
+            Change::Archived(_) if self.away.shows_archived => return false,
+            Change::Ended(key) => {
+                self.away.settled.insert(key.clone(), Settled::Ended);
+                for row in self.rows.iter_mut().filter(|row| row.key == *key) {
+                    row.running = false;
+                    if row.origin == RowOrigin::Live {
+                        row.origin = RowOrigin::Stored;
+                    }
+                }
+            }
+            Change::Archived(key) => {
+                self.away.archived.insert(key.clone(), self.list_generation);
+                let at = self.rows.iter().position(|row| row.key == *key);
+                self.away.undone = at.map(|at| self.rows.remove(at));
+            }
+            Change::TakenBack(key) => {
+                self.away.archived.remove(key);
+                if self.away.shows_archived {
+                    self.away.settled.insert(key.clone(), Settled::Hidden);
+                    self.rows.retain(|row| row.key != *key);
+                } else {
+                    let row = self.away.undone.take().filter(|row| row.key == *key);
+                    let Some(row) = row else {
+                        return false;
+                    };
+                    self.rows.push(row);
+                    self.order_rows();
+                    self.sync_cursor(Some(key.clone()));
+                    return true;
+                }
+            }
+        }
+        self.order_rows();
+        self.sync_cursor(held);
+        true
+    }
+
+    /// What a key means for an offer to undo, and for a look that is on its way.
+    fn note_key(&mut self, input: &PickerInput) {
+        use PickerAction as Key;
+        match input {
+            PickerInput::Action(
+                Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Top | Key::Bottom,
+            )
+            | PickerInput::SelectRow(_) => self.away.work.cursor_moved(),
+            PickerInput::Action(Key::End | Key::Archive | Key::Undo) => {}
+            input if is_key(input) => self.away.work.other_key(),
+            _ => {}
+        }
     }
 
     fn order_rows(&mut self) {
@@ -712,6 +900,77 @@ impl PickerState {
     }
 }
 
+/// What happened to a session after the list was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Settled {
+    /// It ended: it belongs to the earlier ones.
+    Ended,
+    /// It came back from the archive: the list of the archived ones does not have it.
+    Hidden,
+}
+
+struct Away {
+    work: put_away::PutAway,
+    shows_archived: bool,
+    /// The numbers that Hermes compares before it takes a conversation back.
+    numbers: HashMap<RowKey, Numbers>,
+    settled: HashMap<RowKey, Settled>,
+    /// What was archived here, and the listing of that moment. An archived session can stay open
+    /// in Hermes, so it stays out until a later list of the open ones came without it.
+    archived: HashMap<RowKey, u64>,
+    /// The row of the last archive, for the way back.
+    undone: Option<DirectoryRow>,
+}
+
+impl Away {
+    fn new() -> Self {
+        Self {
+            work: put_away::PutAway::new(put_away::Place::Resume),
+            shows_archived: false,
+            numbers: HashMap::new(),
+            settled: HashMap::new(),
+            archived: HashMap::new(),
+            undone: None,
+        }
+    }
+}
+
+/// The title in a sentence: the first words of a conversation without one.
+fn sentence_title(row: &DirectoryRow) -> String {
+    let preview = row.details.as_deref().and_then(|info| info.preview.clone());
+    if row.title.trim().is_empty() {
+        preview.unwrap_or_default()
+    } else {
+        row.title.clone()
+    }
+}
+
+fn put_away_effects(step: put_away::Step) -> Vec<PickerEffect> {
+    step.order
+        .map(|order| PickerEffect::PutAway(Box::new(order)))
+        .into_iter()
+        .collect()
+}
+
+/// Inputs that are keys the person pressed, as opposed to answers of Hermes.
+fn is_key(input: &PickerInput) -> bool {
+    matches!(
+        input,
+        PickerInput::Action(_)
+            | PickerInput::SelectRow(_)
+            | PickerInput::Text(_)
+            | PickerInput::Paste(_)
+            | PickerInput::Backspace
+            | PickerInput::Delete
+            | PickerInput::Left
+            | PickerInput::Right
+            | PickerInput::Home
+            | PickerInput::End
+            | PickerInput::Enter
+            | PickerInput::Escape
+    )
+}
+
 impl Default for PickerState {
     fn default() -> Self {
         Self::new()
@@ -720,6 +979,7 @@ impl Default for PickerState {
 
 /// The answer to a key that has no meaning for the conversations of another program.
 const HERMES_ONLY: &str = "That works on Hermes sessions only.";
+const NO_ANSWER_YET: &str = "Hermes has not listed the sessions yet. Try again in a moment.";
 
 /// One picker command from a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -742,6 +1002,14 @@ pub enum PickerAction {
     Source,
     /// The copy that a question before a copy names.
     OpenCopy,
+    /// End the session. It stays in the list.
+    End,
+    /// Archive the conversation, or take it back while the archived ones are in front.
+    Archive,
+    /// The archived conversations, or the two lists again.
+    Archived,
+    /// Take the conversation back that was archived last.
+    Undo,
     Close,
     FormatMarkdown,
     FormatJson,
@@ -784,9 +1052,20 @@ pub enum PickerInput {
         origin: RowOrigin,
         reason: String,
     },
+    /// The archived conversations of one profile, with the numbers that a change of each needs.
+    ListedArchived {
+        generation: u64,
+        profile: String,
+        rows: Vec<(DirectoryRow, Numbers)>,
+        skipped: usize,
+        /// Whether Hermes has more than were read.
+        has_more: bool,
+    },
     SideFailed {
         reason: String,
     },
+    /// A yes or a no, and what became of an end or an archive.
+    PutAway(Box<put_away::Input>),
     Action(PickerAction),
     SelectRow(RowKey),
     Text(char),
@@ -819,6 +1098,10 @@ pub enum PickerEffect {
     List {
         generation: u64,
     },
+    ListArchived {
+        generation: u64,
+    },
+    PutAway(Box<put_away::Order>),
     Open(RowKey),
     Rename {
         key: RowKey,
@@ -838,6 +1121,13 @@ pub enum PickerEffect {
 
 /// Apply one input. No input or output: the effects say what to do.
 pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<PickerEffect> {
+    let input = match input {
+        PickerInput::PutAway(input) => return state.put_away_input(*input),
+        // Only a yes and a no count here, and they come in as such.
+        input if state.away.work.asks() && is_key(&input) => return Vec::new(),
+        input => input,
+    };
+    state.note_key(&input);
     let input = match state.foreign_input(input, page) {
         Ok(effects) => return effects,
         Err(input) => *input,
@@ -905,9 +1195,33 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             rows: listed,
             skipped,
         } => {
-            if state.accepts_list_reply(generation) {
+            if !state.away.shows_archived && state.accepts_list_reply(generation) {
                 state.accept_rows(profile, origin, listed, skipped, false);
             }
+            Vec::new()
+        }
+        PickerInput::ListedArchived {
+            generation,
+            profile,
+            rows,
+            skipped,
+            has_more,
+        } => {
+            if !state.away.shows_archived || generation != state.list_generation {
+                return Vec::new();
+            }
+            let count = rows.len();
+            let mut listed = Vec::with_capacity(count);
+            for (row, numbers) in rows {
+                state.away.numbers.insert(row.key.clone(), numbers);
+                listed.push(row);
+            }
+            if has_more {
+                state.list_hint = Some(format!(
+                    "{profile}: only the newest {count} archived conversations are listed."
+                ));
+            }
+            state.accept_rows(profile, RowOrigin::Archived, listed, skipped, false);
             Vec::new()
         }
         PickerInput::ListFailed {
@@ -954,7 +1268,9 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             state.busy = busy;
             Vec::new()
         }
-        PickerInput::Resize { .. } | PickerInput::Foreign(_) => Vec::new(),
+        PickerInput::Resize { .. } | PickerInput::Foreign(_) | PickerInput::PutAway(_) => {
+            Vec::new()
+        }
         PickerInput::Action(action) => action_effect(state, action, page),
         PickerInput::SelectRow(key) => {
             if matches!(state.mode, PickerMode::List | PickerMode::Search) {
@@ -1152,7 +1468,21 @@ fn action_effect(state: &mut PickerState, action: PickerAction, page: usize) -> 
 
 /// Apply one action in the list mode.
 fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Vec<PickerEffect> {
+    // It is on its way out or back, and the notice says so.
+    if matches!(action, PickerAction::Open | PickerAction::Rename)
+        && let Some(key) = state.away.work.works_on()
+        && state.selected().is_some_and(|row| row.key == *key)
+    {
+        return Vec::new();
+    }
     match action {
+        PickerAction::End => return state.put_away_start(Deed::End),
+        PickerAction::Archive => return state.put_away_start(Deed::Archive),
+        PickerAction::Archived => return state.toggle_archived(),
+        PickerAction::Undo => {
+            let step = state.away.work.undo();
+            return put_away_effects(step);
+        }
         PickerAction::Up => move_cursor(state, -1),
         PickerAction::Down => move_cursor(state, 1),
         PickerAction::PageUp => move_cursor(state, -(page as isize)),
