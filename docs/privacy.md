@@ -206,8 +206,8 @@ An address, whose name ends in `_URL`, is readable on the screen while you type 
 
 ### Shell hooks
 
-The command of a [shell hook](terminal-ui.md#shell-hooks) can hold a key or a path. The list of `/hooks` hides a command that looks as if
-it had a key in it. The details and the question show it exactly, because that is what Hermes will run. No command is in
+The command of a [shell hook](terminal-ui.md#shell-hooks) can hold a key or a path. Of a command that looks as if it
+had a key in it, the list of `/hooks` shows only the program. The details and the question show it exactly, because that is what Hermes will run. No command is in
 a flight recording, a screen recording, a screen image or a request log: the calls are recorded without their contents,
 of what you type or paste only that you did, and the screen is left out while the page is open. The notice
 that you get when you closed the page too early has no command in it either. Talaria writes a command to no file. Hermes

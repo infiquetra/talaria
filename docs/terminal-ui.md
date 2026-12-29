@@ -1314,7 +1314,8 @@ ones of the connected profile, each with its event, the tools it is for, its com
 - **allowed by the settings**: `hooks_auto_accept` is on in the configuration, so Hermes allows every hook. The page
   says so at the top. You change that in Hermes's configuration.
 
-Enter shows one hook in full. The list hides a command that looks as if it had a key in it; the details show it exactly.
+Enter shows one hook in full. Of a command that looks as if it
+had a key in it, the list shows only the program; the details show it exactly.
 
 The page doesn't show the hooks of plugins, and not `hooks.outbound` in the configuration. It also can't see whether
 Hermes was started with `--accept-hooks` or `HERMES_ACCEPT_HOOKS`: then it runs hooks that the page calls "not allowed yet".
