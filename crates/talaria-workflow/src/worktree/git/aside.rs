@@ -44,10 +44,10 @@ pub(super) fn begin(folder: &Path, held: &Path) -> Result<fs::File, String> {
     file
 }
 
-/// Wait until no Git holds the mark of this folder any more, and hold it. Any program that this
-/// one starts has it too for a moment, so it is not enough to ask once.
-fn ended(folder: &Path) -> Result<fs::File, String> {
-    let mark = fs::File::open(folder.with_extension(BEGUN)).map_err(|e| e.to_string())?;
+/// Wait until no Git holds this mark any more, and hold it. Any program that this one starts has it
+/// too for a moment, so it is not enough to ask once. `doing` says what Git does as long as it has it.
+pub(super) fn ended(mark: &Path, doing: &str) -> Result<fs::File, String> {
+    let mark = fs::File::open(mark).map_err(|e| e.to_string())?;
     for _ in 0..50 {
         match mark.try_lock() {
             Ok(()) => return Ok(mark),
@@ -57,7 +57,7 @@ fn ended(folder: &Path) -> Result<fs::File, String> {
             Err(e) => return Err(format!("cannot lock its mark: {e}")),
         }
     }
-    Err("Git is still deleting it".into())
+    Err(format!("Git is still {doing}"))
 }
 
 /// What the mark holds when Git had begun to delete the folder at `held`.
@@ -81,7 +81,16 @@ pub(super) fn remove_worktree(
         args.push("--force".as_ref());
     }
     args.push(folder.as_os_str());
-    let mut command = base_command(repo, &hardened(&args), &[]);
+    with_mark(repo, &args, mark)
+}
+
+/// Run a Git command that holds this `mark` until it ends, also when Talaria has ended before.
+pub(super) fn with_mark(
+    repo: &Path,
+    args: &[&OsStr],
+    mark: Option<fs::File>,
+) -> Result<(), String> {
+    let mut command = base_command(repo, &hardened(args), &[]);
     command
         .envs(program_overrides(repo, &[])?)
         .stdin(mark.map_or_else(Stdio::null, Stdio::from));
@@ -108,7 +117,7 @@ impl GitWorktrees {
     ) -> Result<(), String> {
         let held = aside(folder);
         if let Some(link) = begun(folder, &held) {
-            let _mark = ended(folder)?;
+            let _mark = ended(&folder.with_extension(BEGUN), "deleting it")?;
             if !present(&held) {
                 return Ok(());
             }
@@ -124,6 +133,7 @@ impl GitWorktrees {
                 .map_err(|e| format!("Git cannot restore what is missing there: {e}"))?;
             let _ = fs::remove_file(folder.with_extension(BEGUN));
         }
+        landed::take_back(&held, branch)?;
         let worktree = |args: &[&OsStr]| checked(repo, &[&["worktree".as_ref()], args].concat());
         // Git can have been killed before it noted where it had moved the folder.
         worktree(&["repair".as_ref(), held.as_os_str()])

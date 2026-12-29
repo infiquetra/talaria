@@ -466,8 +466,10 @@ change files, one of them leaves its ground, and the run is killed in the middle
 cargo run -p talaria-workflow --features fake-gateway --example swarm_files
 ```
 
-When you have merged the branch, [`talaria workflow worktrees prune`](worktrees.md) removes the folders whose work is in
-it, unless somebody changed one since. [`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone
+When you have merged the branch, [`talaria workflow worktrees prune`](worktrees.md#uncommitted-files-that-have-landed)
+removes the folders whose work is in it, also those with uncommitted files, unless somebody changed one since. The
+branches with saved work stay.
+[`talaria workflow join <run-id>`](joining.md) leaves the work of a swarm alone
 and names its branch.
 
 ### Checks on the joined work

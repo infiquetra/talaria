@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — A file that Git calls unchanged can have other bytes
+
+**Evidence.** The case "other line endings" of `a_folder_stays_with_anything_that_has_not_landed` in
+[`landed.rs`](../../crates/talaria-workflow/src/worktree/git/landed.rs). With `*.txt text` in `.gitattributes`, `new\r\n` in the
+folder and `new\n` in the commit, `git status` lists nothing, `git diff` prints nothing, and a commit of everything in the folder has
+the tree of the landed one.
+
+**Mechanism.** Git compares what it would store, after the filters of `.gitattributes`. A checkout runs them the other way, and what it
+writes can differ from the file that is there.
+
+**Fix.** Before a folder with uncommitted files goes, each of them is hashed as it is (`git hash-object --no-filters`), and where that
+differs from the commit, compared with what a checkout would write (`git cat-file --filters`).
+
+**Generalizable rule.** "Git says it is the same" is enough to join work, and not enough to delete a file.
+
 ## 2026-12-28 — A list of suggestions shows a command before it is typed
 
 **Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of

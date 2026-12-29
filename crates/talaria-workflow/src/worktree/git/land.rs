@@ -9,7 +9,7 @@
 use super::{
     changed::{Changes, NOTHING_IN_COMMON, changes, clash, own_changes},
     join::rev_list,
-    merge::{branch_tip, holds_exactly, tree_of},
+    merge::{branch_tip, tree_of},
     save::identity,
     *,
 };
@@ -387,20 +387,11 @@ impl GitWorktrees {
 
     /// A place for a temporary index. Every one is new: a Git command of a runner that was killed
     /// can still be at work.
-    fn index(&self) -> PathBuf {
+    pub(super) fn index(&self) -> PathBuf {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let (process, number) = (std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed));
         self.run_dir
             .join(format!("landing-{process}-{number}.index"))
-    }
-
-    /// What to tell somebody who wonders whether to remove this folder, when all that is in it has
-    /// landed, also what is not committed there.
-    pub(super) fn landed_as_they_are(&self, folder: &Path, call: &str) -> Option<String> {
-        let (all, commit) = self.landed(call.strip_suffix("-0")?).ok()??;
-        holds_exactly(folder, &all, &self.index()).then(|| {
-            format!("all files in it have landed as they are, as commit {commit}, so --force loses none of them")
-        })
     }
 
     fn message(&self, repo: &Path, tip: &str, work: &Work, swarm: u32) -> Result<String, String> {
@@ -591,7 +582,7 @@ impl GitWorktrees {
     }
 
     /// What the folder of this call had when its piece ended, and the commit that it landed as.
-    fn landed(&self, folder: &str) -> Result<Option<(String, String)>, String> {
+    pub(super) fn landed(&self, folder: &str) -> Result<Option<(String, String)>, String> {
         let landed = self.finished.get_or_init(|| {
             let records = crate::runner::control::read_records(&self.run_dir);
             let records = records.map_err(|e| e.to_string())?;
@@ -633,37 +624,37 @@ fn is_in_use(repo: &Path, branch: &str) -> Result<bool, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::changed::meet;
     use super::*;
     use crate::swarm::files::Home;
     use crate::{engine::AgentRequest, swarm::SwarmTurn};
 
-    fn git(folder: &Path, args: &[&str]) -> String {
+    pub(in crate::worktree::git) fn git(folder: &Path, args: &[&str]) -> String {
         let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
         let args: Vec<&OsStr> = identity.iter().chain(args).map(OsStr::new).collect();
         text(folder, &args).unwrap_or_else(|e| panic!("git {args:?}: {e}"))
     }
-    fn write(folder: &Path, name: &str, text: &str) {
+    pub(in crate::worktree::git) fn write(folder: &Path, name: &str, text: &str) {
         let path = folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
-    fn commit_all(folder: &Path, message: &str) {
+    pub(in crate::worktree::git) fn commit_all(folder: &Path, message: &str) {
         git(folder, &["add", "-A"]);
         git(folder, &["commit", "-q", "--allow-empty", "-m", message]);
     }
 
-    struct Play {
+    pub(in crate::worktree::git) struct Play {
         temp: tempfile::TempDir,
-        repo: PathBuf,
-        run: PathBuf,
-        provider: GitWorktrees,
-        tip: String,
-        branch: Option<String>,
+        pub(in crate::worktree::git) repo: PathBuf,
+        pub(in crate::worktree::git) run: PathBuf,
+        pub(in crate::worktree::git) provider: GitWorktrees,
+        pub(in crate::worktree::git) tip: String,
+        pub(in crate::worktree::git) branch: Option<String>,
         landings: u32,
     }
-    fn play() -> Play {
+    pub(in crate::worktree::git) fn play() -> Play {
         let temp = tempfile::tempdir().unwrap();
         let root = canonical(temp.path()).unwrap();
         let (repo, run) = (root.join("repo"), root.join("run1"));
@@ -684,11 +675,11 @@ mod tests {
             landings: 0,
         }
     }
-    fn digest(number: usize) -> String {
+    pub(in crate::worktree::git) fn digest(number: usize) -> String {
         format!("{number:064x}")
     }
     /// A folder as a turn of a piece gets it.
-    fn begins(play: &Play, number: usize) -> PathBuf {
+    pub(in crate::worktree::git) fn begins(play: &Play, number: usize) -> PathBuf {
         let turn: AgentRequest = serde_json::from_value(serde_json::json!({
             "call_id": {"digest": digest(number), "occurrence": 0},
             "label": "x", "prompt": "x", "workflow_path": [],
@@ -709,7 +700,7 @@ mod tests {
         play.provider.folder_for(&turn).unwrap()
     }
     /// What the runner finds in the folder of a piece that is done.
-    fn ends(play: &Play, number: usize, base: &str) -> Work {
+    pub(in crate::worktree::git) fn ends(play: &Play, number: usize, base: &str) -> Work {
         let folder = play.run.join(format!("worktrees/{}-0", digest(number)));
         let branch = format!("talaria/wf/run1/{}-0-saved", digest(number));
         let saved = save_uncommitted(&folder, &branch, "Save").unwrap();
@@ -739,7 +730,7 @@ mod tests {
                 pieces,
             }
         }
-        fn lands(&mut self, pieces: Vec<Work>) -> Landed {
+        pub(in crate::worktree::git) fn lands(&mut self, pieces: Vec<Work>) -> Landed {
             let landing = self.landing(pieces);
             let landed = self
                 .provider
@@ -1475,35 +1466,33 @@ mod tests {
         };
         assert_eq!(kept(&play), "123");
         git(&play.repo, &["merge", "-q", "--ff-only", &landed.tip]);
-        assert_eq!(kept(&play), "23");
+        assert_eq!(kept(&play), "2");
         let reasons = |number: usize| {
             let provider = GitWorktrees::new(play.run.clone(), play.repo.clone(), "run1".into());
             let mut entries = provider.clean_up(false, true).unwrap().into_iter();
             let entry = entries.find(|entry| entry.worktree.call.starts_with(&digest(number)));
             entry.unwrap().reasons.join("; ")
         };
-        // Whoever removes the third loses nothing, until somebody writes there.
-        let End::Landed { commit } = &landed.pieces[2].end else {
-            panic!("{landed:?}")
-        };
-        let told = format!("have landed as they are, as commit {commit}");
-        assert!(reasons(3).contains(&told), "{}", reasons(3));
+        // The third goes as well, until somebody writes there.
+        assert_eq!(reasons(3), "");
         for (file, back) in [("ui/c", "new\n"), ("untracked", "")] {
             write(&third, file, "later\n");
-            assert!(!reasons(3).contains("landed"), "{}", reasons(3));
+            assert_eq!(kept(&play), "23");
+            let why = reasons(3);
+            assert!(
+                why.contains("uncommitted") && !why.contains("landed"),
+                "{why}"
+            );
             match back {
                 "" => fs::remove_file(third.join(file)).unwrap(),
                 back => write(&third, file, back),
             }
         }
-        assert!(reasons(3).contains(&told));
+        assert_eq!(kept(&play), "2");
         assert!(!reasons(2).contains("landed"), "{}", reasons(2));
         let provider = GitWorktrees::new(play.run.clone(), play.repo.clone(), "run1".into());
         for entry in provider.clean_up(false, false).unwrap() {
-            let stays = [2, 3]
-                .map(digest)
-                .iter()
-                .any(|one| entry.worktree.call.starts_with(one));
+            let stays = entry.worktree.call.starts_with(&digest(2));
             let expected = [CleanupAction::Removed, CleanupAction::Kept][usize::from(stays)];
             assert_eq!(entry.action, expected, "{entry:?}");
         }

@@ -160,11 +160,6 @@ One comment review, after a preview and a yes. Applying fixes is covered by `/se
 The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
 names the bound keys. S.
 
-#### Folders of a swarm with uncommitted files that have landed
-
-`worktrees prune` keeps such a folder, although it knows that all files in it have landed. It could remove it once that commit is in
-`HEAD`. It deletes files, so the last look has to be right before that. S.
-
 #### The joined work of a swarm after `git gc --prune=now`
 
 If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`

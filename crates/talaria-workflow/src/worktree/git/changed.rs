@@ -27,7 +27,11 @@ pub(super) fn changes(repo: &Path, from: &str, to: &str) -> Result<Changes, Stri
         from,
         to,
     ];
-    let told = checked(repo, &args.map(OsStr::new))?;
+    raw(&checked(repo, &args.map(OsStr::new))?)
+}
+
+/// What Git told with `--raw -z`.
+pub(super) fn raw(told: &[u8]) -> Result<Changes, String> {
     let mut fields = told
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
