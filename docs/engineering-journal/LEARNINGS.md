@@ -48,6 +48,99 @@ behind the feature `use-dev-tty` is level-triggered and reports it at the next l
 **Generalizable rule.** When a library hides a wait on several sources, test the case in which two are ready at once, and read the state
 itself where a lost event would leave it wrong.
 
+## 2026-12-29 — Hermes archives a session that works when only its revision is sent
+
+**Evidence.** Stock Hermes v1.1.1 with a scripted model that waits. `session.mutate` with `operation: "archive"` and the right
+`expected_revision` was accepted while the turn ran. The session was gone from `session.list` and still `working` in
+`session.active_list`. With `expected_generation` from before the turn, the same request was refused with `stale_generation`.
+`a_session_that_began_to_work_is_not_archived` in [`tests.rs`](../../crates/talaria-app/src/put_away/tests.rs) holds it, against a
+stand-in that behaves like this.
+
+**Mechanism.** `revision` counts changes of the stored conversation, such as its title. The start of a turn changes `execution_generation`
+only. Each number that is left out is a check that is left out.
+
+**Generalizable rule.** When a request takes several "expected" values, send all of them, and test each one alone against the real peer.
+
+## 2026-12-29 — `detached: true` is no answer to "did it end?"
+
+**Evidence.** `session.detach` with an `end_reason` answered `detached: true` for a resting session, for one with a running turn, for
+one that a second client had open and for one with a running scheduled job. Only the first one left `session.list`, after 0.02
+seconds.
+
+**Mechanism.** The field says that this client no longer looks at the session. The end is a wish that Hermes follows when nobody else
+looks, nothing runs and nothing is queued.
+
+**Generalizable rule.** Before you tell a person that something is done, read the place where they would see it.
+
+## 2026-12-29 — A file that Git calls unchanged can have other bytes
+
+**Evidence.** The case "other line endings" of `a_folder_stays_with_anything_that_has_not_landed` in
+[`landed.rs`](../../crates/talaria-workflow/src/worktree/git/landed.rs). With `*.txt text` in `.gitattributes`, `new\r\n` in the
+folder and `new\n` in the commit, `git status` lists nothing, `git diff` prints nothing, and a commit of everything in the folder has
+the tree of the landed one.
+
+**Mechanism.** Git compares what it would store, after the filters of `.gitattributes`. A checkout runs them the other way, and what it
+writes can differ from the file that is there.
+
+**Fix.** Before a folder with uncommitted files goes, each of them is hashed as it is (`git hash-object --no-filters`), and where that
+differs from the commit, compared with what a checkout would write (`git cat-file --filters`).
+
+**Generalizable rule.** "Git says it is the same" is enough to join work, and not enough to delete a file.
+
+## 2026-12-29 — A stand-in that waits must go on with everything else
+
+**Evidence.** `a_change_outside_shows_without_a_key` in
+[`approval_truth.rs`](../../crates/talaria-cli/tests/integration/approval_truth.rs) failed once on the macOS runner: the old mode stayed in
+the status line. On a busy Linux machine it failed in 7 of 280 runs, and with the repaired stand-in gateway in 0 of 280, in turns.
+
+**Mechanism.** The test holds back the answers to `config.get` and then sends an event. On a slow machine one of the reads at the start came
+after the hold. The stand-in waited for the release inside its only loop for that connection, so it did not send the event either. Hermes
+sends events whatever it still has to answer. Now the stand-in writes while it holds an answer back
+([`mock_gateway.rs`](../../crates/talaria-app/tests/support/mock_gateway.rs)), and a test sends an event while a read is held for certain.
+
+**Generalizable rule.** What a stand-in holds back is one answer, never the connection.
+
+## 2026-12-29 — A short silence does not show that nothing was asked
+
+**Evidence.** `with_the_hermes_of_this_computer_every_page_asks_it_as_before` in
+[`remote_pages_tests.rs`](../../crates/talaria-app/src/app/remote_pages_tests.rs) failed once on the macOS runner with "/config never
+asked", and passed 48 of 48 times on a busy Linux machine. The test took 150 ms without a message for the end of the work. With the
+request held for 300 ms it fails every time with the same words.
+
+**Mechanism.** The first page finds the control socket, connects and names itself before it asks. All of that is one task that sends no
+message, so to the test a pause of the machine in there looks like a finished page.
+
+**Generalizable rule.** When a test says that something happens, wait for that thing with a long limit. Use a silence only for what must
+not happen, and hold the answer back to see that the test is right.
+
+## 2026-12-28 — A test that signals a run with a manual clock has to hold the run first
+
+**Evidence.** `tab_closed_after_sigint` in [`cleanup.rs`](../../tools/smoke/tests/integration/cleanup.rs) failed once on a busy machine:
+the report named the startup limit and not the interruption. With a wait of ten seconds before the signal, six tests in five files failed,
+each because the run was over. With the same wait and the barrier they all pass.
+
+**Mechanism.** The sleeps of the run take no real time there, so the polls of a step with a limit of six seconds are over in about 0.2 s.
+The test watched the log of the fake for the launch line and sent the signal after it had seen it, which is a race with these polls. Now the fake
+holds its answer until the test has sent the signal (`Readiness` in `tools/smoke/tests/support/readiness.rs`).
+
+**Generalizable rule.** A limit in simulated time gives no real time to a test. What has to come in the middle of a step is sent while the
+other side is held, not after a line in a log.
+
+## 2026-12-28 — A height that shares out rows once and a drawing that does it again disagree
+
+**Evidence.** The live block with what the advisor models said, three advisors of which one had failed, at 84x30. The two long texts were
+cut to one row each and blank rows stood below the block. `council_live_block_fills_every_row_that_it_asks_for` in
+[`council.rs`](../../crates/talaria-tui/tests/integration/council.rs) draws more than 250 mixes of texts at several sizes, and fails without
+the fix at the first mix of a short and a long text.
+
+**Mechanism.** The height was counted with up to two rows for each advisor: the heading, two texts with two rows and the failed one
+with one, six in all. The drawing got these six rows and divided the five below the heading by three advisors, which left one row
+for each. The rule was the same, but it was used on its own result. Now a text takes a second row while there are rows left, so the
+height and the drawing give the same lines.
+
+**Generalizable rule.** What a block draws into its own height has to be the whole block. Test that for many contents: draw into exactly
+the height that it asked for, and look for blank rows.
+
 ## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another

@@ -62,6 +62,15 @@ pub(super) fn hear(state: &mut AppState, news: &Announced) -> Vec<AppEffect> {
     effects
 }
 
+/// Events of a session with this profile were lost. The snapshot that takes their place does not
+/// name the mode, so it is read.
+pub(super) fn lost(state: &mut AppState, profile: &str) -> Vec<AppEffect> {
+    if profile != state.profile {
+        return Vec::new();
+    }
+    permissions(state, PermissionsInput::EventsLost)
+}
+
 /// This window saves the mode in another way than with `/permissions`.
 pub(super) fn asks(state: &mut AppState, word: Option<&str>) {
     let mode = word.and_then(|word| ApprovalMode::parse(&word.trim().to_lowercase()));
@@ -179,6 +188,33 @@ mod tests {
         assert_eq!(reads(&event(&mut state, THERE, 5)), 0);
         assert_eq!(mode(&state), Reading::Known(ApprovalMode::Smart));
         assert_eq!(reads(&event(&mut state, HERE, 5)), 1);
+        assert_eq!(mode(&state), Reading::Pending);
+    }
+
+    /// Hermes numbers events that this window never gets, so the next one leaves a gap: the
+    /// client drops it and asks for a snapshot.
+    #[test]
+    fn a_mode_in_an_event_that_was_lost_is_read() {
+        let gap = |state: &mut AppState, id: &str| {
+            let gap = hermes_client::replay::ReplayGap {
+                session_id: id.into(),
+                reason: hermes_client::replay::GapReason::SeqJump,
+                latest_seq: Some(6),
+                replay_epoch: Some("epoch-1".into()),
+            };
+            update(state, AppMessage::Link(LinkEvent::Gap(gap)))
+        };
+        let mut state = state();
+        assert_eq!(reads(&gap(&mut state, THERE)), 0);
+        assert_eq!(mode(&state), Reading::Known(ApprovalMode::Smart));
+
+        let effects = gap(&mut state, HERE);
+        assert_eq!(reads(&effects), 1);
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Recover(_)))
+        );
         assert_eq!(mode(&state), Reading::Pending);
     }
 

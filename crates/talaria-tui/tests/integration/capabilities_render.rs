@@ -30,9 +30,9 @@ fn capabilities_styles_tabs_categories_selection_and_badges() {
         ("Skill hub", "picker.group.tab"),
         ("─", "list.divider"),
         ("creative", "picker.group.header"),
-        ("[x]", "badge.success"),
+        ("[x] ascii-art", "list.selected"),
+        ("[x] code-review", "badge.success"),
         ("[ ]", "badge.disabled"),
-        ("ascii-art", "list.selected"),
         ("Generate music", "picker.row.description"),
         ("Space on/off", "dialog.key"),
     ] {
@@ -41,7 +41,7 @@ fn capabilities_styles_tabs_categories_selection_and_badges() {
         assert_eq!(Some(cell.fg), expected.fg, "{needle}");
         assert!(cell.modifier.contains(expected.add_modifier), "{needle}");
     }
-    for x in [0, 1, 9, 119] {
+    for x in 0..120 {
         assert_eq!(Some(buf[(x, 4)].bg), theme.elements["list.selected"].bg);
     }
     view.tab = CapTab::Hub;
@@ -52,20 +52,32 @@ fn capabilities_styles_tabs_categories_selection_and_badges() {
         installed: true,
         ..Default::default()
     }];
-    view.selected = 0;
+    view.rows.push(CapListRow {
+        name: "another".into(),
+        ..Default::default()
+    });
     view.tabs[0] = "Skills".into();
-    buf.reset();
-    theme.draw_capabilities(&view, area, &mut buf);
-    for (needle, token) in [
-        ("official", "picker.badge"),
-        ("registry", "picker.badge.provider"),
-        ("installed", "badge.success"),
-    ] {
-        assert_eq!(
-            Some(at_text(&buf, needle).fg),
-            theme.elements[token].fg,
-            "{needle}"
-        );
+    // A part has its own colour on a row that is not selected, and the one of the row when it is.
+    for selected in [1, 0] {
+        view.selected = selected;
+        buf.reset();
+        theme.draw_capabilities(&view, area, &mut buf);
+        for (needle, token) in [
+            ("official", "picker.badge"),
+            ("registry", "picker.badge.provider"),
+            ("installed", "badge.success"),
+        ] {
+            let token = if selected == 0 {
+                "list.selected"
+            } else {
+                token
+            };
+            assert_eq!(
+                Some(at_text(&buf, needle).fg),
+                theme.elements[token].fg,
+                "{needle}"
+            );
+        }
     }
 }
 

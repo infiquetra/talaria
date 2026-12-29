@@ -7,7 +7,7 @@ mod window;
 use ratatui::layout::Rect;
 use talaria_core::directory::state::PickerState;
 
-pub use draw::{PickerTheme, SessionPickerView};
+pub use draw::{PickerTheme, SessionPickerView, is_put_away_whole};
 
 /// How far the text in front can be scrolled up, at most `wanted` rows. None when no text of an
 /// old conversation is in front.

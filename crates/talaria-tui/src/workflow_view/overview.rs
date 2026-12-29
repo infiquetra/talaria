@@ -1,10 +1,11 @@
 use super::{
-    FAILED_LISTED, HeaderRole, ProgressKey, WorkflowTheme, agent_prompt, clean, finished_counts,
+    FAILED_LISTED, HeaderRole, Keys, ProgressKey, WorkflowTheme, agent_prompt, clean,
+    finished_counts,
     map::{Row, Tone},
     put, result_notices, selected_agent, selected_subagent, wait_text, warning_title,
     workflow_block,
 };
-use crate::{theme::surfaces::ViewStyles, work_map::split};
+use crate::{keys::Action, theme::surfaces::ViewStyles, work_map::split};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -106,11 +107,12 @@ impl Overview {
 
     pub(super) fn draw(
         &self,
-        state: &ProgressState,
+        keys: Keys<'_>,
         theme: &WorkflowTheme,
         styles: Option<&ViewStyles>,
         buf: &mut Buffer,
     ) {
+        let state = keys.state;
         let run = &state.progress.run;
         let counts = &run.counts;
         let heading = theme.normal.add_modifier(Modifier::BOLD);
@@ -131,7 +133,7 @@ impl Overview {
                 buf[(divider, y)].set_symbol(bar).set_style(theme.muted);
             }
         }
-        let summary = Row::of(state, &NodeKey::Run);
+        let summary = Row::of(keys, &NodeKey::Run);
         put(name, 0, &summary.label, heading, buf);
         put(name, 1, &summary.status, style(summary.tone), buf);
         if let Some(elapsed) = run_elapsed(state) {
@@ -215,7 +217,11 @@ impl Overview {
         }
         put(usage, 2, &cost, theme.muted, buf);
         for (index, (notice, tone)) in self.notices.iter().enumerate() {
-            put(self.top, 3 + index as u16, notice, style(*tone), buf);
+            let mut notice = notice.clone();
+            for (_, key) in self.evidence_links.iter().filter(|(at, _)| *at == index) {
+                HeaderRole::Evidence(key.clone()).name_its_key(&mut notice, keys);
+            }
+            put(self.top, 3 + index as u16, &notice, style(*tone), buf);
         }
     }
 }
@@ -246,11 +252,12 @@ pub(super) fn run_elapsed(state: &ProgressState) -> Option<String> {
 
 pub(super) fn draw_inspector(
     area: Rect,
-    state: &ProgressState,
+    keys: Keys<'_>,
     theme: &WorkflowTheme,
     styles: Option<&ViewStyles>,
     buf: &mut Buffer,
 ) {
+    let state = keys.state;
     let block = workflow_block(" Inspector ", theme, styles).border_style(theme.muted);
     let inner = block.inner(area);
     block.render(area, buf);
@@ -260,7 +267,7 @@ pub(super) fn draw_inspector(
         inner.width.saturating_sub(2),
         inner.height,
     );
-    let row = Row::of(state, &state.selection);
+    let row = Row::of(keys, &state.selection);
     put(
         inner,
         0,
@@ -270,6 +277,13 @@ pub(super) fn draw_inspector(
     );
     put(inner, 1, &row.status, row.tone.style(theme, styles), buf);
 
+    // The key that shows all of it stands beside the heading.
+    let headings = [("Saved report", "open"), ("Review warning", "details")];
+    let headings = headings.map(|(heading, does)| {
+        let way = keys.before(Action::ProgressDetails, does);
+        way.map_or(heading.to_owned(), |way| format!("{heading} · {way}"))
+    });
+    let [saved_report, review_warning] = &headings;
     let mut fields = Vec::new();
     let note = if let Some(agent) = selected_agent(state) {
         if let Some(child) = selected_subagent(state, agent) {
@@ -340,9 +354,9 @@ pub(super) fn draw_inspector(
                 fields.push(("Last tool", tool.clone()));
             }
             if let Some(file) = &agent.recovered_report {
-                Some(("Saved report · d open", file.as_str()))
+                Some((saved_report.as_str(), file.as_str()))
             } else if let Some(warning) = warning_title(agent) {
-                Some(("Review warning · d details", warning))
+                Some((review_warning.as_str(), warning))
             } else if let Some(reason) = agent.attention.as_deref().or(agent.failure.as_deref()) {
                 Some(("Needs attention", reason))
             } else if let Some(wait) = state.waits.get(&agent.key) {
@@ -462,40 +476,4 @@ fn count_fields(counts: &Counts) -> impl Iterator<Item = (&'static str, String)>
     .into_iter()
     .filter(|(_, count)| *count > 0)
     .map(|(name, count)| (name, count.to_string()))
-}
-
-pub(super) fn draw_footer(
-    area: Rect,
-    state: &ProgressState,
-    theme: &WorkflowTheme,
-    buf: &mut Buffer,
-) {
-    let notice = state.confirmation_text().or(state.footer.as_deref());
-    let nav =
-        "↑↓ select at level · ← fold / parent · → expand / child · Enter transcript · Esc close";
-    put(
-        area,
-        0,
-        notice.unwrap_or(nav),
-        if notice.is_some() {
-            theme.warning
-        } else {
-            theme.muted
-        },
-        buf,
-    );
-    if let Some(input) = &state.steer_input {
-        put(area, 1, &format!("steer> {input}"), theme.selected, buf);
-    } else {
-        let filters = state.filter.as_str();
-        put(
-            area,
-            1,
-            &format!(
-                "v evidence · d details/report · a next attention · f filter: {filters} · s steer · x stop · r restart · p pause"
-            ),
-            theme.muted,
-            buf,
-        );
-    }
 }

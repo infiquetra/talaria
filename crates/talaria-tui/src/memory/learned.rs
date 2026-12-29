@@ -11,7 +11,7 @@ use talaria_core::memory::{
     CompareLine, LearnedBody, LearnedHint, LearnedKey, LearnedQuestion, LearnedRow, LearnedView,
 };
 
-use super::{MIN_HEIGHT, MIN_WIDTH, column, right_column, tabs, too_small};
+use super::{MIN_HEIGHT, MIN_WIDTH, buttons, column, right_column, tabs, too_small};
 use crate::{
     chrome,
     history::word_wrapped,
@@ -290,24 +290,8 @@ fn question_rows(question: &LearnedQuestion, width: u16, views: &ViewStyles) -> 
                 .map(|text| row(text, t::LIST_ROW)),
         );
     }
-    let mark = |index| {
-        if question.selected == index {
-            "> "
-        } else {
-            "  "
-        }
-    };
     rows.push(Line::default());
-    rows.push(row(
-        format!(
-            "{}[ {} ]  {}[ {} ]",
-            mark(0),
-            question.buttons[0],
-            mark(1),
-            question.buttons[1]
-        ),
-        t::LIST_SELECTED,
-    ));
+    rows.push(buttons(views, question.buttons, question.selected));
     // The answer stands above the text, so that no text, however long, can push it away.
     rows.push(Line::default());
     rows.push(row("The text begins:".into(), t::LIST_MUTED));

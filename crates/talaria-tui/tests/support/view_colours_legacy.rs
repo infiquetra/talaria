@@ -486,13 +486,15 @@ fn profiles(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         ]
         .map(String::from)
         .to_vec(),
-        rows: vec![RowView {
-            name_cell: "fixture".into(),
-            label: "needs attention".into(),
-            tone: RowTone::Warning,
-            model_cell: "example-model".into(),
-            next_step: "check setup".into(),
-        }],
+        rows: ["needs attention", "parked"]
+            .map(|label| RowView {
+                name_cell: "fixture".into(),
+                label: label.into(),
+                tone: RowTone::Warning,
+                model_cell: "example-model".into(),
+                next_step: "check setup".into(),
+            })
+            .into(),
         selected: Some(0),
         filter: None,
         panel: Panel::None,

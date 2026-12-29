@@ -6,7 +6,7 @@ use talaria_workflow::{
     engine::AgentOutcome,
     progress::{
         Filter, ProgressEffect, ProgressInput, ProgressKey, ProgressState, RunProgress,
-        live::NodeKey,
+        live::{Asks, NodeKey},
         swarm::Standing,
         swarm_view::{Focus, Move, Said, Spend, Spot, SwarmKey, Tab, Wrapped},
         update,
@@ -704,7 +704,7 @@ fn the_run_is_paused_and_stopped_from_every_tab() {
     for tab in [Tab::Swarm, Tab::Map, Tab::Team, Tab::Board, Tab::Agents] {
         press(&mut state, SwarmKey::Show(tab));
         update(&mut state, ProgressInput::Key(ProgressKey::StopRun));
-        assert!(state.confirmation_text().unwrap().starts_with("stop run?"));
+        assert_eq!(state.asks(), Some(Asks::StopRun));
         let stopped = update(&mut state, ProgressInput::Key(ProgressKey::Confirm));
         assert!(matches!(stopped[..], [ProgressEffect::WriteControl(..)]));
         let paused = update(&mut state, ProgressInput::Key(ProgressKey::PauseRun));
@@ -712,13 +712,12 @@ fn the_run_is_paused_and_stopped_from_every_tab() {
     }
     // In the list of agents it is the agent that is stopped, and in the swarm the piece.
     for (tab, what) in [
-        (Tab::Agents, "stop agent @plover force?"),
-        (Tab::Team, "stop piece force?"),
+        (Tab::Agents, Asks::StopAgent("@plover force")),
+        (Tab::Team, Asks::StopPiece("force")),
     ] {
         press(&mut state, SwarmKey::Show(tab));
         update(&mut state, ProgressInput::Key(ProgressKey::StopAgent));
-        let asks = state.confirmation_text().unwrap();
-        assert!(asks.starts_with(what), "{asks}");
+        assert_eq!(state.asks(), Some(what));
         update(&mut state, ProgressInput::Key(ProgressKey::CloseView));
     }
 }

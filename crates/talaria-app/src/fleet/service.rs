@@ -622,6 +622,19 @@ impl FleetHandle {
         });
     }
 
+    /// The person ended or archived this session, and Hermes confirmed it: its row goes at once.
+    pub fn put_away(&self, key: RowKey, archived: bool) {
+        self.hub
+            .apply_from_handle(FleetInput::PutAway { key, archived });
+        self.refresh_now();
+    }
+
+    /// The person took this conversation back from the archive.
+    pub fn taken_back(&self, key: RowKey) {
+        self.hub.apply_from_handle(FleetInput::TakenBack { key });
+        self.refresh_now();
+    }
+
     /// Discovery and a full round now. Under a profile-only fallback the link is dialed again
     /// so host scope is tried once more; the snapshot says so at once.
     pub fn refresh_now(&self) {

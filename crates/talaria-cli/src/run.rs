@@ -64,6 +64,7 @@ use talaria_core::profiles::{
     KeyAction as ProfilesKey, Panel as ProfilesPanel, ProfilesInput, ProfilesView, RawEdit,
 };
 use talaria_core::providers::{ProvidersEffect, ProvidersView};
+use talaria_core::put_away::{Input as PutAwayInput, Place};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
 use talaria_core::session::tool_view::{ToolTrace, tool_trace};
@@ -114,6 +115,7 @@ use talaria_tui::prompts::{
     KeyOutcome, LiveMaskedTarget as ShownTarget, MaskedTarget as ShownMasked, MaskedView,
     PromptIntent, PromptStack,
 };
+use talaria_tui::put_away::PutAwayKeys;
 use talaria_tui::queue::{
     QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys, render_waiting,
 };
@@ -1033,6 +1035,10 @@ fn picker_action(action: Action) -> Option<PickerAction> {
         Action::PickerRefresh => PickerAction::Refresh,
         Action::PickerSource => PickerAction::Source,
         Action::PickerOpenCopy => PickerAction::OpenCopy,
+        Action::PickerEnd => PickerAction::End,
+        Action::PickerArchive => PickerAction::Archive,
+        Action::PickerArchived => PickerAction::Archived,
+        Action::PickerUndo => PickerAction::Undo,
         Action::PickerClose => PickerAction::Close,
         Action::PickerFormatMarkdown => PickerAction::FormatMarkdown,
         Action::PickerFormatJson => PickerAction::FormatJson,
@@ -1121,6 +1127,9 @@ fn fleet_action(action: Action) -> Option<FleetAction> {
         Action::FleetPeek => FleetAction::Peek,
         Action::FleetReply => FleetAction::Reply,
         Action::FleetStop => FleetAction::Stop,
+        Action::FleetEnd => FleetAction::End,
+        Action::FleetArchive => FleetAction::Archive,
+        Action::FleetUndo => FleetAction::Undo,
         Action::FleetAnswer => FleetAction::Answer,
         Action::FleetFilter => FleetAction::Filter,
         Action::FleetProfileNext => FleetAction::ProfileNext,
@@ -1378,6 +1387,18 @@ struct StartGuard {
     question: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
+    /// The question before a session is stopped, ended or archived that is on the screen.
+    put_away: Option<Asked>,
+}
+
+/// A question about a session, on the screen without a break.
+#[derive(Clone, Copy)]
+struct Asked {
+    place: Place,
+    number: u64,
+    /// Whether all of it is there. A yes counts only then.
+    is_whole: bool,
+    since: Instant,
 }
 
 /// The charter that asks for something that costs tokens, if one does.
@@ -1415,6 +1436,30 @@ impl StartGuard {
         self.key.map_or(shown, |last| shown.max(last + HELD_KEY))
     }
 
+    /// The question about a session was drawn. `before` is what the last frame had.
+    fn drew_question(&mut self, before: Option<Asked>, place: Place, number: u64, is_whole: bool) {
+        let is_same = |asked: &Asked| {
+            (asked.place, asked.number, asked.is_whole) == (place, number, is_whole)
+        };
+        self.put_away = before.filter(is_same).or_else(|| {
+            Some(Asked {
+                place,
+                number,
+                is_whole,
+                since: Instant::now(),
+            })
+        });
+    }
+
+    /// Whether a person has had time to see this question, and then whether it was all there. A
+    /// key that comes before was meant for something else.
+    fn has_seen(&self, place: Place, number: u64, now: Instant) -> Option<bool> {
+        self.put_away
+            .filter(|asked| asked.place == place && asked.number == number)
+            .filter(|asked| now >= asked.since + CONFIRMATION_GUARD)
+            .map(|asked| asked.is_whole)
+    }
+
     /// Whether this key answers the question about an old conversation. The Enter that led there
     /// is no answer, and it comes again while it is held. A letter in the middle of a word is no
     /// answer either: somebody types and has not seen the question.
@@ -1425,6 +1470,19 @@ impl StartGuard {
         let is_new = (key.code != KeyCode::Enter && !self.typed.1)
             || self.before.is_none_or(|last| now >= last + HELD_KEY);
         is_read && is_new && key.kind == KeyKind::Press
+    }
+}
+
+/// What a key says to the question before a session is ended or archived.
+fn put_away_answer(key: Key, seen: Option<bool>) -> Option<PutAwayInput> {
+    let is_whole = seen?;
+    if key.kind != KeyKind::Press || key.mods != Default::default() {
+        return None;
+    }
+    match key.code {
+        KeyCode::Enter | KeyCode::Char('y') => is_whole.then_some(PutAwayInput::Yes),
+        KeyCode::Esc | KeyCode::Char('n') => Some(PutAwayInput::No),
+        _ => None,
     }
 }
 
@@ -3315,10 +3373,30 @@ impl<W: io::Write> TuiScreen<W> {
             };
             return vec![UserAction::Fleet(input)];
         }
+        let input = |input: FleetViewInput| vec![UserAction::Fleet(input)];
+        if let Some((number, _)) = fleet.question() {
+            let seen = self.start_guard.has_seen(Place::Fleet, number, now);
+            if fleet.focus() == &FleetFocus::PutAway {
+                return put_away_answer(key, seen)
+                    .map(|answer| UserAction::Fleet(FleetViewInput::PutAway(Box::new(answer))))
+                    .into_iter()
+                    .collect();
+            }
+            // The question before a stop: its key once more is the yes, any other key is the no.
+            let Some(is_whole) = seen.filter(|_| key.kind == KeyKind::Press) else {
+                return Vec::new();
+            };
+            let is_yes = self.keymap.resolve_in(&key, KeyContext::Fleet) == Some(Action::FleetStop);
+            return match (is_yes, is_whole) {
+                (true, true) => input(FleetViewInput::Action(FleetAction::Stop)),
+                (true, false) => Vec::new(),
+                (false, _) if is_escape(&key) => input(FleetViewInput::Escape),
+                (false, _) => input(FleetViewInput::AnyOtherKey),
+            };
+        }
         if self.keymap.resolve_in(&key, KeyContext::Composer) == Some(Action::VoiceRecord) {
             return vec![UserAction::VoiceRecord];
         }
-        let input = |input: FleetViewInput| vec![UserAction::Fleet(input)];
         match fleet.focus() {
             FleetFocus::Answer => {
                 if is_escape(&key) {
@@ -3410,6 +3488,7 @@ impl<W: io::Write> TuiScreen<W> {
                     _ => Vec::new(),
                 }
             }
+            FleetFocus::PutAway => Vec::new(),
             FleetFocus::List | FleetFocus::ConfirmStop => {
                 if is_escape(&key) {
                     return input(FleetViewInput::Escape);
@@ -3660,8 +3739,9 @@ impl<W: io::Write> TuiScreen<W> {
     fn draw_session_picker(&mut self, state: &PickerState, mouse: bool) {
         let styles = &self.theme.views;
         let now = unix_now();
+        let keys = PutAwayKeys::of_the_picker(&self.keymap);
         let _ = self.terminal.draw_navigation_overlay(mouse, |area, buf| {
-            SessionPickerView::draw_with_theme(state, area, buf, now, styles);
+            SessionPickerView::draw_with_keys(state, area, buf, now, styles, &keys);
         });
     }
 
@@ -5463,6 +5543,16 @@ impl<W: io::Write> TuiScreen<W> {
                         return Vec::new();
                     };
                     let key = Key::from(raw);
+                    let work = picker.put_away();
+                    if work.asks() {
+                        let seen = self.start_guard.has_seen(Place::Resume, work.asked(), now);
+                        return put_away_answer(key, seen)
+                            .map(|answer| {
+                                UserAction::Picker(PickerInput::PutAway(Box::new(answer)))
+                            })
+                            .into_iter()
+                            .collect();
+                    }
                     let input = if picker.foreign().is_some() {
                         old_conversation_input(
                             &self.keymap,
@@ -6508,9 +6598,7 @@ impl<W: io::Write> TuiScreen<W> {
         if self.overlay == Overlay::WorkflowProgress {
             let progress = view.workflow_progress;
             if progress.is_some_and(|state| {
-                state.confirmation_text().is_some()
-                    || state.steer_input.is_some()
-                    || state.error.is_some()
+                state.asks().is_some() || state.steer_input.is_some() || state.error.is_some()
             }) {
                 return Vec::new();
             }
@@ -6519,9 +6607,10 @@ impl<W: io::Write> TuiScreen<W> {
                 MouseEventKind::ScrollDown => Some(ProgressKey::Down),
                 MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
                     progress.and_then(|state| {
-                        talaria_tui::workflow_view::WorkflowView::click(
+                        talaria_tui::workflow_view::WorkflowView::click_bound(
                             state,
                             self.terminal.screen_area(),
+                            &self.keymap,
                             mouse.column,
                             mouse.row,
                         )
@@ -7610,6 +7699,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let shown = self.start_guard.shown.take();
         let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
         let question = self.start_guard.question.take();
+        let put_away = self.start_guard.put_away.take();
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -8208,11 +8298,29 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 if talaria_tui::session_picker::is_question_whole(state, area) {
                     self.start_guard.question = question.or_else(|| Some(Instant::now()));
                 }
+                let work = state.put_away();
+                if work.asks() {
+                    let is_whole = talaria_tui::session_picker::is_put_away_whole(state, area);
+                    let number = work.asked();
+                    self.start_guard
+                        .drew_question(put_away, Place::Resume, number, is_whole);
+                }
             }
             return;
         }
         if self.overlay == Overlay::Fleet {
             self.sync_fleet(view);
+            // Something else can stand in front of the list.
+            if let Some(fleet) = view.fleet
+                && view.review.is_none()
+                && self.launch_dialog.is_none()
+                && let Some((number, _)) = fleet.question()
+            {
+                let area = self.terminal.screen_area();
+                let is_whole = talaria_tui::fleet_view::is_question_whole(fleet, area);
+                self.start_guard
+                    .drew_question(put_away, Place::Fleet, number, is_whole);
+            }
             return;
         }
         let width = self.terminal.viewport().width;
@@ -9938,7 +10046,8 @@ fn status_service(
     notices: &mut Vec<String>,
 ) -> Option<StatusCommandService> {
     let command = loaded.config.status.command.as_deref()?;
-    match parse_command(command) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match parse_command(command, home.as_deref()) {
         Ok(argv) => Some(StatusCommandService::new(
             CommandSpec {
                 argv,
@@ -10670,6 +10779,8 @@ mod tests {
         ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
         ThemeInputs,
     };
+
+    mod put_away;
 
     mod fleet_input {
         use super::*;

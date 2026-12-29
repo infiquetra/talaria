@@ -15,6 +15,7 @@ use talaria_workflow::{
     swarm::{
         SwarmOutcome,
         board::{Line, Post},
+        notes::Reader,
         state::Action,
     },
 };
@@ -187,6 +188,34 @@ fn a_piece_without_a_free_place_waits() {
         (standings["a"], standings["b"]),
         (Standing::Working, Standing::Waiting)
     );
+}
+
+/// A limit ends an agent and not its piece. While no model is open the piece waits, and the person
+/// must not read that it failed.
+#[test]
+fn a_piece_waits_while_every_model_is_closed() {
+    let mut told = story::workers_with(&[("alder", "nous"), ("birch", "openrouter")]);
+    told.cut_off(4.0, "@wren p", "rate_limit", None);
+    told.cut_off(5.0, "@wren p (try 2)", "rate_limit", None);
+    let told = told.goes_on(6.0);
+    let (all, agents) = boards(&told, "now");
+    let board = &all.swarms[0];
+    assert_eq!(board.piece("p").unwrap().report, None);
+    let standings = standings(board, Some(&agents));
+    assert_eq!(standings["p"], Standing::Waiting);
+    let tally = board.tally(Some(&agents));
+    assert_eq!((tally.waiting, tally.failed), (1, 0));
+    let reading = board
+        .reading(&Reader::Worker("@wren".into()), &agents)
+        .unwrap();
+    assert_eq!(reading.when, "@wren reads it in its next turn.");
+
+    // With one model the runner says that the piece failed, and that stays.
+    let mut told = story::one_model();
+    told.cut_off(4.0, "@wren p", "rate_limit", None);
+    let (all, agents) = boards(&told.goes_on(5.0), "now");
+    let standings = self::standings(&all.swarms[0], Some(&agents));
+    assert_eq!(standings["p"], Standing::Failed);
 }
 
 #[test]

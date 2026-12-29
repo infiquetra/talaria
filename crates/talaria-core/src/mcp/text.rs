@@ -20,8 +20,8 @@ pub fn view(state: &McpState, now: Instant) -> McpView {
     // Next to a newer save that is still open, the line of an earlier one reads as if both went well.
     let open = state.page.as_ref().is_some_and(|page| page.is_open());
     view.pending_line = (state.pending && !open).then(|| {
-        let apply = keys::with(&state.keys.apply, " · ", " apply");
-        format!("Saved for new sessions; this session still uses the old servers{apply}")
+        let apply = state.keys.apply.as_deref().unwrap_or("/mcp apply");
+        format!("Saved for new sessions. This one uses it after {apply}.")
     });
     view.notice = state.notice.clone();
     view

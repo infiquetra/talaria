@@ -493,7 +493,8 @@ impl Record {
             OpenOptions::new().create(true).append(true),
         )?;
         file.set_len(length)?;
-        if let Some((state, _)) = found {
+        if let Some((mut state, _)) = found {
+            state.request.merges.clone_from(&request.merges);
             return Ok(Self { file, state });
         }
         let mut record = Self {
@@ -687,6 +688,7 @@ mod tests {
                     check: Some("check".into()),
                     branch: if self.no_branch { "" } else { "joined" }.into(),
                     find_failing: true,
+                    merges: vec![],
                 },
             );
             let request = state.request.clone();

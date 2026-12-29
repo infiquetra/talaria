@@ -62,6 +62,75 @@ frame would stay unseen, and an idle screen draws none.
 
 **Revisit when.** The library's usual reader reads all that one wait reports. That is not so on its main branch today.
 
+### An end is said when the list says it, and an archive sends two numbers
+
+**Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first
+(`session.resume` without messages, on the side connection) and then ask one question that names what is lost. The rules are in
+[`put_away.rs`](../../crates/talaria-core/src/put_away.rs) of the core, the calls in
+[`put_away.rs`](../../crates/talaria-app/src/put_away.rs) of the application. The two views share them.
+
+**An end** has a fixed order: remove the queued prompts that the question counted, look again, stop the turn with its generation, wait
+until it rests, send `session.detach` with `end_reason: "user_exit"`, and read `session.list` and `session.active_list`. Each step
+can end it with a sentence, and nothing is sent after that.
+
+- Hermes answers `detached: true` to every end, also when it keeps the session. Only the lists know.
+- A stop starts the next queued prompt, which costs tokens. With `hold_queue` the session never ends. So the prompts go first, and only
+  those that the person was asked about.
+- An end without a stop leaves an open question open for up to 90 seconds. Then the model is asked again.
+- Hermes does not say why it keeps a session. Another client is the usual reason and not the only one, so the sentence says "may".
+
+**An archive** sends `expected_revision` and `expected_generation`. A turn that begins changes only the second. With the first
+alone, Hermes archives a session that works, and it goes on out of sight. After a conflict Talaria looks again. A session
+that works or waits now is refused; any other gets one more try with the numbers that the conflict named. An answer that was
+lost is never followed by a second request: `info.archived` says what happened.
+
+**The archived conversations** come from `GET /api/sessions?archived=only`, because no form of `session.list` has a closed one. The
+rows have the two numbers, so taking one back needs no look.
+
+**Keys.** Shift+X and Shift+A, because the fleet has `x` for a stop and `a` for an answer, and a capital letter is not hit by accident.
+In the search of `/resume` they are letters. The question takes a yes a quarter of a second after all of it is on the screen. The
+question before a stop had no such pause, so two `x` in one go stopped a turn; it has the same one now.
+
+**Rejected.** *Delete*: it can't be undone. *Asking without the look*: the question could not say what is lost. *The way of `rename`*,
+which sends revision 0 and corrects itself with its one retry: a real conflict would have none left. *Showing "ended" for a session
+that a person ended here*: they know it.
+
+**Revisit when** Hermes says in its answer whether the session ended, or lists archived conversations over its socket.
+
+### A folder goes without `--force` when all its files have landed
+
+**Decision.** `worktrees prune`, and `worktrees remove` without `--force`, take a folder with uncommitted files when each of them is
+byte for byte what a checkout of its landed commit gives, and the project's `HEAD` has that commit
+([`landed.rs`](../../crates/talaria-workflow/src/worktree/git/landed.rs)). The preview names the commit. A worker of a swarm rarely
+commits, so before this nearly every folder of a swarm needed `--force`, and people who type that every time lose something one day.
+
+**The last look is Git's.** `git worktree remove --force` deletes what came a moment before; that was measured. So the folder is set
+aside, looked at again, and its branch and index are put on the commit that has all its files. Then it is clean, and Git removes it
+without `--force`, which looks once more. The index from before is kept beside it under a name with both commits. If anything has
+changed, or after a kill, the next step puts the branch, the index and the folder back.
+
+**Bytes, not `git status`.** With `text` attributes Git calls a file with other line endings unchanged. The bytes are compared
+with what a checkout would write.
+
+**A saved branch no longer keeps the folder by itself.** It does when it has anything that has not landed. One with exactly the
+landed files says nothing new. The branch stays either way, and the output names it: saved work is only deleted by a person.
+
+**Rejected.** A rule for work that a person took over with a rebase, a squash or a cherry-pick. `HEAD` then has other commits, and
+"the same content somewhere in the history" is a guess about files that are gone afterwards.
+
+**Revisit when.** People report folders that stay although everything in them has landed.
+
+### A ref holds the newest joined commit of a swarm
+
+**Decision.** The branch of a swarm belongs to the person, who may delete it while the swarm works. The newest joined commit now also
+has a ref under `refs/talaria/swarm/<run>/`, like the commits of a failed check. A resume sets it for a run that an older version began.
+So `git gc --prune=now` takes nothing that the next piece needs.
+
+**What is left afterwards.** With the last folder of a run, these refs go, and so do the branches of its joined work if `HEAD` has
+them, no folder has them checked out and nobody has moved them. In every other case they stay, with `--force` too, and the output
+says why. Joined work that no branch has keeps its ref. Only `--force` lets go of it, and names the commit. So only `…-saved` branches
+are left of a run whose work was merged.
+
 ## 2026-12-28
 
 ### An event about the approval mode is a reason to read it, and no answer
@@ -82,6 +151,8 @@ open session when the mode has changed, whoever changed it. For the bypass of a 
 5. A change to `off` from elsewhere gives one line. A read at the end of a turn can find it before the event does. If this gateway has
    never named a mode in an event, the line waits for the first one that does, so an older gateway stays silent as before.
 6. A refusal that names `approvals.mode` puts the known mode in doubt too, and it is read once.
+7. Lost events do the same. Hermes v1.1.1 numbers events that a window never gets, so the next event leaves a gap: the client drops it
+   and asks for a snapshot, which does not name the mode. The event about the mode can be the one that is dropped.
 
 The code is in [`permissions.rs`](../../crates/talaria-core/src/permissions.rs), and which event counts is in
 [`approval_news.rs`](../../crates/talaria-app/src/app/approval_news.rs).

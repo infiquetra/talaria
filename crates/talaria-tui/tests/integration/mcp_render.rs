@@ -125,9 +125,7 @@ fn layout_matches_specification() {
         label: "connected · 3 tools · test ok, 3 tools".into(),
     }];
     view.selected = Some(0);
-    view.pending_line = Some(
-        "Saved for new sessions; this session still uses the old servers · Ctrl+Y apply".into(),
-    );
+    view.pending_line = Some("Saved for new sessions. This one uses it after Ctrl+Y.".into());
     view.notice = Some("deepwiki works: 3 tools, 0 prompts, 0 resources.".into());
     let rows = screen(&view, 120, 40);
     let title = "MCP servers · profile fixture";
@@ -433,4 +431,98 @@ fn a_long_answer_is_readable_at_sixty_columns() {
         text.ends_with("Use your package manager to upgrade or reinstall Hermes."),
         "{rows:#?}"
     );
+}
+
+/// The page after a tool was switched and saved.
+fn saved_page() -> talaria_core::mcp::McpState {
+    use serde_json::json;
+    use talaria_core::mcp::{McpAction, McpEffect, McpInput, McpKey, update};
+    let now = std::time::Instant::now();
+    let mut state = page();
+    press(&mut state, McpKey::Char(' '));
+    let mut tools = json!({"exclude":["tool_01","old_*"]});
+    let mut effects = update(
+        &mut state,
+        McpInput::Key(McpKey::Action(McpAction::Save)),
+        now,
+    );
+    // Read the filter, write it, and read it again.
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            McpEffect::ReadTools { name, turn, .. } => McpInput::ToolsRead {
+                result: Ok(vec![
+                    serde_json::from_value(json!({"name":name,"transport":"stdio",
+                        "command":"python3","args":["server.py"],"env":[],"enabled":true,
+                        "source":"config","tools":tools}))
+                    .unwrap(),
+                ]),
+                name,
+                turn,
+                own: None,
+            },
+            McpEffect::SaveTools { name, .. } => {
+                tools = json!({"exclude":["tool_00","tool_01","old_*"]});
+                McpInput::ToolsSaved {
+                    name,
+                    result: Ok(()),
+                }
+            }
+            other => panic!("{other:?}"),
+        };
+        effects = update(&mut state, answer, now);
+    }
+    assert!(state.pending_changes());
+    state
+}
+
+#[test]
+fn a_save_is_told_once_and_whole_at_sixty_columns() {
+    let state = saved_page();
+    for width in [60, 84, 120] {
+        let rows = screen(&page_view(&state), width, 24);
+        assert!(rows[0].ends_with("58 of 60 tools on"), "{}", rows[0]);
+        let told: Vec<_> = rows
+            .iter()
+            .filter(|row| row.contains("Saved") || row.contains("session"))
+            .collect();
+        assert_eq!(
+            told,
+            ["Saved for new sessions. This one uses it after Ctrl+Y."],
+            "{rows:#?}"
+        );
+    }
+}
+
+/// The question is narrower than the page. What is left of the rows beside it reads as a part of it.
+#[test]
+fn nothing_of_the_page_stands_beside_a_question() {
+    use talaria_core::mcp::{McpAction, McpInput, McpKey, update};
+    let mut state = saved_page();
+    let now = std::time::Instant::now();
+    update(
+        &mut state,
+        McpInput::Key(McpKey::Action(McpAction::Apply)),
+        now,
+    );
+    let reply = serde_json::json!({"status": "confirm_required", "message": "Reload?"});
+    update(
+        &mut state,
+        McpInput::Reloaded(Ok(serde_json::from_value(reply).unwrap())),
+        now,
+    );
+    for (width, height) in [(60, 24), (84, 26), (120, 40)] {
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        draw_mcp(&page_view(&state), &|_| 0, area, &mut buffer);
+        let row = |y: u16| -> String { (0..width).map(|x| buffer[(x, y)].symbol()).collect() };
+        let find = |corner: &str| (0..height).find(|y| row(*y).contains(corner)).unwrap();
+        for y in find("┌")..=find("└") {
+            let row = row(y);
+            assert!(row.trim().starts_with(['┌', '│', '└']), "{width}: {row}");
+            assert!(row.trim().ends_with(['┐', '│', '┘']), "{width}: {row}");
+        }
+        // The rest of the page is still there.
+        assert!(row(0).starts_with("books"));
+        assert!((0..height).any(|y| row(y).contains("tool_")), "{width}");
+    }
 }

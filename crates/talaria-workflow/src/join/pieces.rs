@@ -20,7 +20,7 @@ use crate::{
     untrusted_file::{InTheWay, in_the_way, open_own},
     worktree::{
         CheckFolder, Conflict, JoinFolder, Merge, Unchanged, branch_name, branch_tip, different,
-        different_since, merge_program, no_commit, rev_list, tree_of,
+        different_since, independent, merge_program, no_commit, rev_list, settled, tree_of,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -59,16 +59,21 @@ pub struct JoinRequest {
     /// rest. That runs the check many more times. A join whose check failed goes on with it.
     #[serde(default)]
     pub find_failing: bool,
+    /// Commits that Talaria made to put work together for one of the pieces to start from. A
+    /// conflict names nobody for what is still as it is there. The record leaves them out, so a
+    /// join that began without them goes on with them.
+    #[serde(skip)]
+    pub merges: Vec<String>,
 }
 
 impl JoinRequest {
     /// Whether `other` joins the same into the same branch. Looking for pieces that make the check
-    /// fail comes on top of that.
+    /// fail comes on top of that, and who is named for a conflict is no part of it.
     pub(super) fn same_work(&self, other: &Self) -> bool {
-        let find_failing = other.find_failing;
         *other
             == Self {
-                find_failing,
+                find_failing: other.find_failing,
+                merges: other.merges.clone(),
                 ..self.clone()
             }
     }
@@ -715,15 +720,31 @@ fn clashes(
     Ok(files.into_iter().map(clash).collect())
 }
 
-/// What `tip` changed since the start, without what it has from the pieces it is built on.
+/// What `tip` changed since the start, without what it has from the pieces it is built on or from a
+/// merge of them that Talaria made.
 fn own_changes(request: &JoinRequest, tip: &str) -> Result<HashSet<Vec<u8>>, String> {
     let (repo, start) = (request.repo.as_path(), request.start.as_str());
     let mut own = different_since(repo, start, tip)?;
     let holds = added(repo, &[tip], start)?;
     let tips = request.pieces.iter().flat_map(|piece| &piece.tips);
-    for below in tips.filter(|one| *one != tip && holds.contains(*one)) {
-        let since = different(repo, below, tip)?;
+    let below = tips.filter(|one| *one != tip).chain(&request.merges);
+    let below: Vec<&str> = below
+        .filter(|one| holds.contains(*one))
+        .map(String::as_str)
+        .collect();
+    if below.is_empty() {
+        return Ok(own);
+    }
+    let all = own.clone();
+    // Whoever puts back what an earlier one of them had has changed the file.
+    for newest in independent(repo, &below)? {
+        let since = different(repo, &newest, tip)?;
         own.retain(|file| since.contains(file));
+    }
+    if own.len() < all.len() {
+        // The file is as it was, and somebody has decided all the same that it stays so.
+        let decided = settled(repo, tip, &[&below[..], &[start]].concat())?;
+        own.extend(decided.into_iter().filter(|file| all.contains(file)));
     }
     Ok(own)
 }

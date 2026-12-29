@@ -7,6 +7,7 @@
 use super::{
     aside::{BEGUN, aside, begin, remove_worktree},
     join::new_warning,
+    landed::{self, AsLanded},
     unseen::{left_behind, loose_commits, unseen},
     untouched::trace,
     *,
@@ -91,6 +92,16 @@ pub struct SavedBranch {
     pub tip: String,
     /// What the saved commit holds beyond the worktree's starting commit.
     pub work: Option<BranchWork>,
+}
+
+impl SavedBranch {
+    /// What to say of it when its folder goes.
+    fn stays(&self) -> String {
+        format!(
+            "branch {} kept: it has the same files, and saved work is only deleted by a person",
+            self.branch
+        )
+    }
 }
 
 /// How a branch of a run reaches the checkout the run was started from. Either way the
@@ -657,7 +668,8 @@ struct BranchPlan {
 /// Which worktrees a removal takes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rule {
-    /// Clean folders whose work the source checkout's HEAD contains.
+    /// Clean folders whose work the source checkout's HEAD contains, and those whose uncommitted
+    /// files have landed as they are in a commit that it contains.
     Safe,
     /// Everything inside the run's worktrees folder.
     Force,
@@ -673,6 +685,11 @@ impl Rule {
     fn careful(self) -> bool {
         matches!(self, Self::OwnBranch | Self::Untouched)
     }
+
+    /// Whether uncommitted files may go because they have landed.
+    fn takes_landed(self) -> bool {
+        matches!(self, Self::Safe | Self::OwnBranch)
+    }
 }
 
 /// Where a prune is with the removal of one folder. A test changes the folder at that point.
@@ -680,6 +697,13 @@ impl Rule {
 pub(crate) enum Moment {
     /// Every check has passed and the folder is about to be removed.
     Judged,
+    /// The folder has been moved out of reach. Only those with uncommitted files that have landed
+    /// tell of this and the next two.
+    Moved,
+    /// It is noted what its branch and its index are.
+    Noted,
+    /// They are at the commit that has these files.
+    Committed,
     /// The folder has been moved out of reach and examined again there.
     SetAside,
 }
@@ -708,7 +732,7 @@ fn goes_too(folder: &Path, build_output: usize) -> Vec<String> {
     lines
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub(super) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
@@ -949,13 +973,13 @@ fn folder_status(folder: &Path) -> Result<FolderStatus, String> {
     Ok(status)
 }
 
-fn head_of(folder: &Path) -> Result<String, String> {
+pub(super) fn head_of(folder: &Path) -> Result<String, String> {
     text(folder, &["rev-parse".as_ref(), "HEAD".as_ref()])
 }
 
 /// Commits reachable from `tips` that the source checkout's HEAD does not contain, without the
 /// `merges` Talaria made.
-fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, String> {
+pub(super) fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, String> {
     let args = [&["rev-list"], tips, &["--not", "HEAD"]].concat();
     let args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
     let commits = text(repo, &args)?;
@@ -967,7 +991,7 @@ fn unmerged(repo: &Path, tips: &[&str], merges: &[String]) -> Result<usize, Stri
 
 /// Delete `branch` when HEAD has the work on it. Git's safe form also refuses one that ends in a
 /// merge Talaria made, whose work can be in HEAD without that merge.
-fn delete_merged(repo: &Path, branch: &str, merges: &[String]) -> Result<(), String> {
+pub(super) fn delete_merged(repo: &Path, branch: &str, merges: &[String]) -> Result<(), String> {
     let tip = branch_tip(repo, branch)?.unwrap_or_default();
     let only_ours = merges.contains(&tip) && unmerged(repo, &[&tip], merges)? == 0;
     let flag = if only_ours { "-D" } else { "-d" };
@@ -1656,7 +1680,7 @@ impl GitWorktrees {
     ///
     /// Without `force`, only a worktree that is clean, that holds nothing `git status` hides and
     /// whose work the source checkout's HEAD already contains is removed; everything else is kept
-    /// with the reason. With `force`,
+    /// with the reason. Uncommitted files that have landed as they are count as clean. With `force`,
     /// everything inside the run's own worktrees folder goes, and the entry says what was
     /// discarded. `dry_run` decides and reports but changes nothing.
     pub fn clean_up(&self, force: bool, dry_run: bool) -> Result<Vec<CleanupEntry>, String> {
@@ -1679,7 +1703,7 @@ impl GitWorktrees {
 
     /// Judge every worktree of this run by `rule`, and remove what it lets go. `observe` is called
     /// with a folder at each [`Moment`] of its removal.
-    fn settle_all(
+    pub(super) fn settle_all(
         &self,
         rule: Rule,
         dry_run: bool,
@@ -1689,7 +1713,7 @@ impl GitWorktrees {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
-        let entries: Vec<CleanupEntry> = (self.owned(&repo).into_iter())
+        let mut entries: Vec<CleanupEntry> = (self.owned(&repo).into_iter())
             .map(|(file, side)| {
                 let mut reasons = veto(&repo, &side.branch);
                 let folder = root.join(side.call());
@@ -1711,12 +1735,20 @@ impl GitWorktrees {
                 }
             })
             .collect();
-        if !dry_run
-            && entries
-                .iter()
-                .all(|entry| entry.action == CleanupAction::Removed)
-        {
-            self.holds_nothing(&repo)?;
+        let goes = [CleanupAction::Removed, CleanupAction::WouldRemove];
+        if entries.iter().all(|entry| goes.contains(&entry.action)) {
+            let is_told = !entries.is_empty();
+            let rest = self.without_folders(&repo, rule == Rule::Force, dry_run, is_told);
+            match (rest, entries.last_mut()) {
+                (Ok(rest), Some(last)) => {
+                    last.deleted_branches.extend(rest.deleted);
+                    last.kept_branches.extend(rest.kept);
+                    last.discarded.extend(rest.discarded);
+                }
+                (Err(why), Some(last)) => (last.kept_branches)
+                    .push(format!("cannot tell what is left of joined work: {why}")),
+                (rest, None) => drop(rest?),
+            }
         }
         Ok(entries)
     }
@@ -1775,12 +1807,30 @@ impl GitWorktrees {
         if let Some(problem) = &report.problem {
             reasons.push(problem.clone());
         }
-        if report.changed_files > 0 {
-            reasons.push(format!(
-                "{} in the folder",
-                plural(report.changed_files, "uncommitted changed file")
-            ));
-            reasons.extend(self.landed_as_they_are(&report.path, &report.call));
+        let mut as_landed = None;
+        if report.changed_files > 0 && !force {
+            match self.as_landed(repo, &report.path, &report.call, &report.base_commit) {
+                Ok(landed) if rule.takes_landed() && !switched => as_landed = Some(landed),
+                found => {
+                    reasons.push(format!(
+                        "{} in the folder",
+                        plural(report.changed_files, "uncommitted changed file")
+                    ));
+                    reasons.extend(match found {
+                        Ok(landed) => Some(landed.but_stays()),
+                        Err(why) => why,
+                    });
+                }
+            }
+        }
+        // Without `--force`, `remove` leaves it to a person to look for saved work.
+        if rule == Rule::OwnBranch || as_landed.is_some() {
+            let others = self.not_landed(repo, &report.call, &report.saved);
+            reasons.extend(
+                others.iter().map(|name| {
+                    format!("saved branch {name} holds work an agent left uncommitted")
+                }),
+            );
         }
         if switched {
             let count = |head: String| unmerged(repo, &[&head], &report.start_merges);
@@ -1872,7 +1922,8 @@ impl GitWorktrees {
         } else if !reasons.is_empty() {
             return entry(report, CleanupAction::Kept, reasons, Vec::new());
         } else {
-            discarded = goes_too(&report.path, report.ignored_build_output);
+            discarded.extend(as_landed.as_ref().map(AsLanded::told));
+            discarded.extend(goes_too(&report.path, report.ignored_build_output));
         }
         let plan = if switched {
             match self.branch_plan(repo, sidecar, &report) {
@@ -1899,7 +1950,10 @@ impl GitWorktrees {
                     .then(|| report.branch.clone())
                     .into_iter()
                     .collect(),
-                Vec::new(),
+                match rule == Rule::OwnBranch || as_landed.is_some() {
+                    true => report.saved.iter().map(SavedBranch::stays).collect(),
+                    false => Vec::new(),
+                },
             ),
         };
         let done = |report, action, reasons, discarded| CleanupEntry {
@@ -1912,8 +1966,8 @@ impl GitWorktrees {
         }
         observe(Moment::Judged, &report.path);
         let mut gone = None;
-        if rule.careful() && report.folder_exists {
-            match self.remove_set_aside(repo, &report, rule, observe) {
+        if (rule.careful() || as_landed.is_some()) && report.folder_exists {
+            match self.remove_set_aside(repo, &report, rule, as_landed.as_ref(), observe) {
                 Ok(SetAside::Removed(with_it)) => {
                     discarded = with_it;
                     gone = Some(WorktreeReport {
@@ -1946,11 +2000,16 @@ impl GitWorktrees {
     /// was examined would go with it. The folder is therefore first moved to a name beside its
     /// own, which takes it away from anything that writes to its path, and examined again
     /// there. It is removed only if it is still clean. Otherwise it is moved back and kept.
+    ///
+    /// With `landed` its uncommitted files have. They are looked at again as well, and then its
+    /// branch goes to the commit that has them. So the folder is clean for Git too, which still
+    /// refuses to remove it when anything comes after that.
     fn remove_set_aside(
         &self,
         repo: &Path,
         report: &WorktreeReport,
         rule: Rule,
+        landed: Option<&AsLanded>,
         observe: &mut dyn FnMut(Moment, &Path),
     ) -> Result<SetAside, String> {
         let held = aside(&report.path);
@@ -1978,38 +2037,67 @@ impl GitWorktrees {
                 Err(e) => format!("{why}; the folder is now at {}, and {e}", held.display()),
             }
         };
-        let examined = report.folder_head.as_ref().or(report.branch_tip.as_ref());
-        let mut changes = Vec::new();
-        match head_of(&held) {
-            Ok(head) if Some(&head) == examined => {}
-            Ok(head) => changes.push(format!("it now has commit {head} checked out")),
-            Err(error) => changes.push(format!("cannot read the folder's HEAD: {error}")),
+        // Once more a look at the folder, which has to be at the commit `at`. While `uncommitted` is
+        // true, all of its uncommitted files must have landed.
+        let look = |at: Option<&String>, uncommitted: bool| {
+            let mut changes = Vec::new();
+            match head_of(&held) {
+                Ok(head) if Some(&head) == at => {}
+                Ok(head) => changes.push(format!("it now has commit {head} checked out")),
+                Err(error) => changes.push(format!("cannot read the folder's HEAD: {error}")),
+            }
+            if let Some(before) = landed {
+                let now = self.as_landed(repo, &held, &report.call, &report.base_commit);
+                changes.extend(match now {
+                    Ok(now) if before.is_same(&now) => None,
+                    Ok(_) | Err(None) => Some("not all files in it have landed any more".into()),
+                    Err(why) => why,
+                });
+            }
+            let mut build_output = 0;
+            match folder_status(&held) {
+                Ok(status) => {
+                    if status.changed > 0 && !uncommitted {
+                        changes.push(plural(status.changed, "uncommitted changed file"));
+                    }
+                    build_output = status.count(IgnoredKind::BuildOutput);
+                    let other = status.ignored.len() - build_output;
+                    if other > 0 {
+                        changes.push(format!(
+                            "{} that removal would delete (not verified build output)",
+                            plural(other, "ignored file or folder")
+                        ));
+                    }
+                    changes.extend(unseen(&held));
+                    if rule == Rule::Untouched {
+                        changes.extend(trace(&held, report, &status.ignored));
+                    }
+                }
+                Err(error) => changes.push(format!("cannot read the folder's status: {error}")),
+            }
+            (build_output, changes)
+        };
+        let mut examined = report.folder_head.as_ref().or(report.branch_tip.as_ref());
+        let mut found = None;
+        if let Some(landed) = landed {
+            observe(Moment::Moved, &held);
+            found = Some(look(examined, true)).filter(|(_, changes)| !changes.is_empty());
+            if found.is_none() {
+                let noted = landed::note(&held, landed).map_err(&back)?;
+                observe(Moment::Noted, &held);
+                let was_at = landed::commit_as_landed(&held, landed, noted)
+                    .map_err(|e| back(format!("cannot commit what has landed: {e}")))?;
+                if examined == Some(&was_at) {
+                    examined = Some(landed.all());
+                } else {
+                    let commit = format!("it now has commit {was_at} checked out");
+                    found = Some((0, vec![commit]));
+                }
+                observe(Moment::Committed, &held);
+            }
         }
         // The last look at the folder. Nothing but the removal itself follows it.
-        let build_output = match folder_status(&held) {
-            Ok(status) => {
-                if status.changed > 0 {
-                    changes.push(plural(status.changed, "uncommitted changed file"));
-                }
-                let build_output = status.count(IgnoredKind::BuildOutput);
-                let other = status.ignored.len() - build_output;
-                if other > 0 {
-                    changes.push(format!(
-                        "{} that removal would delete (not verified build output)",
-                        plural(other, "ignored file or folder")
-                    ));
-                }
-                changes.extend(unseen(&held));
-                if rule == Rule::Untouched {
-                    changes.extend(trace(&held, report, &status.ignored));
-                }
-                build_output
-            }
-            Err(error) => {
-                changes.push(format!("cannot read the folder's status: {error}"));
-                0
-            }
-        };
+        let (build_output, changes) = found.unwrap_or_else(|| look(examined, false));
         if !changes.is_empty() {
             let why = format!(
                 "the folder changed after it was examined: {}",
@@ -2022,12 +2110,27 @@ impl GitWorktrees {
                 Ok(SetAside::Changed(vec![why]))
             };
         }
-        let with_it = goes_too(&held, build_output);
+        let mut with_it: Vec<String> = landed.map(AsLanded::told).into_iter().collect();
+        with_it.extend(goes_too(&held, build_output));
         let mark = begin(&report.path, &held).map_err(&back)?;
         observe(Moment::SetAside, &held);
         match remove_worktree(repo, &held, false, Some(mark)) {
             Ok(()) => Ok(SetAside::Removed(with_it)),
-            Err(e) => Err(back(format!("cannot remove the folder: {e}"))),
+            Err(e) => {
+                // Git has found a change, and deleted nothing. It says to use `--force` then, and
+                // that would lose what has come.
+                let changed = landed.is_some() && e.contains("--force");
+                if changed {
+                    let _ = fs::remove_file(report.path.with_extension(BEGUN));
+                }
+                let why = back(format!("cannot remove the folder: {e}"));
+                match changed && !present(&held) {
+                    true => Ok(SetAside::Changed(vec![
+                        "the folder changed while it was removed, so it is back".into(),
+                    ])),
+                    false => Err(why),
+                }
+            }
         }
     }
 

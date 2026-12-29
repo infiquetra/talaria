@@ -1,5 +1,7 @@
 //! Directory rows: reading, merging, ordering and matching (#231).
 
+use crate::put_away::Numbers;
+
 /// A row's key: its profile and session id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowKey {
@@ -12,6 +14,8 @@ pub struct RowKey {
 pub enum RowOrigin {
     Live,
     Stored,
+    /// Hidden from both lists until a person takes it back.
+    Archived,
 }
 
 /// Extra fields returned by gateways that support rich session listings.
@@ -100,6 +104,48 @@ impl DirectoryRow {
         })
     }
 
+    /// Read one row of `GET /api/sessions`, with the numbers that a change of it needs.
+    pub fn from_archived_row(
+        profile: &str,
+        row: &serde_json::Value,
+    ) -> Option<(DirectoryRow, Numbers)> {
+        if row.get("archived").and_then(serde_json::Value::as_bool) != Some(true) {
+            return None;
+        }
+        let number = |name: &str| row.get(name)?.as_i64();
+        let text = |name: &str| row.get(name)?.as_str().map(str::to_owned);
+        let numbers = Numbers {
+            revision: number("runtime_revision")?,
+            generation: number("runtime_generation")?,
+        };
+        let details = PickerDetails {
+            preview: text("preview"),
+            cwd: text("cwd"),
+            git_branch: text("git_branch"),
+            last_active_at: row.get("last_active").and_then(serde_json::Value::as_f64),
+            pinned: row.get("pinned").and_then(serde_json::Value::as_bool),
+            ..PickerDetails::default()
+        };
+        let row = DirectoryRow {
+            key: RowKey {
+                profile: profile.to_owned(),
+                session_id: text("id")?,
+            },
+            title: text("title").unwrap_or_default(),
+            source: text("created_source").or_else(|| text("source")),
+            started_at: row.get("started_at").and_then(serde_json::Value::as_f64),
+            details: Some(Box::new(details)),
+            message_count: row
+                .get("message_count")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            running: false,
+            model: text("model"),
+            origin: RowOrigin::Archived,
+        };
+        Some((row, numbers))
+    }
+
     /// Older gateways only provide the start time.
     pub fn activity(&self) -> Option<f64> {
         self.details
@@ -129,6 +175,7 @@ pub fn order(rows: &mut Vec<DirectoryRow>) {
         let group = |row: &DirectoryRow| match row.origin {
             RowOrigin::Live => 0,
             RowOrigin::Stored => 1,
+            RowOrigin::Archived => 2,
         };
         group(left)
             .cmp(&group(right))

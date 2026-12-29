@@ -9,7 +9,7 @@ use serde_json::json;
 use talaria_core::subagents::{SubagentEvent, SubagentEventKind};
 use talaria_workflow::journal::{CallOutcome, Record, RecordLine};
 use talaria_workflow::progress::live::{
-    GatewayFailure, NodeKey, ProgressInput, ProgressKey, ProgressState, update,
+    Asks, GatewayFailure, NodeKey, ProgressInput, ProgressKey, ProgressState, update,
 };
 use talaria_workflow::progress::text::run_line;
 use talaria_workflow::progress::{
@@ -256,11 +256,11 @@ fn reopen_clears_the_footer_collapse_and_confirmation_but_keeps_the_selection() 
         .collapsed
         .insert(NodeKey::Agent(lines::KEY_RUNNING.into()));
     update(&mut state, ProgressInput::Key(ProgressKey::StopRun));
-    assert!(state.confirmation_text().is_some());
+    assert!(state.asks().is_some());
     state.footer = Some("run already finished".into());
     update(&mut state, ProgressInput::Reopen { connected: true });
     assert_eq!(state.footer, None);
-    assert_eq!(state.confirmation_text(), None);
+    assert_eq!(state.asks(), None);
     assert!(state.collapsed.is_empty());
     assert!(agent_visible(&state, lines::KEY_RUNNING));
     assert_eq!(state.selection, NodeKey::Agent(lines::KEY_RUNNING.into()));
@@ -790,13 +790,10 @@ fn stop_agent_asks_first_naming_the_agent_and_notes_the_stop_before_sending_it()
     let mut state = seeded(&lines::live_running(lines::KEY_RUNNING, "sess-running", 7));
     state.select_agent(lines::KEY_RUNNING);
     assert!(update(&mut state, ProgressInput::Key(ProgressKey::StopAgent)).is_empty());
-    assert_eq!(
-        state.confirmation_text(),
-        Some("stop agent running-row? x or y confirms · esc cancels")
-    );
+    assert_eq!(state.asks(), Some(Asks::StopAgent("running-row")));
     // Escape cancels and sends nothing; it does not close the view.
     assert!(update(&mut state, ProgressInput::Key(ProgressKey::CloseView)).is_empty());
-    assert_eq!(state.confirmation_text(), None);
+    assert_eq!(state.asks(), None);
     assert!(!state.closed);
     assert_eq!(
         state.progress().agent(lines::KEY_RUNNING).unwrap().state,
@@ -973,10 +970,7 @@ fn restart_never_touches_finished_work() {
     state.select_agent(lines::KEY_FAILED);
     let armed = update(&mut state, ProgressInput::Key(ProgressKey::RestartAgent));
     assert!(armed.is_empty());
-    assert_eq!(
-        state.confirmation_text(),
-        Some("restart? r or y confirms · esc cancels")
-    );
+    assert_eq!(state.asks(), Some(Asks::Restart));
     let effects = update(&mut state, ProgressInput::Key(ProgressKey::Confirm));
     let id = match effects.as_slice() {
         [ProgressEffect::WriteControl(id, ControlRequest::Restart { key })]
@@ -1001,7 +995,7 @@ fn restart_never_touches_finished_work() {
         state.footer.as_deref(),
         Some("finished agents are kept — restart would pay for the work twice")
     );
-    assert_eq!(state.confirmation_text(), None);
+    assert_eq!(state.asks(), None);
 }
 
 #[test]

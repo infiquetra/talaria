@@ -35,6 +35,7 @@ pub mod presence;
 pub mod profiles;
 pub mod prompt_history;
 pub mod providers;
+pub mod put_away;
 pub mod queue;
 pub mod review;
 pub mod rewind;

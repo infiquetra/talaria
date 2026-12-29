@@ -75,9 +75,7 @@ fn mark_pending(state: &mut McpState, now: Instant) {
             .iter()
             .any(|effect| matches!(effect, McpEffect::Reload { .. }))
     );
-    assert!(text(state, now).contains(
-        "Saved for new sessions; this session still uses the old servers · Ctrl+Y apply"
-    ));
+    assert!(text(state, now).contains("Saved for new sessions. This one uses it after Ctrl+Y."));
 }
 
 fn reload(session: Option<&str>, unavailable: bool) -> ReloadMcpResult {

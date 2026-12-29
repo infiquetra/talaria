@@ -144,6 +144,35 @@ fn footer_and_selected_rows_remain_visible_at_minimum_size() {
 }
 
 #[test]
+fn the_key_line_names_the_way_out_at_every_width() {
+    let now = std::time::Instant::now();
+    let mut state = MemoryState::new();
+    let profile = "fixture".into();
+    state.update(MemoryInput::Open { profile }, now);
+    for _ in 0..4 {
+        let current = state.view(now);
+        let keys = current.footer.len();
+        for width in 60..=130 {
+            let area = Rect::new(0, 0, width, 16);
+            let mut buffer = ratatui::buffer::Buffer::empty(area);
+            draw_memory(&current, area, &mut buffer);
+            let line: String = (0..width).map(|x| buffer[(x, 15)].symbol()).collect();
+            let hints: Vec<_> = line.trim_end().split(" · ").collect();
+            assert_eq!(hints.last(), Some(&"esc close"), "{width}: {line}");
+            let whole = |hint: &&str| {
+                let pairs = current.footer.iter();
+                pairs
+                    .map(|(key, does)| format!("{key} {does}"))
+                    .any(|pair| pair == **hint)
+            };
+            assert!(hints.iter().all(whole), "{width}: {line}");
+            assert!(hints.len() == keys || width < 100, "{width}: {line}");
+        }
+        state.update(MemoryInput::Key(MemoryKey::Down), now);
+    }
+}
+
+#[test]
 fn memory_editor_tracks_real_state_navigation_and_edits() {
     use ratatui::{buffer::Buffer, style::Modifier};
     use talaria_core::memory::{

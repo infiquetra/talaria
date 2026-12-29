@@ -238,6 +238,8 @@ mod providers_frame_render;
 mod providers_input;
 #[path = "integration/providers_render.rs"]
 mod providers_render;
+#[path = "integration/put_away.rs"]
+mod put_away;
 #[path = "integration/queue_keys.rs"]
 mod queue_keys;
 #[path = "integration/queue_preview.rs"]
@@ -345,6 +347,8 @@ mod work_map;
 mod work_panel_content;
 #[path = "integration/workflow_dock.rs"]
 mod workflow_dock;
+#[path = "integration/workflow_keys.rs"]
+mod workflow_keys;
 #[path = "integration/workflow_results.rs"]
 mod workflow_results;
 #[path = "integration/workflow_view.rs"]

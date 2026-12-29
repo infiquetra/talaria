@@ -963,11 +963,7 @@ fn ask_to_stop(s: &mut ProgressState) {
     };
     match crate::runner::stops::why_not(board, &id) {
         Err(why) => s.refuse(why),
-        Ok(()) => {
-            let prompt =
-                format!("stop piece {id}? its work is kept · x or y confirms · esc cancels");
-            s.confirm_stop(id, prompt);
-        }
+        Ok(()) => s.confirm_stop(id),
     }
 }
 

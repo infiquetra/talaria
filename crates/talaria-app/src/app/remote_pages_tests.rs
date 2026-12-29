@@ -16,6 +16,8 @@ use talaria_core::this_computer::{COMMANDS, Remote};
 const QUIET: Duration = Duration::from_millis(150);
 /// A page that keeps time never falls quiet.
 const LONGEST: Duration = Duration::from_secs(3);
+/// What has to be asked is waited for this long.
+const SLOW: Duration = Duration::from_secs(20);
 
 /// Keeps the lines that go to the chat.
 #[derive(Default)]
@@ -145,6 +147,15 @@ impl Window {
 
     async fn types(&mut self, line: &str) {
         self.act(UserAction::Submit(line.into())).await;
+    }
+
+    /// Go on until `heard` is true. A slow computer asks later than a page falls quiet.
+    async fn until(&mut self, heard: impl Fn() -> bool) -> bool {
+        let end = tokio::time::Instant::now() + SLOW;
+        while !heard() && tokio::time::Instant::now() < end {
+            self.settle().await;
+        }
+        heard()
     }
 
     fn told(&self) -> String {
@@ -278,7 +289,7 @@ fn half_a_page_works_with_the_remote_and_nothing_here_hears_of_it() {
                 window.act(key).await;
             }
             assert!(
-                far.requests(method).len() > asked,
+                window.until(|| far.requests(method).len() > asked).await,
                 "{name} asks the remote with {method}: {}",
                 window.told()
             );
@@ -500,7 +511,9 @@ fn with_the_hermes_of_this_computer_every_page_asks_it_as_before() {
             };
             window.types(&format!("/{name}{wish}")).await;
             assert!(
-                here.control_requests().len() > before,
+                window
+                    .until(|| here.control_requests().len() > before)
+                    .await,
                 "/{name} never asked: {}",
                 window.told()
             );

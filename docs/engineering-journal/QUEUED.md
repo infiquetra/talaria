@@ -44,13 +44,6 @@ Tab completes a folder. S to M.
 
 Hermes lists `AGENTS.md`, `.hermes.md` and others with their paths. `/context` shows them and can't open them. M.
 
-#### I-150. Close a session, and archive a conversation with undo
-
-From the session picker and the fleet view, through `session.mutate` with the operation `archive`. M. Rulings D-2 and D-8 of #215 ask
-for closing a session too, and an archived conversation also leaves `/resume`. Hermes 1.1 ends a session five minutes after the
-connection of its last viewer has closed; a session that Talaria only left by a switch stays live. So offer both: close, which ends the
-work and keeps the conversation in the list, and archive.
-
 #### I-036. Mark what finished while Talaria was closed
 
 Save the time of the last look at the end, and compare it with the last activity of each session at the start. M.
@@ -125,25 +118,10 @@ hooks. M.
 
 One comment review, after a preview and a yes. Applying fixes is covered by `/second-opinion` and the screen with the results. M.
 
-#### The view of a swarm
+#### The keys below the list of runs
 
-In the list of agents, and in runs without a swarm, the question "stop run?" and the hints at the bottom name the default keys, not
-the bound ones. S.
-
-#### Folders of a swarm with uncommitted files that have landed
-
-`worktrees prune` keeps such a folder, although it knows that all files in it have landed. It could remove it once that commit is in
-`HEAD`. It deletes files, so the last look has to be right before that. S.
-
-#### The work an assignment starts from
-
-A conflict can name an agent that never touched the file, when that agent stands on Talaria's merge of others (`join/pieces.rs`,
-`own_changes`). S.
-
-#### The joined work of a swarm after `git gc --prune=now`
-
-If somebody deletes the branch of a working swarm and cleans up Git's store, nothing lands any more. A ref under `refs/talaria/`
-could hold the newest joined commit. S, last in the order.
+The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
+names the bound keys. S.
 
 ### Records and tests
 

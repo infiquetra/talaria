@@ -181,6 +181,7 @@ pub fn candidate_lines(candidates: &[Candidate], now: f64) -> String {
             let origin = match row.origin {
                 RowOrigin::Live => "live",
                 RowOrigin::Stored => "earlier",
+                RowOrigin::Archived => "archived",
             };
             let running = if row.running { "  running" } else { "" };
             format!(

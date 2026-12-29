@@ -85,7 +85,9 @@ Saved, not joined:
 ```
 
 - **A conflict is an ordinary result.** An agent's work that does not fit is set aside as a whole, with
-  the files and the agents that changed them too, and the rest goes on. The exit code is then 5. When
+  the files and the agents that changed them too, and the rest goes on. The exit code is then 5. An agent
+  that only started from the work of others is not named for what they changed, also when Talaria had put that
+  work together for it. It is named when it changed the file itself or decided a conflict in it. When
   Talaria cannot find out what else changed a file, for example after it was moved, it says so.
 - **Two entries in one changelog are no conflict.** When agents only added text at the same place of a
   file, the branch can have [all of it](#text-that-several-agents-added-at-one-place), and the report names

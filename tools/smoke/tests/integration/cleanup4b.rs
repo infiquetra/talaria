@@ -11,6 +11,7 @@ use smoke::suite4b::{Phase4bConfig, run_smoke_4b};
 use smoke::{
     ManualClock, NewTab, PaneId, ReadSource, SmokeConfig, StepOutcome, TabId, TermError, Terminal,
 };
+use support::readiness::Readiness;
 use support::{FakeTerminal, ScriptBuilder};
 
 fn assert_no_artifacts(scratch: &Path, empty_home_parent: &Path) {
@@ -146,16 +147,16 @@ fn tab_closed_on_signal() {
             .cmd()
             .args(["--suite", "phase4b"])
             .env("PATH", search)
-            .spawn();
-        if !harness
-            .fake
-            .wait_for_call(&["pane", "read"], Duration::from_secs(5))
-        {
+            .spawn_ready(Readiness::new("screen-read"));
+        // The fake holds the read, so that the step still waits when the signal comes.
+        if !process.wait_ready(Duration::from_secs(240)) {
+            process.release_ready();
             process.kill();
             let outcome = process.finish();
             panic!("the suite ended before the signal: {}", outcome.stderr);
         }
         process.signal(name);
+        process.release_ready();
         let outcome = process.finish();
         assert_eq!(outcome.code, Some(1));
         assert!(

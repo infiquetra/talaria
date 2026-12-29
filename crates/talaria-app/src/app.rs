@@ -9,6 +9,8 @@ mod approval_news;
 pub mod choice;
 mod old_conversation;
 mod prompt_skills;
+mod put_away;
+pub use put_away::Done as PutAwayDone;
 mod session_yes;
 mod settings_search;
 pub(crate) mod waiting;
@@ -1212,6 +1214,8 @@ pub struct AppState {
     old_conversations: Box<old_conversation::OldConversations>,
     /// What the person typed while Hermes is away.
     waiting: Box<waiting::Prompts>,
+    /// The ends and archives that Hermes has not answered.
+    put_away: Box<put_away::Running>,
     /// Host of that gateway, when it is not a loopback address.
     remote_host: Option<String>,
     /// The remote gateway's name and `--cwd`, for the commands printed after a quit.
@@ -1704,6 +1708,7 @@ impl AppState {
             first_replies: crate::first_reply::FirstReplies::default(),
             old_conversations: Box::default(),
             waiting: Box::default(),
+            put_away: Box::default(),
             bare_launch_uses_remote: false,
             remote_host: None,
             remote_target: None,
@@ -3090,6 +3095,8 @@ pub enum AppMessage {
     Cd(CdInput),
     /// One input for the session picker (#231).
     Picker(talaria_core::directory::state::PickerInput),
+    /// What became of ending, archiving or taking back a session.
+    PutAway(Box<put_away::Done>),
     /// An answer about a conversation of another program, for the picker that asked.
     OldConversation {
         picker: u64,
@@ -3651,6 +3658,16 @@ pub enum AppEffect {
         host_generation: Option<u64>,
         /// `None` lets the gateway choose: a remote gateway without a reported folder.
         cwd: Option<PathBuf>,
+    },
+    /// Ask Hermes about a session, or to end, archive or take it back.
+    PutAway {
+        op: u64,
+        order: Box<talaria_core::put_away::Order>,
+    },
+    /// Read the archived conversations of these profiles.
+    ListArchived {
+        generation: u64,
+        profiles: Vec<String>,
     },
     /// Read or copy a conversation of another program for this picker.
     OldConversation {
@@ -6895,6 +6912,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Cd(input) => cd_input(state, input),
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
+        AppMessage::PutAway(done) => put_away::answered(state, *done),
         AppMessage::OldConversation { picker, input } => {
             old_conversation::answered(state, picker, *input)
         }
@@ -13492,6 +13510,19 @@ fn picker_effects(
                 state.picker_generation = generation;
                 effects.push(AppEffect::ListSessions { generation });
             }
+            PickerEffect::ListArchived { generation } => {
+                state.picker_generation = generation;
+                effects.push(AppEffect::ListArchived {
+                    generation,
+                    profiles: picker.served_profiles().to_vec(),
+                });
+            }
+            PickerEffect::PutAway(order) => {
+                let (sent, effect) = put_away::send(state, *order);
+                let sent = PickerInput::PutAway(Box::new(sent));
+                talaria_core::directory::state::update(&mut picker, sent, PICKER_PAGE);
+                effects.push(effect);
+            }
             PickerEffect::Open(key) => {
                 if let Some(refusal) = session_busy(state) {
                     refused = last_line(&refusal);
@@ -17219,9 +17250,11 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                     .is_some_and(|fence| fence.is_fenced(&gap.session_id))
             {
                 let owner = session_owner_row(state, &gap.session_id);
+                let mut effects = approval_news::lost(state, &owner.profile);
                 let ticket = state.issue_ticket(owner.clone(), OpKind::Recover { explicit: false });
                 state.recoveries.insert(owner, ticket);
-                vec![AppEffect::Recover(gap)]
+                effects.push(AppEffect::Recover(gap));
+                effects
             } else {
                 Vec::new()
             }
@@ -24134,6 +24167,11 @@ fn apply<S: Screen>(
             AppEffect::StartForText { profile, cwd } => {
                 spawn_text_start(executor, state, profile, cwd);
             }
+            AppEffect::PutAway { op, order } => put_away::spawn(executor, state, op, *order),
+            AppEffect::ListArchived {
+                generation,
+                profiles,
+            } => put_away::spawn_list(executor, state, generation, profiles),
             AppEffect::OldConversation { picker, effect } => {
                 spawn_old_conversation(executor, state, picker, *effect);
             }
@@ -24460,6 +24498,7 @@ fn apply<S: Screen>(
             }
             // The overlay's input path turns these into ordinary effects before they get here.
             AppEffect::FleetForeground(_) => {}
+            AppEffect::CloseSide if !put_away::may_close_side(state) => {}
             AppEffect::CloseSide => {
                 let side = Arc::clone(&executor.side);
                 executor.side_open.store(false, Ordering::SeqCst);
@@ -25903,6 +25942,13 @@ pub(crate) fn fleet_effect(
             effects
         }
         FleetViewEffect::FocusAnswer => Vec::new(),
+        FleetViewEffect::PutAway(order) => {
+            let (sent, effect) = put_away::send(state, *order);
+            vec![
+                AppEffect::FleetInput(FleetViewInput::PutAway(Box::new(sent))),
+                effect,
+            ]
+        }
         FleetViewEffect::Review(row) => vec![AppEffect::ReviewLocate {
             row,
             origin: ReviewOrigin::Fleet,

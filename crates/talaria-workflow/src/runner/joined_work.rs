@@ -422,6 +422,7 @@ impl End<'_> {
             branch: String::new(),
             // Nobody is there to agree to more checks. The report names the command for that.
             find_failing: false,
+            merges: selection.merges.clone(),
         };
         // Before this end has begun to join, no join in the folder is its own.
         let slot = if self.has_begun().map_err(NotJoined::Failed)? {

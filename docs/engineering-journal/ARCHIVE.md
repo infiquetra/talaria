@@ -5,6 +5,7 @@
 ## Outcomes of 2026-12-29
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
+[ending and archiving](DECISIONS.md#an-end-is-said-when-the-list-says-it-and-an-archive-sends-two-numbers), for
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
@@ -29,6 +30,12 @@ others. `/new` starts a new session as `/clear` does.
 
 The reader of keys compares the size itself, so a change is on the screen also when the event library did not report it.
 
+### I-150, and the closing of D-2 and D-8 on #215. End a session, archive a conversation, take it back
+
+[Shift+X and Shift+A](../terminal-ui.md#end-or-archive-a-session) in `/resume` and `/fleet`, each after one question. The archived
+conversations have a page in `/resume`. The entry said that a close ends the work. It does not: Hermes answers `detached: true` to an
+end while a turn runs, and the turn goes on. So Talaria stops the turn first.
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
@@ -48,8 +55,17 @@ These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
 [theme files and the mark on a model](DECISIONS.md#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge), for
 [the tools of a tool server](DECISIONS.md#a-tool-filter-is-read-before-and-after-each-save), for
 [the figures of the status command](DECISIONS.md#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null), for
-[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none) and for
-[the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer).
+[the approval mode](DECISIONS.md#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer), for
+[what Hermes has learned](DECISIONS.md#an-edit-of-a-memory-finds-its-own-entry-again-or-none), for
+[folders whose files have landed](DECISIONS.md#a-folder-goes-without---force-when-all-its-files-have-landed) and for
+[the joined work of a swarm](DECISIONS.md#a-ref-holds-the-newest-joined-commit-of-a-swarm).
+
+### Four small gaps of swarms and workflows
+
+- The hints and questions below the [agents of a run](../workflows/progress-view.md) name the bound keys at every width.
+- A conflict names [who changed the file](../workflows/joining.md#join-the-work), and not who only stands on Talaria's merge of it.
+- `worktrees prune` takes a folder with [uncommitted files that have landed](../workflows/worktrees.md#uncommitted-files-that-have-landed).
+- The joined work of a swarm [outlives its branch](../workflows/swarms.md#when-a-swarm-changes-files), also after `git gc --prune=now`.
 
 ### I-071 and I-166. The approval mode changed somewhere else, and why it can't be changed
 

@@ -155,16 +155,26 @@ pub const STOPPED_PARKED: &str = "stopped — the run waits for an answer: fail,
 enum Confirmation {
     Restart(String),
     StopRun,
-    /// Stop the agent with this key; the prompt names it.
+    /// Stop the agent with this key, which the question calls by its label.
     StopAgent {
         key: String,
-        prompt: String,
+        label: String,
     },
     /// Stop this piece of the swarm.
     StopPiece {
         piece: String,
-        prompt: String,
     },
+}
+/// A question that the person has to answer before another key counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks<'a> {
+    /// Whether the selected agent starts again.
+    Restart,
+    StopRun,
+    /// Whether the agent with this label is stopped.
+    StopAgent(&'a str),
+    /// Whether this piece of the swarm is stopped.
+    StopPiece(&'a str),
 }
 
 pub struct ProgressState {
@@ -349,25 +359,13 @@ impl ProgressState {
             || agent.guardrail_halt.is_some()
             || matches!(agent.state, AgentState::Failed | AgentState::Ended)
     }
-    /// The question is whether to stop the run.
-    pub fn asks_to_stop_run(&self) -> bool {
-        let question = self.confirmation.as_ref();
-        question.is_some_and(|(question, _)| matches!(question, Confirmation::StopRun))
-    }
-    /// The piece that the person is asked about, if that is what is asked.
-    pub fn asks_to_stop_piece(&self) -> Option<&str> {
-        match self.confirmation.as_ref()? {
-            (Confirmation::StopPiece { piece, .. }, _) => Some(piece),
-            _ => None,
-        }
-    }
-    pub fn confirmation_text(&self) -> Option<&str> {
-        self.confirmation.as_ref().map(|(c, _)| match c {
-            Confirmation::Restart(_) => "restart? r or y confirms · esc cancels",
-            Confirmation::StopRun => "stop run? shift+x or y confirms · esc cancels",
-            Confirmation::StopAgent { prompt, .. } | Confirmation::StopPiece { prompt, .. } => {
-                prompt.as_str()
-            }
+    /// What waits for a yes. The screen that asks names the keys that are bound.
+    pub fn asks(&self) -> Option<Asks<'_>> {
+        Some(match &self.confirmation.as_ref()?.0 {
+            Confirmation::Restart(_) => Asks::Restart,
+            Confirmation::StopRun => Asks::StopRun,
+            Confirmation::StopAgent { label, .. } => Asks::StopAgent(label),
+            Confirmation::StopPiece { piece } => Asks::StopPiece(piece),
         })
     }
     fn matches(&self, a: &super::AgentNode) -> bool {
@@ -661,8 +659,8 @@ impl ProgressState {
             .insert(id, (request.clone(), self.now_ms));
         ProgressEffect::WriteControl(id, request)
     }
-    pub(super) fn confirm_stop(&mut self, piece: String, prompt: String) {
-        self.confirmation = Some((Confirmation::StopPiece { piece, prompt }, self.now_ms));
+    pub(super) fn confirm_stop(&mut self, piece: String) {
+        self.confirmation = Some((Confirmation::StopPiece { piece }, self.now_ms));
         self.revision += 1;
     }
     pub(super) fn refuse(&mut self, text: impl Into<String>) {
@@ -2037,15 +2035,13 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
                     .progress
                     .agent(&agent)
                     .map_or_else(|| agent.clone(), |a| a.label.clone());
-                let prompt = format!(
-                    "stop agent {}? x or y confirms · esc cancels",
-                    talaria_core::text::sanitize_with_options(
-                        &label,
-                        talaria_core::text::SanitizeOptions::CLI,
-                        talaria_core::text::Replacement::Char('?'),
-                    )
+                let label = talaria_core::text::sanitize_with_options(
+                    &label,
+                    talaria_core::text::SanitizeOptions::CLI,
+                    talaria_core::text::Replacement::Char('?'),
                 );
-                s.confirmation = Some((Confirmation::StopAgent { key: agent, prompt }, s.now_ms));
+                let label = label.into_owned();
+                s.confirmation = Some((Confirmation::StopAgent { key: agent, label }, s.now_ms));
                 s.revision += 1;
             }
             return vec![];

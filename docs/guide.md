@@ -64,6 +64,8 @@ Press `/` to search. When the prompt mentions titles and identifiers, Hermes sea
 
 Press `s` in the picker to see the conversations of Claude Code, and `s` again for those of Codex. You can read the end of one and [go on with a copy of it in Hermes](coming-from-other-agents.md#go-on-with-an-old-conversation).
 
+Shift+X ends the selected session and Shift+A archives it, each after one question. Press `a` for the archived conversations; there Shift+A takes one back. [End or archive a session](terminal-ui.md#end-or-archive-a-session) says what each does.
+
 ## Working in a session
 
 Use the [keybinding reference](keybindings.md) for composer editing, approvals and question cards. The transcript shows tool calls and diffs. Queue prompts behind a running turn, steer it when available, stop it by tapping Esc twice (holding it alone does nothing, and Ctrl+C stops it at once), and use rewind to return to an earlier checkpoint. Use the model picker for the current session, `@` mentions for files, `!` for shell commands, and the transcript pager to search earlier output. Inspect commands before confirming an approval. The status line says whether Hermes asks at all, and [follows a change made somewhere else](terminal-ui.md#when-approvals-change-somewhere-else). `/copy` copies the newest finished assistant reply, and `/copy N` copies the Nth newest, with 1 being the newest. `/copy link` copies the newest sign-in link and the newest sign-in code.
@@ -143,8 +145,9 @@ using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, answer a
-request or attach to a Hermes session. Esc closes the list and returns you to
-your draft.
+request or attach to a Hermes session. X stops a running turn, Shift+X ends a
+session and Shift+A archives it; each asks first. Esc closes the list and returns
+you to your draft.
 
 The list can also hold coding agents of other vendors, such as Codex or
 OpenCode. You can peek at them, reply, answer what they ask and stop them, but
