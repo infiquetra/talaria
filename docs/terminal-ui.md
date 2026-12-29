@@ -635,8 +635,25 @@ scroll, and Esc goes back to the list.
 If the file or the index changed after the diff was read, nothing is staged.
 Talaria says so and shows the new diff.
 
+### Discard a single hunk
+
+Press **X** on a hunk that is not staged. Talaria names the file and the lines
+and asks. A second **X** discards the hunk; any other key cancels. A discard
+can't be undone, so the question takes no key in its first moment, and a key
+that is held down never answers it. A staged hunk has to be unstaged first.
+There is no key that discards all hunks.
+
+Only the lines of the hunk change in the file. Talaria does nothing, and says
+why, when it can't promise that:
+
+- the file or the index changed since the diff was read, or while the question
+  was open;
+- a filter, an encoding or a setting for line ends makes the file differ from
+  what Git keeps;
+- the file has a second name (a hard link) or is reached through a link.
+
 New, deleted, renamed, binary and conflicted files, a changed file mode,
-symbolic links, submodules, and diffs that are too long are staged as a whole.
+symbolic links, submodules, and diffs that are too long are staged and discarded as a whole.
 The screen says why.
 
 ## Reviewing changes across checkouts

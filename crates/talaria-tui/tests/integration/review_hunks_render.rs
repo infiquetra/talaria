@@ -129,8 +129,28 @@ fn each_hunk_says_its_side_and_the_chosen_one_has_a_bar() {
     assert_eq!(screen[3], "  ● staged  @@ -1,3 +1,3 @@ fn main");
     assert_eq!(screen[8], "› ○ not staged  @@ -1,3 +1,3 @@");
     assert_eq!(screen[10], "┃  2 - zwei");
-    let footer = "↑↓ hunk · Space stage hunk · Esc back";
+    let footer = "↑↓ hunk · Space stage hunk · X discard hunk · Esc back";
     assert_eq!(rows(&state, 60, 20)[19], footer);
+}
+
+#[test]
+fn the_question_before_a_discard_is_whole_at_60_columns() {
+    let mut state = state(&hunks(STAGED, UNSTAGED));
+    press(&mut state, ReviewKey::Bottom, 60, 20);
+    press(&mut state, ReviewKey::Discard, 60, 20);
+    let screen = rows(&state, 60, 20);
+    assert_eq!(
+        screen[17..].join(" "),
+        "Discard line 21 of src/main.rs (+1 −0)? This cannot be undone. Press X again to discard; any other key cancels. X discard hunk · any other key cancels"
+            .to_owned(),
+        "{screen:?}"
+    );
+    assert!(
+        screen
+            .iter()
+            .any(|row| row.starts_with("› ○ not staged  @@ -20")),
+        "the hunk is on the screen: {screen:?}"
+    );
 }
 
 #[test]

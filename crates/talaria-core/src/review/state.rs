@@ -39,6 +39,8 @@ pub enum ReviewFocus {
     DiffOnly,
     /// Discard asks first. The path it names.
     ConfirmDiscard(String),
+    /// Discarding one hunk asks first. The hunk, and the file as it was read.
+    ConfirmDiscardHunk(HunkChange),
     /// The commit editor.
     Commit,
     /// A draft over typed text asks first.
@@ -210,7 +212,7 @@ pub enum GitAction {
     Unstage(Vec<String>),
     /// Discard one row. The row kind picks the commands.
     Discard(ChangedFile),
-    /// Stage or unstage one hunk.
+    /// Stage, unstage or discard one hunk.
     Hunk(HunkChange),
     /// Commit with a message, staging all first when asked.
     Commit {
@@ -598,6 +600,7 @@ impl ReviewState {
             GitAction::Hunk(change) => match change.op {
                 HunkOp::Stage => "staging",
                 HunkOp::Unstage => "unstaging",
+                HunkOp::Discard => "discard",
             },
             GitAction::Commit { .. } => "commit",
             GitAction::Push => "push",
@@ -659,7 +662,11 @@ impl ReviewState {
         let before = self.cursor_path.clone();
         self.sync_cursor();
         // Keys that were meant for one file never reach the next one.
-        if matches!(self.focus, ReviewFocus::DiffOnly) && self.cursor_path != before {
+        if matches!(
+            self.focus,
+            ReviewFocus::DiffOnly | ReviewFocus::ConfirmDiscardHunk(_)
+        ) && self.cursor_path != before
+        {
             self.focus = ReviewFocus::List;
             if self.notice.is_none()
                 && let Some(path) = before
@@ -741,7 +748,7 @@ impl ReviewState {
         })
     }
 
-    /// Put another diff on the screen.
+    /// Put another diff on the screen. A question about the old one is over.
     fn show_diff(&mut self, diff: LoadedDiff) -> Vec<ReviewEffect> {
         let same_file = self
             .diff
@@ -750,6 +757,13 @@ impl ReviewState {
         if !same_file {
             self.diff_scroll = 0;
             self.hunk = 0;
+        }
+        if matches!(self.focus, ReviewFocus::ConfirmDiscardHunk(_)) {
+            self.focus = ReviewFocus::DiffOnly;
+            self.notify(format!(
+                "{} changed, so nothing was discarded. This is the new diff.",
+                diff.path
+            ));
         }
         self.diff = Some(diff);
         self.clamp_scroll();
@@ -870,6 +884,7 @@ impl ReviewState {
             ReviewFocus::Checkouts { index, opening } => self.checkout_key(index, opening, key),
             ReviewFocus::DiffOnly => self.diff_only_key(key),
             ReviewFocus::ConfirmDiscard(path) => self.confirm_discard_key(&path, key),
+            ReviewFocus::ConfirmDiscardHunk(change) => self.confirm_hunk_key(change, key),
             ReviewFocus::Commit => self.editor_key(key),
             ReviewFocus::ConfirmReplaceDraft => self.confirm_replace_key(key),
             ReviewFocus::ConfirmPr => self.confirm_pr_key(key),
@@ -1079,6 +1094,7 @@ impl ReviewState {
         match key {
             ReviewKey::Hunk { index, top } => return self.choose_hunk(index, top),
             ReviewKey::StageToggle => return self.hunk_toggle(),
+            ReviewKey::Discard => return self.ask_discard_hunk(),
             ReviewKey::FileEditor(_) => return self.list_key(key),
             ReviewKey::Up => self.scroll_diff(false, 1, &mut effects),
             ReviewKey::Down => self.scroll_diff(true, 1, &mut effects),
@@ -1145,6 +1161,35 @@ impl ReviewState {
             HunkSide::Unstaged => HunkOp::Stage,
         };
         self.run(GitAction::Hunk(HunkChange { op, seen, index }))
+    }
+
+    fn ask_discard_hunk(&mut self) -> Vec<ReviewEffect> {
+        let Some((side, index, seen)) = self.chosen_hunk() else {
+            return vec![ReviewEffect::Redraw];
+        };
+        if side == HunkSide::Staged {
+            self.notify("This hunk is staged: unstage it first, then discard it.");
+            return vec![ReviewEffect::Redraw];
+        }
+        self.notice = None;
+        self.focus = ReviewFocus::ConfirmDiscardHunk(HunkChange {
+            op: HunkOp::Discard,
+            seen,
+            index,
+        });
+        vec![ReviewEffect::Redraw]
+    }
+
+    fn confirm_hunk_key(&mut self, change: HunkChange, key: ReviewKey) -> Vec<ReviewEffect> {
+        self.focus = ReviewFocus::DiffOnly;
+        if key == ReviewKey::Discard {
+            if let Some(action) = self.busy {
+                return self.refuse(&ShipRefusal::Busy(action));
+            }
+            return self.run(GitAction::Hunk(change));
+        }
+        self.notify("Discard cancelled.");
+        vec![ReviewEffect::Redraw]
     }
 
     /// How many files have some of their changes staged and some not.
@@ -1623,6 +1668,16 @@ impl ReviewState {
                     "{ask} Press X again to discard; any other key cancels."
                 )));
             }
+            ReviewFocus::ConfirmDiscardHunk(change) => {
+                let hunk = change.seen.side(HunkSide::Unstaged);
+                let hunk = hunk.and_then(|side| side.hunks.get(change.index))?;
+                let (added, removed) = hunk.counts();
+                return Some(Cow::Owned(format!(
+                    "Discard {} of {} (+{added} \u{2212}{removed})? This cannot be undone. Press X again to discard; any other key cancels.",
+                    hunk.what(),
+                    change.seen.path
+                )));
+            }
             ReviewFocus::ConfirmPr => {
                 if let Ok((base, branch)) = self.pr_plan() {
                     let mut text = format!(
@@ -1696,7 +1751,7 @@ impl ReviewState {
                 Cow::Borrowed(if staged {
                     "\u{2191}\u{2193} hunk \u{b7} Space unstage hunk \u{b7} Esc back"
                 } else {
-                    "\u{2191}\u{2193} hunk \u{b7} Space stage hunk \u{b7} Esc back"
+                    "\u{2191}\u{2193} hunk \u{b7} Space stage hunk \u{b7} X discard hunk \u{b7} Esc back"
                 })
             }
             ReviewFocus::DiffOnly => {
@@ -1704,6 +1759,9 @@ impl ReviewState {
             }
             ReviewFocus::ConfirmDiscard(_) => {
                 Cow::Borrowed("X discard \u{b7} any other key cancels")
+            }
+            ReviewFocus::ConfirmDiscardHunk(_) => {
+                Cow::Borrowed("X discard hunk \u{b7} any other key cancels")
             }
             ReviewFocus::ConfirmPr => Cow::Borrowed("Enter open \u{b7} any other key cancels"),
             ReviewFocus::ConfirmReplaceDraft => {
@@ -2789,21 +2847,76 @@ mod tests {
     }
 
     #[test]
+    fn a_hunk_is_discarded_after_a_question_that_names_it() {
+        let mut state = in_the_diff(&sided("", &format!("{TOP}{END}")));
+        press(&mut state, ReviewKey::Down);
+        assert!(hunk_run(&press(&mut state, ReviewKey::Discard)).is_none());
+        assert_eq!(
+            notice(&state),
+            "Discard lines 22\u{2013}23 of a (+2 \u{2212}0)? This cannot be undone. Press X again to discard; any other key cancels."
+        );
+        assert!(hunk_run(&press(&mut state, ReviewKey::Down)).is_none());
+        assert_eq!(notice(&state), "Discard cancelled.");
+        assert_eq!(*state.view().focus, ReviewFocus::DiffOnly);
+        assert_eq!(chosen(&state).0, 1, "a cancelling key does nothing else");
+        press(&mut state, ReviewKey::Discard);
+        let effects = press(&mut state, ReviewKey::Discard);
+        let change = hunk_run(&effects).expect("a hunk");
+        assert_eq!((change.op, change.index), (HunkOp::Discard, 1));
+    }
+
+    #[test]
+    fn a_staged_hunk_is_not_discarded() {
+        let mut state = in_the_diff(&sided(TOP, END));
+        assert_eq!(chosen(&state).1, HunkSide::Staged);
+        press(&mut state, ReviewKey::Discard);
+        assert_eq!(*state.view().focus, ReviewFocus::DiffOnly);
+        assert_eq!(
+            notice(&state),
+            "This hunk is staged: unstage it first, then discard it."
+        );
+    }
+
+    #[test]
+    fn another_diff_ends_the_question_about_the_old_one() {
+        let before = sided("", &format!("{TOP}{END}"));
+        let mut state = in_the_diff(&before);
+        press(&mut state, ReviewKey::Discard);
+        read(&mut state, &before);
+        assert!(matches!(
+            state.view().focus,
+            ReviewFocus::ConfirmDiscardHunk(_)
+        ));
+        read(&mut state, &sided("", END));
+        assert_eq!(
+            notice(&state),
+            "a changed, so nothing was discarded. This is the new diff."
+        );
+        let effects = press(&mut state, ReviewKey::Discard);
+        assert!(hunk_run(&effects).is_none(), "a new question");
+    }
+
+    #[test]
     fn keys_for_a_file_that_is_gone_do_not_reach_the_next_one() {
-        let mut state = in_the_diff(&sided("", TOP));
-        state.update(ReviewInput::Listed {
-            scope: Scope::Uncommitted,
-            result: Ok(listing(vec![file("b")])),
-        });
-        assert_eq!(*state.view().focus, ReviewFocus::List);
-        assert_eq!(notice(&state), "a is no longer changed.");
+        for question in [false, true] {
+            let mut state = in_the_diff(&sided("", TOP));
+            if question {
+                press(&mut state, ReviewKey::Discard);
+            }
+            state.update(ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(vec![file("b")])),
+            });
+            assert_eq!(*state.view().focus, ReviewFocus::List);
+            assert_eq!(notice(&state), "a is no longer changed.");
+        }
     }
 
     #[test]
     fn a_file_without_hunks_says_why_and_does_nothing() {
         let mut state = loaded(true, vec![file("a")]);
         press(&mut state, ReviewKey::ShowDiff);
-        press(&mut state, ReviewKey::StageToggle);
+        press(&mut state, ReviewKey::Discard);
         assert_eq!(notice(&state), LOADING);
         state.update(ReviewInput::FileRead {
             path: "a".into(),
@@ -2815,10 +2928,11 @@ mod tests {
         state.notice = None;
         let why = "This file is binary: stage or discard it as a whole, in the list.";
         assert_eq!(notice(&state), why);
-        let effects = press(&mut state, ReviewKey::StageToggle);
-        assert_eq!(effects, [ReviewEffect::Redraw]);
-        assert_eq!(notice(&state), why);
-        assert_eq!(*state.view().focus, ReviewFocus::DiffOnly);
+        for key in [ReviewKey::StageToggle, ReviewKey::Discard] {
+            assert_eq!(press(&mut state, key), [ReviewEffect::Redraw]);
+            assert_eq!(notice(&state), why);
+            assert_eq!(*state.view().focus, ReviewFocus::DiffOnly);
+        }
         press(&mut state, ReviewKey::Esc);
         state.notice = None;
         assert_eq!(notice(&state), "");

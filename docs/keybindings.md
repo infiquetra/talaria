@@ -403,7 +403,7 @@ still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 | Review stage | Space | Stage or unstage the selected file, or the chosen hunk in the diff. | `review_stage` |
 | Review stage all | A | Stage every file. | `review_stage_all` |
 | Review unstage all | Shift+A | Unstage every file. | `review_unstage_all` |
-| Review discard | Shift+X | Discard the selected file's changes, after a second press. | `review_discard` |
+| Review discard | Shift+X | Discard the selected file's changes or the chosen hunk, after a second press. | `review_discard` |
 | Review commit | C | Open the commit message editor. | `review_commit` |
 | Review push | P | Push the branch. | `review_push` |
 | Review pull request | Shift+P | Open a draft pull request. | `review_pull_request` |

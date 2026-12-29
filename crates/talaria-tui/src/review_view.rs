@@ -184,9 +184,12 @@ fn draw_review_inner(
     }
 }
 
-/// Whether the keys are for the diff.
+/// Whether the keys are for the diff, a question about one of its hunks included.
 fn diff_has_keys(view: &ReviewView<'_>) -> bool {
-    matches!(view.focus, ReviewFocus::DiffOnly)
+    matches!(
+        view.focus,
+        ReviewFocus::DiffOnly | ReviewFocus::ConfirmDiscardHunk(_)
+    )
 }
 
 /// The notice over as many lines as it needs.

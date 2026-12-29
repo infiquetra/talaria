@@ -4,6 +4,27 @@
 
 ## 2026-12-29
 
+### A hunk is discarded only when every other byte of the file stays
+
+**Decision.** A discard of a hunk writes into the file itself, from the first byte that differs, after the file was compared with what the
+person saw. It is refused, with the reason, when
+
+- the file or the index differs from what was read, also when that happened while the question was open;
+- the bytes in the folder are not the bytes in Git: a filter, an encoding or `autocrlf` stands between them;
+- the file has a second name, is a link, or is reached through one.
+
+`git checkout -p` does all of these, and writes the whole file anew. There it takes other line ends, another mode and a broken hard
+link along. A discard cannot be taken back, so a doubt means: do nothing.
+
+**What is left.** Between the last comparison and the first byte written nothing else runs, but a program that writes the file in that
+moment is not seen. So the bytes from before are kept in the folder of Git while the file is written, and their place is named when
+the file is not what it should be afterwards.
+
+**The question takes no key in its first quarter of a second,** and a second X counts only when some time has passed since the key
+before it. A terminal sends a held key as many presses, so without this a held X asked and answered. This holds for whole files too.
+
+**Revisit when.** Talaria gets an undo for a discard.
+
 ### A hunk is one of two diffs, and it is told apart by everything that was read
 
 **Decision.** The diff of a file with uncommitted changes is read as two: `HEAD` to index, and index to file
@@ -4434,7 +4455,7 @@ Soul writes require a fresh comparison; conflicting edits remain in memory for e
 
 ### The review is local git and gh, behind fixed names and guards
 
-**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
+**Decision.** The review of a session's folder (issue #245) opens with `v` in the fleet view and `/changes` in the foreground, because Hermes owns `/review` and `/diff`. It offers two scopes: uncommitted changes, where every action works, and the branch's commits, which are read-only for every action, push and pull request included. Discard works on one file, and since 2026-12-29 on [one hunk](#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays), after a second keypress; there is no discard-all. Pull requests are always drafts, pushed with an explicit `origin refs/heads/<b>:refs/heads/<b>` refspec, never forced, never from a detached head, the default branch (`main` and `master` always count) or the base, and never when the default branch is unknown. Commit hooks and clean, smudge and process filters run with the operator's configuration (diff drivers and `core.fsmonitor` are disabled); hooks, filters and `gh` are exempt from the allow-listed environment rule and get the process environment plus fixed keys.
 
 **Rationale.** Hermes has no git method and its Desktop does this work in the client. Draft-only, never-forced pushes and per-file discard keep every action recoverable or confirmed. Disabling filters would break Git LFS, and hooks and signing are the operator's own commit; a session's agent can write the repository's config, so that is recorded as an accepted risk, and the commit editor shows how many hooks are active.
 

@@ -428,6 +428,7 @@ fn action_name(action: &GitAction) -> &'static str {
         GitAction::Hunk(change) => match change.op {
             HunkOp::Stage => "staging",
             HunkOp::Unstage => "unstaging",
+            HunkOp::Discard => "discard",
         },
         GitAction::Commit { .. } => "commit",
         GitAction::Push => "push",

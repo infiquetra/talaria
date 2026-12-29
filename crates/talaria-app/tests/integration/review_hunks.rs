@@ -1,4 +1,4 @@
-//! One hunk of a file, staged and unstaged, against what `git add -p` and its
+//! One hunk of a file, staged, unstaged and discarded, against what `git add -p` and its
 //! siblings make of a second copy of the same repository. Every comparison is byte for byte.
 
 use std::collections::BTreeMap;
@@ -211,6 +211,8 @@ struct Case {
     stray: &'static [(&'static str, &'static str)],
     attributes: &'static str,
     mode: u32,
+    /// Whether a hunk can be discarded without another byte changing.
+    discards: bool,
 }
 
 impl Case {
@@ -225,6 +227,7 @@ impl Case {
             stray: &[],
             attributes: "",
             mode: 0o644,
+            discards: true,
         }
     }
 
@@ -453,10 +456,12 @@ fn cases() -> Vec<Case> {
                 ("filter.up.smudge", "tr A-Z a-z"),
             ],
             attributes: "file.txt filter=up\n",
+            discards: false,
             ..Case::new("a filter", plain.clone(), both.clone())
         },
         Case {
             config: &[("core.autocrlf", "true"), ("core.safecrlf", "false")],
+            discards: false,
             ..Case::new("CRLF in the folder only", crlf(&plain), crlf(&both))
         },
         Case {
@@ -465,6 +470,7 @@ fn cases() -> Vec<Case> {
         },
         Case {
             attributes: "file.txt working-tree-encoding=UTF-16LE\n",
+            discards: false,
             ..Case::new(
                 "another encoding in the folder",
                 plain
@@ -522,6 +528,52 @@ async fn one_hunk_is_staged_and_unstaged_as_git_does_it() {
     }
 }
 
+#[tokio::test]
+async fn one_hunk_is_discarded_as_git_does_it_or_not_at_all() {
+    for case in cases() {
+        let seen = case.room(true).hunks(case.path).await;
+        for index in 0..seen.unstaged.as_ref().map_or(0, |side| side.hunks.len()) {
+            let what = format!("{}: discard {index}", case.name);
+            let (ours, theirs) = (case.room(true), case.room(false));
+            let before = ours.state();
+            let seen = ours.hunks(case.path).await;
+            let done = ours.change(HunkOp::Discard, &seen, index).await;
+            if !case.discards {
+                let text = done.expect_err(&what);
+                assert!(
+                    text.contains("cannot be discarded: nothing was changed."),
+                    "{text}"
+                );
+                assert_eq!(ours.state(), before, "{what}");
+                continue;
+            }
+            done.unwrap_or_else(|error| panic!("{what}: {error}"));
+            if case.config.iter().any(|(key, _)| *key == "core.autocrlf") {
+                // Git writes the whole file with other line ends. Here only the hunk changes.
+                assert_eq!(ours.state().index, before.index, "{what}");
+                assert!(
+                    !ours.state().files[Path::new(case.path)].1.contains(&b'\r'),
+                    "{what}"
+                );
+                continue;
+            }
+            let whole = format!(":(literal){}", case.path);
+            theirs.answer(
+                &theirs.repo(),
+                &["checkout", "-p", "--", &whole],
+                &only(index),
+            );
+            assert_eq!(ours.state(), theirs.state(), "{what}");
+            let left = std::fs::read_dir(ours.repo().join(".git")).expect("folder");
+            let left = left.filter(|entry| {
+                let name = entry.as_ref().expect("entry").file_name();
+                name.to_string_lossy().starts_with("talaria-")
+            });
+            assert_eq!(left.count(), 0, "{what} leaves no copy");
+        }
+    }
+}
+
 /// All hunks one after the other give the file that the person has.
 #[tokio::test]
 async fn hunks_one_by_one_give_the_whole_file() {
@@ -570,6 +622,38 @@ fn two_hunks() -> Case {
     )
 }
 
+/// A program writes the file before each single call of Git that a discard makes. Its text is
+/// always there afterwards, and nothing is discarded.
+#[tokio::test]
+async fn a_write_at_any_moment_of_a_discard_wins() {
+    let theirs = text(&[(3, "three"), (30, "thirty"), (35, "from somebody else")]);
+    let mut at = 0;
+    loop {
+        at += 1;
+        let room = two_hunks().room(true);
+        let seen = room.hunks("file.txt").await;
+        std::fs::write(room.root.join("theirs"), &theirs).expect("file");
+        let git = room.runner_with(at, "cat ../theirs > file.txt");
+        let before = room.state().index;
+        let done = change(&git, &room.target(), HunkOp::Discard, &seen, 1).await;
+        if room.calls() < at {
+            assert!(done.is_ok(), "{done:?}");
+            break;
+        }
+        let error = done.expect_err("nothing was discarded");
+        assert_eq!(
+            error, "file.txt changed since this diff was read, so nothing was discarded.",
+            "call {at}"
+        );
+        assert_eq!(
+            std::fs::read(room.repo().join("file.txt")).unwrap(),
+            theirs.as_bytes()
+        );
+        assert_eq!(room.state().index, before, "call {at}");
+    }
+    assert!(at > 5, "{at}");
+}
+
 /// The same for staging: the index gets the hunk that the person saw, or nothing.
 #[tokio::test]
 async fn a_write_at_any_moment_of_staging_is_never_staged() {
@@ -608,12 +692,40 @@ async fn a_write_at_any_moment_of_staging_is_never_staged() {
     assert!(refused > 0 && at > refused, "{refused} of {at}");
 }
 
+/// The same change stands at two places, and the first one is gone by the time of the key. Git's
+/// own way takes the other one back and calls that a success.
+#[tokio::test]
+async fn a_hunk_that_is_gone_is_not_looked_for_elsewhere() {
+    let block = "a\nb\nc\nsame\nd\ne\nf\n";
+    // Git keeps a hunk at the first line there, so the first one stands a little below it.
+    let head = format!("0\n1\n{block}{}{block}", "x\ny\nz\n".repeat(4));
+    let both = head.replace("same", "SAME");
+    let second = both.replacen("SAME", "same", 1);
+    let case = Case::new("equal", head.clone(), both);
+    let room = case.room(true);
+    let seen = room.hunks("file.txt").await;
+    assert_eq!(seen.in_order().len(), 2);
+    let patch = room.git(&room.repo(), &["diff", "file.txt"]);
+    let patch = String::from_utf8(patch).unwrap();
+    let end = patch.match_indices("\n@@ ").nth(1).unwrap().0 + 1;
+    std::fs::write(room.root.join("first.patch"), &patch[..end]).unwrap();
+    room.write("file.txt", second.as_bytes());
+    let before = room.state();
+    let text = room.change(HunkOp::Discard, &seen, 0).await;
+    assert!(text.expect_err("refused").contains("nothing was discarded"));
+    assert_eq!(room.state(), before);
+    room.git(&room.repo(), &["apply", "-R", "../first.patch"]);
+    let taken = std::fs::read(room.repo().join("file.txt")).unwrap();
+    assert_eq!(taken, head.as_bytes(), "git apply took the other one back");
+}
+
 /// Somebody stages or commits in a shell between the diff and the key.
 #[tokio::test]
 async fn an_index_that_has_moved_on_is_left_alone() {
     for (op, side) in [
         (HunkOp::Stage, HunkSide::Unstaged),
         (HunkOp::Unstage, HunkSide::Staged),
+        (HunkOp::Discard, HunkSide::Unstaged),
     ] {
         let mut case = two_hunks();
         case.index = Some(text(&[(3, "three")]).into());
@@ -638,17 +750,46 @@ async fn a_lock_of_another_git_is_respected() {
     let lock = room.repo().join(".git/index.lock");
     std::fs::write(&lock, "theirs").expect("lock");
     let before = room.state();
-    let text = room.change(HunkOp::Stage, &seen, 0).await;
-    let text = text.expect_err("refused");
-    assert!(
-        text.starts_with("Another Git works in this repository"),
-        "{text}"
-    );
-    assert!(text.ends_with("Try again in a moment."), "{text}");
-    assert_eq!(room.state(), before);
-    assert_eq!(std::fs::read(&lock).expect("still there"), b"theirs");
+    for op in [HunkOp::Stage, HunkOp::Discard] {
+        let text = room.change(op, &seen, 0).await.expect_err("refused");
+        assert!(
+            text.starts_with("Another Git works in this repository"),
+            "{text}"
+        );
+        assert!(text.ends_with("Try again in a moment."), "{text}");
+        assert_eq!(room.state(), before);
+        assert_eq!(std::fs::read(&lock).expect("still there"), b"theirs");
+    }
     std::fs::remove_file(&lock).expect("lock");
     room.change(HunkOp::Stage, &seen, 0).await.expect("staged");
+}
+
+/// A discard writes into the file itself, so what belongs to the file stays.
+#[tokio::test]
+async fn a_discard_keeps_the_file_and_refuses_what_is_more_than_one() {
+    let room = two_hunks().room(true);
+    let path = room.repo().join("file.txt");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).expect("mode");
+    let before = std::fs::metadata(&path).expect("meta");
+    let seen = room.hunks("file.txt").await;
+    let done = room
+        .change(HunkOp::Discard, &seen, 0)
+        .await
+        .expect("discarded");
+    assert_eq!(done, "Discarded line 3 of file.txt.");
+    let after = std::fs::metadata(&path).expect("meta");
+    assert_eq!((after.ino(), after.mode()), (before.ino(), before.mode()));
+
+    let twin = room.root.join("twin");
+    std::fs::hard_link(&path, &twin).expect("link");
+    let seen = room.hunks("file.txt").await;
+    let text = room
+        .change(HunkOp::Discard, &seen, 0)
+        .await
+        .expect_err("refused");
+    assert!(text.contains("hard link"), "{text}");
+    assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&twin).unwrap());
+    assert!(std::fs::read_to_string(&twin).unwrap().contains("thirty"));
 }
 
 #[tokio::test]
@@ -681,6 +822,13 @@ async fn hunks_work_in_a_linked_worktree_and_from_a_folder_below() {
         main_index,
         "the main checkout has its own index"
     );
+    let FileDiff::Hunks(seen) = load(&git, &target, "file.txt").await else {
+        panic!("no hunks")
+    };
+    change(&git, &target, HunkOp::Discard, &seen, 0)
+        .await
+        .expect("discarded");
+    assert_eq!(std::fs::read(side.join("file.txt")).unwrap(), staged);
 }
 
 #[tokio::test]

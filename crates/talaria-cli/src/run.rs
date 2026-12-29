@@ -1083,6 +1083,14 @@ fn is_ctrl_c(key: &Key) -> bool {
         && matches!(key.code, KeyCode::Char('c' | 'C'))
 }
 
+/// Whether the review asks before it discards a file or a hunk.
+fn asks_to_discard(review: &ReviewView<'_>) -> bool {
+    matches!(
+        review.focus,
+        ReviewFocus::ConfirmDiscard(_) | ReviewFocus::ConfirmDiscardHunk(_)
+    )
+}
+
 /// The review's key for a key map action.
 fn review_action(action: Action) -> Option<ReviewKey> {
     Some(match action {
@@ -1378,6 +1386,8 @@ struct StartGuard {
     typed: (bool, bool),
     /// Since when a whole question about an old conversation is on the screen.
     question: Option<Instant>,
+    /// Since when a question about discarding a change is on the screen.
+    discard: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
 }
@@ -1427,6 +1437,18 @@ impl StartGuard {
         let is_new = (key.code != KeyCode::Enter && !self.typed.1)
             || self.before.is_none_or(|last| now >= last + HELD_KEY);
         is_read && is_new && key.kind == KeyKind::Press
+    }
+
+    /// Whether this key answers the question about discarding a change. Nobody has read it in
+    /// its first moment, so no key counts then. The key that opened it comes again while it is
+    /// held: it says yes only as a press of its own, after a pause.
+    fn answers_discard(&self, key: &Key, says_yes: bool, now: Instant) -> bool {
+        let is_read = self
+            .discard
+            .is_some_and(|shown| now >= shown + CONFIRMATION_GUARD);
+        let is_new =
+            key.kind == KeyKind::Press && self.before.is_none_or(|last| now >= last + HELD_KEY);
+        is_read && (is_new || !says_yes)
     }
 }
 
@@ -3438,11 +3460,19 @@ impl<W: io::Write> TuiScreen<W> {
         review: &ReviewView<'_>,
         local: bool,
         recording: bool,
+        now: Instant,
     ) -> Vec<UserAction> {
         if key.kind == KeyKind::Release || self.terminal.is_released() {
             return Vec::new();
         }
         let send = |key: ReviewKey| vec![UserAction::Review(key)];
+        if asks_to_discard(review) {
+            let action = self.keymap.resolve_in(&key, KeyContext::Review);
+            let says_yes = action == Some(Action::ReviewDiscard);
+            if !self.start_guard.answers_discard(&key, says_yes, now) {
+                return Vec::new();
+            }
+        }
         if is_escape(&key) {
             return send(ReviewKey::Esc);
         }
@@ -5389,7 +5419,7 @@ impl<W: io::Write> TuiScreen<W> {
                 // An open review owns every key: its list, its confirmations, its editor.
                 if let Some(review) = &view.review {
                     let local = !view.menu_remote_gateway && view.workflow_results.is_none();
-                    return self.review_key(Key::from(raw), review, local, recording(view));
+                    return self.review_key(Key::from(raw), review, local, recording(view), now);
                 }
                 if view.fleet.is_some() && self.launch_dialog.is_some() {
                     return self.launch_key(Key::from(raw));
@@ -7604,6 +7634,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let shown = self.start_guard.shown.take();
         let is_too_soon = std::mem::take(&mut self.start_guard.is_too_soon);
         let question = self.start_guard.question.take();
+        let discard = self.start_guard.discard.take();
+        if view.review.as_ref().is_some_and(asks_to_discard) {
+            self.start_guard.discard = discard.or_else(|| Some(Instant::now()));
+        }
         self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
@@ -19729,6 +19763,86 @@ mod tests {
             editor.key(to_input(InputCode::Down, false));
         }
         assert!(comes(&page, KeyCode::Enter, none, moment));
+    }
+
+    /// The key that opened the question comes again while it is held, and so can another one.
+    #[tokio::test]
+    async fn a_held_key_answers_no_question_about_a_discard() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        use talaria_app::app::Screen;
+        use talaria_core::review::{
+            BranchHead, ChangedFile, FileStatus, Listing, ReviewInput, ReviewKey, ReviewState,
+            ReviewTarget, Scope,
+        };
+
+        let target = ReviewTarget {
+            folder: "repo".into(),
+            main_root: "repo".into(),
+            session: None,
+            record: None,
+            title: "repo".into(),
+        };
+        let (mut review, _) = ReviewState::open(target, 1.0);
+        review.update(ReviewInput::Listed {
+            scope: Scope::Uncommitted,
+            result: Ok(Listing {
+                head: BranchHead {
+                    oid: None,
+                    head: Some("work".into()),
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                },
+                files: vec![ChangedFile {
+                    path: "a".into(),
+                    orig_path: None,
+                    status: FileStatus::Modified,
+                    staged: false,
+                    unstaged: true,
+                    added: Some(1),
+                    removed: Some(0),
+                    is_dir: false,
+                }],
+                total: 1,
+                base: None,
+                default_branch: None,
+                has_origin: false,
+                hooks: 0,
+            }),
+        });
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut now = Instant::now();
+        let mut comes = |review: &ReviewState, code, kind, after: u64| {
+            let mut view = state.view();
+            view.review = Some(review.view());
+            screen.draw(&view);
+            let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind);
+            now += Duration::from_millis(after);
+            let event = crossterm::event::Event::Key(key);
+            match screen.input(super::ScreenInput::Terminal(event), &view, now)[..] {
+                [] => None,
+                [UserAction::Review(key)] => Some(key),
+                ref other => panic!("{} other actions", other.len()),
+            }
+        };
+        let (x, press) = (KeyCode::Char('X'), KeyEventKind::Press);
+        assert_eq!(comes(&review, x, press, 0), Some(ReviewKey::Discard));
+        review.update(ReviewInput::Key(ReviewKey::Discard));
+        // In the first moment no key counts at all.
+        assert_eq!(comes(&review, KeyCode::Esc, press, 0), None);
+        // The key is held: once after its delay, and then many times.
+        for after in [660, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 740] {
+            assert_eq!(comes(&review, x, press, after), None);
+        }
+        let again = comes(&review, x, KeyEventKind::Repeat, 5_000);
+        assert_eq!(again, None, "the terminal says that it is held");
+        assert_eq!(comes(&review, x, press, 750), Some(ReviewKey::Discard));
+
+        // Every other key cancels at once.
+        let cancels = comes(&review, KeyCode::Esc, press, 0);
+        assert_eq!(cancels, Some(ReviewKey::Esc));
     }
 
     #[tokio::test]

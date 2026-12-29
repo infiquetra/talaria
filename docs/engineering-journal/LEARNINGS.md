@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — `git apply -R` takes back an equal hunk elsewhere
+
+**Evidence.** A file with the same lines at two places, and the same change made at both. The first one is taken back by hand, and
+then `git apply -R` gets the patch of the first one. It answers 0 and has taken back the second one. The same call on a file with mode 0640
+leaves 0644, on a file with a second name breaks the link, and with a clean filter without a smudge filter it writes what the filter
+made. `a_hunk_that_is_gone_is_not_looked_for_elsewhere` and its neighbours in
+[`review_hunks.rs`](../../crates/talaria-app/tests/integration/review_hunks.rs) hold what Talaria does instead. Measured with Git 2.43.
+
+**Mechanism.** A patch says where a hunk was, and Git takes that as a hint: it searches up and down for lines that fit. For the file in the
+folder it makes the new content in memory and writes a new file.
+
+**Fix.** The place is exact, and the file is compared with what was read before one byte is written.
+
+**Generalizable rule.** Exit 0 of a patch tool says that it found a place, not that it found yours.
+
 ## 2026-12-29 — A file that Git calls unchanged can have other bytes
 
 **Evidence.** The case "other line endings" of `a_folder_stays_with_anything_that_has_not_landed` in

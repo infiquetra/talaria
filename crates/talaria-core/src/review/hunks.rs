@@ -64,6 +64,7 @@ pub struct FileHunks {
 pub enum HunkOp {
     Stage,
     Unstage,
+    Discard,
 }
 
 /// One hunk to change, and everything the person saw when they chose it.

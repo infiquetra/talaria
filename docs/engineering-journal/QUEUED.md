@@ -29,10 +29,6 @@ pages, both ways, without attaching (at most 500 rows and 2 MiB each). Talaria u
 
 Hermes says which ones in `slash_exec` of `commands.catalog`. Talaria does not read it, so a person learns it from the refusal. S.
 
-#### I-029. Stage or discard one hunk in `/changes`
-
-Staging first; discarding second, because it can lose work. Opening the file at the changed line (`e`) is there. L.
-
 #### I-143. Folder names after `/cd`
 
 Tab completes a folder. S to M.

@@ -2067,7 +2067,9 @@ impl Action {
             }
             Self::ReviewStageAll => "Stage every file.",
             Self::ReviewUnstageAll => "Unstage every file.",
-            Self::ReviewDiscard => "Discard the selected file's changes, after a second press.",
+            Self::ReviewDiscard => {
+                "Discard the selected file's changes or the chosen hunk, after a second press."
+            }
             Self::ReviewCommit => "Open the commit message editor.",
             Self::ReviewPush => "Push the branch.",
             Self::ReviewPullRequest => "Open a draft pull request.",

@@ -2,6 +2,17 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-29
+
+These left QUEUED.md because they are done.
+
+### I-029. Stage or discard one hunk in `/changes`
+
+A person [stages](../terminal-ui.md#stage-a-single-hunk) and [discards](../terminal-ui.md#discard-a-single-hunk) single hunks.
+DECISIONS.md has [how a hunk is told apart](DECISIONS.md#a-hunk-is-one-of-two-diffs-and-it-is-told-apart-by-everything-that-was-read)
+and [when a discard is refused](DECISIONS.md#a-hunk-is-discarded-only-when-every-other-byte-of-the-file-stays). `/changes` also opens
+[the folder that the session works in](DECISIONS.md#changes-follows-the-folder-that-the-session-works-in-inside-the-repositories-of-the-launch-folder).
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the
