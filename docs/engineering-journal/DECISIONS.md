@@ -4,6 +4,43 @@
 
 ## 2026-12-29
 
+### The page of a toolset says only what Hermes says
+
+**Decision.** [`toolset.rs`](../../crates/talaria-core/src/capabilities/toolset.rs) holds the answer of
+`GET /api/tools/toolsets/{name}/config`, and the page of `/capabilities` draws no conclusion that this answer doesn't have.
+
+- **"Ready" is shown as Hermes's word.** Tavily, Firecrawl and the free rows are ready without a key, and no key is ever tried. So the
+  provider has its state and each key has "set" or "not set" beside it.
+- **"In use" needs `is_active` or `active_provider`.** For web both can be missing although a search works, because Hermes then chooses by itself,
+  and two rows of Exa share one backend. The lines above the list then name the backend from
+  `active_search_backend` and `active_extract_backend`, and no row is marked.
+- **After every change the state is read back, and the message comes from that.** Hermes answers 200 to the choice of a provider that the
+  administrator's `config.yaml` overrides, and choosing a whole provider leaves `web.search_backend` and `web.extract_backend` as they are.
+  The receipt alone would report a success that isn't one.
+- **A lost answer is "not known"**, then the state is read. For up to 30 seconds Talaria looks for the gateway anew, because one that started again can have
+  another address. Nothing is sent a second time. For a key that was set
+  before, the state can't tell the old one from the new one, and the page says that.
+- **Costs come before the choice**: Enter in the list opens the page of a provider and chooses nothing.
+- **An install or a sign-in is a command to copy.** `post-setup` runs programs on the computer of Hermes, and its answer comes before its end.
+
+**Revisit when** Hermes says which row serves a use while nothing is chosen, or when it checks a key.
+
+### A typed key of a toolset is only in the field and in its request
+
+**Decision.** The terminal keeps what is typed in a `SecretField`
+([`capabilities_wiring.rs`](../../crates/talaria-cli/src/capabilities_wiring.rs)). The state of the page hears only that something was typed or
+sent, so no `Debug` output, message or recorded event of it can have the key. When the effect that saves runs, the
+screen hands the value over and keeps none. The state asks for the field to be erased whenever it goes away in another way, and so
+does the end of Talaria.
+
+**A refusal can quote the key.** Every part of the sentence that has six characters in a row of it is replaced before the sentence
+leaves the service, because the client cuts long sentences and can cut one inside the key.
+
+**An address stays readable.** A name that ends in `_URL` holds an address, and a typing mistake in it is found by reading. It takes the same
+way as a key otherwise.
+
+**Revisit when** Hermes marks in its answer which values are secret.
+
 ### A steer is handed over until the turn takes a step, and unread words come back
 
 **Decision.** Hermes answers `queued` to every steer that it accepts, also to one that no request will carry any more

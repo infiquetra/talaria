@@ -69,6 +69,8 @@ mod capabilities_manage;
 mod capabilities_props;
 #[path = "integration/capabilities_rows.rs"]
 mod capabilities_rows;
+#[path = "integration/capabilities_setup.rs"]
+mod capabilities_setup;
 #[path = "integration/capabilities_state.rs"]
 mod capabilities_state;
 #[path = "integration/capabilities_text.rs"]

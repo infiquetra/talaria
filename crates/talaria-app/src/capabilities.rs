@@ -1,5 +1,9 @@
 //! Executes capability effects without owning the overlay or its write lock.
 
+mod setup;
+
+pub use setup::read_setup_when_back;
+
 use crate::local_hermes::LocalHermes;
 use crate::settings::MinterFactory;
 use hermes_client::{
@@ -18,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fmt, time::Duration};
 use talaria_core::capabilities::*;
+use zeroize::Zeroizing;
 
 /// How long an action may take before Talaria stops waiting and reads the list.
 const ACTION_LIMIT: Duration = Duration::from_secs(120);
@@ -472,6 +477,14 @@ impl CapabilitiesService {
         self.data(CapTab::Hub, reply)
     }
     pub async fn execute(&self, effect: CapEffect) -> Vec<CapInput> {
+        self.execute_with(effect, None).await
+    }
+    /// Carry out an effect. `secret` is what was typed, and only for the effect that saves a key.
+    pub async fn execute_with(
+        &self,
+        effect: CapEffect,
+        secret: Option<Zeroizing<String>>,
+    ) -> Vec<CapInput> {
         let input = match effect {
             CapEffect::Fetch {
                 profile,
@@ -490,6 +503,49 @@ impl CapabilitiesService {
                 op_id,
                 result: once_connected(|| self.load(&profile, tab)).await,
             },
+            CapEffect::FetchDetail {
+                profile,
+                tab: CapTab::Toolsets,
+                key,
+                generation,
+                ..
+            } => CapInput::SetupLoaded {
+                generation,
+                result: self.setup(&profile, &key).await,
+            },
+            CapEffect::ChooseProvider {
+                profile,
+                op_id,
+                toolset,
+                provider,
+                only,
+            } => CapInput::WriteDone {
+                op_id,
+                result: self
+                    .choose_provider(&profile, &toolset, &provider, only)
+                    .await,
+            },
+            CapEffect::SaveKey {
+                profile,
+                op_id,
+                toolset,
+                key,
+            } => CapInput::WriteDone {
+                op_id,
+                result: self.save_key(&profile, &toolset, &key, secret).await,
+            },
+            CapEffect::ReadSetup {
+                profile,
+                op_id,
+                toolset,
+            } => {
+                let (result, rows) = self.setup_after(&profile, &toolset).await;
+                CapInput::SetupReadBack {
+                    op_id,
+                    result,
+                    rows,
+                }
+            }
             CapEffect::FetchDetail {
                 profile,
                 tab,
@@ -696,7 +752,10 @@ impl CapabilitiesService {
                 generation,
                 result: self.catalog(&profile).await,
             },
-            CapEffect::ScheduleTick { .. } | CapEffect::Notice(_) | CapEffect::Dispose => {
+            CapEffect::ScheduleTick { .. }
+            | CapEffect::Notice(_)
+            | CapEffect::ForgetKey
+            | CapEffect::Dispose => {
                 return Vec::new();
             }
         };
@@ -1072,6 +1131,7 @@ impl CapabilitiesService {
             cleared_memory_provider: value["cleared_memory_provider"].as_bool().unwrap_or(false),
             action: None,
             update: None,
+            ..WriteReceipt::default()
         })
     }
     async fn hub_over_socket(
@@ -1218,34 +1278,8 @@ impl CapabilitiesService {
                 Ok(self.content(&text))
             }
             CapTab::Hub => self.preview(profile, key).await,
-            CapTab::Toolsets => {
-                let reply = api::toolset_config(&self.rest(profile)?, profile, key)
-                    .await
-                    .map_err(|e| self.rest_error(e))?;
-                let mut lines = Vec::new();
-                for provider in reply.providers {
-                    lines.push(format!(
-                        "{}: {}",
-                        self.clean(text(&provider, "name")),
-                        self.clean(text(&provider, "status"))
-                    ));
-                    if let Some(keys) = provider["env_vars"].as_array() {
-                        for key in keys {
-                            lines.push(format!(
-                                "{}: {}",
-                                self.clean(text(key, "key")),
-                                if key["is_set"].as_bool().unwrap_or(false) {
-                                    "set"
-                                } else {
-                                    "not set"
-                                }
-                            ));
-                        }
-                    }
-                }
-                Ok(lines.join("\n"))
-            }
-            CapTab::Plugins => Ok(String::new()),
+            // The execution of the effect answers with typed rows instead.
+            CapTab::Toolsets | CapTab::Plugins => Ok(String::new()),
         }
     }
     async fn lookup(&self, profile: &str, name: String) -> Result<PluginLookup, CapError> {

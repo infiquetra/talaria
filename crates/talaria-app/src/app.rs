@@ -863,6 +863,11 @@ pub trait Screen: ComposerDeadline + StatusHost {
         None
     }
     fn forget_provider_secret(&mut self) {}
+    /// The key typed for a toolset, only for the request that saves it. The screen keeps none.
+    fn take_capability_secret(&mut self, _effect: &CapEffect) -> Option<Zeroizing<String>> {
+        None
+    }
+    fn forget_capability_secret(&mut self) {}
     fn copy_provider_text(&mut self, _text: &str) {}
     fn sync_mcp(&mut self, _view: Option<&talaria_core::mcp::McpView>) {}
     /// The labels of the keys bound to the actions that the texts of `/mcp` name.
@@ -8073,6 +8078,8 @@ fn capabilities_input(state: &mut AppState, input: CapInput) -> Vec<AppEffect> {
                     "Removing ",
                     "Updating ",
                     "Updated ",
+                    "Hermes now uses ",
+                    "Hermes saved ",
                 ]
                 .iter()
                 .any(|prefix| text.starts_with(prefix));
@@ -8199,7 +8206,14 @@ fn capabilities_unavailable(effect: CapEffect) -> Vec<CapInput> {
             generation,
             result: Err(error),
         },
-        CapEffect::ToggleSkill { op_id, .. }
+        CapEffect::ReadSetup { op_id, .. } => CapInput::SetupReadBack {
+            op_id,
+            result: Err(error),
+            rows: None,
+        },
+        CapEffect::ChooseProvider { op_id, .. }
+        | CapEffect::SaveKey { op_id, .. }
+        | CapEffect::ToggleSkill { op_id, .. }
         | CapEffect::ToggleToolset { op_id, .. }
         | CapEffect::TogglePlugin { op_id, .. }
         | CapEffect::InstallSkill { op_id, .. }
@@ -22278,6 +22292,11 @@ fn apply<S: Screen>(
                 socket,
                 effect,
             } => {
+                if effect == CapEffect::ForgetKey {
+                    screen.forget_capability_secret();
+                    continue;
+                }
+                let secret = screen.take_capability_secret(&effect);
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     if let CapEffect::ScheduleTick { after_ms } = effect {
@@ -22289,15 +22308,22 @@ fn apply<S: Screen>(
                         });
                         return;
                     }
-                    let service = match (service, socket) {
-                        (Some(service), _) => Some(service),
-                        (None, Some(socket)) => capabilities_service(local, socket).await,
-                        (None, None) => None,
+                    let connect = || {
+                        let (local, socket) = (local.clone(), socket.clone());
+                        async move { capabilities_service(local, socket?).await }
                     };
-                    let inputs = if let Some(service) = &service {
-                        service.execute(effect).await
+                    let (service, inputs) = if matches!(effect, CapEffect::ReadSetup { .. }) {
+                        crate::capabilities::read_setup_when_back(service, connect, effect).await
                     } else {
-                        capabilities_unavailable(effect)
+                        let service = match service {
+                            Some(service) => Some(service),
+                            None => connect().await,
+                        };
+                        let inputs = match &service {
+                            Some(service) => service.execute_with(effect, secret).await,
+                            None => capabilities_unavailable(effect),
+                        };
+                        (service, inputs)
                     };
                     for input in inputs {
                         let _ = sender.send(AppMessage::Capabilities {
@@ -24528,6 +24554,7 @@ fn apply<S: Screen>(
                     screen.commit_lines(vec![error]);
                 }
                 screen.forget_provider_secret();
+                screen.forget_capability_secret();
                 screen.forget_mcp_secrets();
                 bind_host_services(state, screen, executor);
                 attach_subagent_foreground(state);
@@ -27545,6 +27572,7 @@ async fn run_inner<S: Screen>(
         })
     });
     screen.forget_provider_secret();
+    screen.forget_capability_secret();
     let mut outcome = Outcome::default();
     if state
         .client_voice_worker

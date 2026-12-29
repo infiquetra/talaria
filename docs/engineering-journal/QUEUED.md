@@ -78,10 +78,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
-#### I-088. Choose the provider of a toolset and enter its key
-
-For web search, images and voice. The screen says that a key is missing and offers no way to enter it. M.
-
 #### A screen for shell hooks (#217)
 
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show

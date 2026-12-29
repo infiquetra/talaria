@@ -110,6 +110,65 @@ async fn routes_decode_fixtures() {
     assert_eq!(minter.count(), requests.len());
 }
 
+#[tokio::test]
+async fn the_provider_and_a_key_of_a_toolset_are_sent_as_hermes_takes_them() {
+    let (mock, rest, _) = setup().await;
+    const PROVIDER: &str = "/api/tools/toolsets/web/provider";
+    const ENV: &str = "/api/tools/toolsets/web/env";
+    mock.set_route("PUT", PROVIDER, |_| {
+        (
+            200,
+            json!({"ok":true,"name":"web","provider":"One","written":{"web.backend":"one"},"needs_nous_auth":true}),
+        )
+    });
+    mock.set_route("PUT", ENV, |_| {
+        (
+            200,
+            json!({"ok":true,"name":"web","saved":["ONE_API_KEY"],"skipped":[],"is_set":{"ONE_API_KEY":true}}),
+        )
+    });
+    let chosen = api::toolset_provider(&rest, "fixture", "web", "One", None)
+        .await
+        .unwrap();
+    assert_eq!(chosen.needs_nous_auth, Some(true));
+    api::toolset_provider(&rest, "fixture", "web", "One", Some("extract"))
+        .await
+        .unwrap();
+    let saved = api::toolset_key(&rest, "fixture", "web", "ONE_API_KEY", "invented-value")
+        .await
+        .unwrap();
+    assert_eq!(saved.saved, ["ONE_API_KEY"]);
+    assert!(!format!("{saved:?}").contains("invented"));
+    let bodies: Vec<Value> = mock
+        .requests()
+        .await
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            json!({"provider":"One","profile":"fixture"}),
+            json!({"provider":"One","capability":"extract","profile":"fixture"}),
+            json!({"env":{"ONE_API_KEY":"invented-value"},"profile":"fixture"}),
+        ]
+    );
+    // An answer that confirms nothing is no success.
+    mock.set_route("PUT", ENV, |_| (200, json!({"ok":false})));
+    let refused = api::toolset_key(&rest, "fixture", "web", "ONE_API_KEY", "invented-value").await;
+    assert!(matches!(refused, Err(RestError::BadBody(_))));
+}
+
+#[test]
+fn an_older_answer_about_a_toolset_has_no_backends() {
+    let config: api::ToolsetConfigDto = serde_json::from_value(
+        json!({"name":"web","has_category":true,"active_provider":null,"providers":[]}),
+    )
+    .unwrap();
+    assert_eq!(config.active_search_backend, None);
+    assert_eq!(config.search_via_nous, None);
+}
+
 async fn route_errors_and_profile_encoding_are_preserved() {
     let (mock, rest, _) = setup().await;
     assert!(matches!(

@@ -942,8 +942,9 @@ category as **Skills, toolsets and plugins**. Hermes's `/skills`, `/toolsets`, `
 `/plugins` commands retain their Hermes meanings.
 
 Tab and Shift+Tab change tabs; 1–4 select one directly. Arrow and page keys move through a list.
-Enter reads a skill, previews a hub item, or opens details. At narrower widths the detail replaces
-the list. Escape steps back through confirmations, details and inputs before closing the view.
+Enter reads a skill, previews a hub item, opens the providers of a toolset, or opens details. At
+narrower widths the detail replaces the list. The providers of a toolset take the whole page at every
+width. Escape steps back through confirmations, details and inputs before closing the view.
 
 Space toggles a skill, toolset or plugin. The view reads back the result and reports what Hermes
 now holds. A second change waits for the current one, including its read-back. Closing the view
@@ -968,6 +969,34 @@ settings show only set or not set.
 
 `r` refreshes a tab. There is no background polling. The view needs at least 40 columns by 10 rows.
 Browse keys can be changed in `[keys]`; text entry and confirmations use fixed controls.
+
+### Choose the provider of a toolset and enter its key
+
+Web search, images and voice need a provider, and many providers need a key. In Toolsets, Enter on such a toolset
+lists its providers. Each row has the state that Hermes gives it: ready, key missing, sign-in missing, not in your plan or
+needs an install. "In use" stands at a row only when Hermes marks it. For web, a row also says what the provider can do
+(search, read pages), and two lines above the list say what is used for which. When Hermes marks no row, these
+lines give the name that Hermes uses. While you have chosen none, Hermes can take another free service the next time.
+
+Enter on a provider shows what Hermes says about its costs, each key as set or not set, and what you can do:
+
+- **Use it for …** saves the choice for this profile. A web provider that can search and read pages can also be taken for
+  one of the two. Afterwards Talaria reads the state again and says what Hermes uses now. If that is not your
+  choice, something else fixes it, for example the settings of an administrator, and Talaria says so.
+- **Enter KEY** opens a field for the key. It shows a dot for each character. Enter sends it to Hermes, which keeps it,
+  Ctrl+U clears the field, and Esc leaves it. An empty field sends nothing. A key that is set can be replaced; its
+  value is never shown. An address, whose name ends in `_URL`, is no secret and stays readable while you type.
+
+"Ready" is Hermes's word. It means neither that a key is stored, because some providers work without one, nor that a key is
+right: nothing tries it. An open conversation uses the new provider and the new key from its next call of the tool. A
+tool that it didn't have, because the key was missing when it began, comes with a new conversation.
+
+What needs an install or a sign-in shows the command to run, and Talaria does not run it. When Hermes refuses a change,
+you see its sentence. When the connection is lost during a change, Talaria says that it is not known whether it was
+saved, waits up to 30 seconds for Hermes and reads the state again. It sends nothing a second time. An older Hermes
+without these requests gets one sentence that says so.
+
+Esc goes back one step. `r` reads the page again. [Privacy](privacy.md#keys-of-toolsets) says where a typed key can be.
 
 ### Remove a skill or a plugin
 

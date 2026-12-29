@@ -13,6 +13,13 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
+### I-088. Choose the provider of a toolset and enter its key
+
+`/capabilities` shows [the providers of a toolset](../terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), saves the
+choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
+and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
+nowhere and does not choose the models of image tools.
+
 ### I-029. Stage or discard one hunk in `/changes`
 
 A person [stages](../terminal-ui.md#stage-a-single-hunk) and [discards](../terminal-ui.md#discard-a-single-hunk) single hunks.
