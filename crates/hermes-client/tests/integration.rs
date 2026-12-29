@@ -20,6 +20,8 @@ mod stopwatch;
 mod support;
 use support::mock_rest;
 
+#[path = "integration/archived_api.rs"]
+mod archived_api;
 #[path = "integration/audio_relay.rs"]
 mod audio_relay;
 #[path = "integration/capabilities_api.rs"]
