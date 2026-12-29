@@ -473,16 +473,44 @@ fn after_two_minutes_the_prompts_come_back_in_typed_order() {
     assert_eq!(lines(&effects).matches(BACK).count(), 1);
     assert_eq!(waiting(&state), ["third"], "each has its own two minutes");
 
-    // The draft that stands there now is not overwritten.
+    // Nobody touched what came back, so the next one goes below it.
     let effects = at(&mut state, 181_000);
-    assert_eq!(state.draft, "first\n\nsecond");
-    assert_eq!(recorded(&effects), ["third"]);
+    assert_eq!(state.draft, "first\n\nsecond\n\nthird");
+    assert!(recorded(&effects).is_empty());
+    assert_eq!(lines(&effects).matches(BACK).count(), 1);
+    assert!(sent(&attached(&mut state, FIRST)).is_empty());
+}
+
+#[test]
+fn a_prompt_that_comes_back_does_not_touch_a_draft_that_the_person_changed() {
+    let mut state = window();
+    away(&mut state);
+    at(&mut state, 1_000);
+    typed(&mut state, "first");
+    at(&mut state, 4_000);
+    typed(&mut state, "second");
+    at(&mut state, 121_000);
+    assert_eq!(state.draft, "first");
+    state.draft.push('!');
+    let effects = at(&mut state, 124_000);
+    assert_eq!(state.draft, "first!");
+    assert_eq!(recorded(&effects), ["second"]);
     let shown = lines(&effects);
     assert!(
         shown.contains("Your draft stays") && shown.contains("Up"),
         "{shown}"
     );
-    assert!(sent(&attached(&mut state, FIRST)).is_empty());
+
+    // One that Esc took back is the person's own draft too.
+    let mut state = window();
+    away(&mut state);
+    at(&mut state, 1_000);
+    typed(&mut state, "first");
+    typed(&mut state, "second");
+    esc(&mut state);
+    let effects = at(&mut state, 121_000);
+    assert_eq!(state.draft, "second");
+    assert_eq!(recorded(&effects), ["first"]);
 }
 
 #[test]
@@ -615,4 +643,83 @@ fn a_new_session_starts_with_hermess_name_for_it_too() {
     state.commands.catalog = Some(CommandCatalog::from_result(&result));
     let hermes = typed(&mut state, "/new");
     assert_eq!(format!("{hermes:?}"), format!("{plain:?}"));
+}
+
+#[test]
+fn an_alias_of_a_command_that_talaria_runs_is_that_command() {
+    let result: CatalogResult = serde_json::from_value(json!({
+        "pairs": [], "canon": {"/branch": "/branch", "/fork": "/branch"},
+        "categories": [{"name": "Session", "pairs": [["/branch", "Branch the session"]]}],
+        "commands": {"/branch": {"slash_exec": false}, "/fork": {"slash_exec": false}},
+        "skills": {}
+    }))
+    .expect("the catalogue decodes");
+    let mut state = window();
+    let plain = typed(&mut state, "/branch The harbor");
+    let mut state = window();
+    state.commands.catalog = Some(CommandCatalog::from_result(&result));
+    let alias = typed(&mut state, "/fork The harbor");
+    assert_eq!(format!("{alias:?}"), format!("{plain:?}"));
+}
+
+#[test]
+fn a_command_of_talaria_that_needs_hermes_does_not_start_while_hermes_is_away() {
+    for command in [
+        "/undo",
+        "/undo 2",
+        "/branch The harbor",
+        "/bg look",
+        "/effort high",
+    ] {
+        let mut state = window();
+        away(&mut state);
+        let effects = typed(&mut state, command);
+        assert_eq!(state.draft, command);
+        assert_eq!(
+            lines(&effects).matches("did not run").count(),
+            1,
+            "{command}"
+        );
+        let only_words = |effect: &AppEffect| {
+            matches!(
+                effect,
+                AppEffect::CommitLines(_) | AppEffect::LoadDraft(_) | AppEffect::Redraw
+            )
+        };
+        assert!(effects.iter().all(only_words), "{command}: {effects:?}");
+        // It is not sent by itself later.
+        let back = attached(&mut state, FIRST);
+        assert!(
+            back.iter()
+                .all(|effect| !matches!(effect, AppEffect::Rewind { .. }))
+        );
+        assert_eq!(state.draft, command);
+    }
+    // What needs no connection works.
+    let mut state = window();
+    away(&mut state);
+    let effects = typed(&mut state, "/thinking full");
+    assert!(!lines(&effects).contains("did not run"));
+    assert!(state.draft.is_empty());
+}
+
+#[test]
+fn a_command_that_works_without_this_connection_still_starts() {
+    // A switch opens a connection of its own, so it can be the way out.
+    let mut state = window();
+    away(&mut state);
+    let effects = typed(&mut state, "/resume another-session");
+    assert!((effects.iter()).any(|effect| matches!(effect, AppEffect::Switch { .. })));
+    // These show what this window knows, or their own page.
+    for command in ["/permissions log", "/permissions rules", "/permissions"] {
+        let mut state = window();
+        away(&mut state);
+        let effects = typed(&mut state, command);
+        assert!(!lines(&effects).contains("did not run"), "{command}");
+        assert!(state.draft.is_empty(), "{command}");
+    }
+    let mut state = window();
+    away(&mut state);
+    typed(&mut state, "/permissions smart");
+    assert_eq!(state.draft, "/permissions smart");
 }

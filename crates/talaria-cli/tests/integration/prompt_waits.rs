@@ -15,6 +15,29 @@ use tokio::sync::oneshot;
 const WAIT: Duration = Duration::from_secs(30);
 const WAITS: &str = "waits for Hermes to come back";
 
+const COMMANDS: [&str; 20] = [
+    "/undo",
+    "/undo 2",
+    "/retry",
+    "/rewind",
+    "/rollback",
+    "/rollback diff 1",
+    "/diff",
+    "/context",
+    "/compact the harbor",
+    "/branch The harbor",
+    "/rename The harbor",
+    "/bg look at the harbor",
+    "/stop",
+    "/configure a quieter bell",
+    "/permissions smart",
+    "/second-opinion",
+    "/cd /",
+    "/effort high",
+    "/model fake",
+    "/handoff",
+];
+
 struct Place {
     home: tempfile::TempDir,
     gateway: StandaloneGateway,
@@ -181,6 +204,30 @@ fn a_command_that_did_not_run_is_back_in_the_composer() {
     shows(&mut terminal, "did not run");
     shows(&mut terminal, "› /personality pirate");
     assert!(place.gateway.requests("slash.exec").is_empty());
+}
+
+/// The commands that Talaria runs itself need Hermes too. Without it each says so in one line,
+/// and the line that was typed is in the composer again.
+#[test]
+fn a_command_of_talaria_that_needs_hermes_is_back_in_the_composer() {
+    for some in COMMANDS.chunks(5) {
+        std::thread::scope(|scope| {
+            for command in some {
+                scope.spawn(|| is_back(command));
+            }
+        });
+    }
+}
+
+fn is_back(command: &str) {
+    let place = Place::new("");
+    let mut terminal = place.open();
+    let _release = place.go_away();
+    shows(&mut terminal, "reconnecting");
+    terminal.type_line(command);
+    let name = command.split(' ').next().expect("a name");
+    shows(&mut terminal, &format!("so {name} did not run."));
+    shows(&mut terminal, &format!("› {command}"));
 }
 
 #[test]

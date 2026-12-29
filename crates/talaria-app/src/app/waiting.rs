@@ -43,6 +43,8 @@ type Prompt = Waiting<Kept>;
 pub(super) struct Prompts {
     list: WaitingPrompts<Kept>,
     back: Vec<(Vec<Prompt>, Back)>,
+    /// The composer's text after prompts came back by themselves.
+    returned: Option<String>,
     /// The person was told once that a draft stays.
     is_draft_told: bool,
     /// The connection was lost and is there again.
@@ -110,6 +112,66 @@ pub(super) fn takes_select(state: &AppState) -> bool {
         let mut mine = (state.waiting.list.iter()).filter(|prompt| prompt.owner == owner);
         !has_rows || mine.any(can_go_back)
     })
+}
+
+/// Whether Talaria's own command can do nothing without Hermes. A command that opens a page, or
+/// that shows what this window knows, is not one of them: it says itself what is missing.
+fn needs_hermes(action: &LocalAction, argument: &str) -> bool {
+    match action {
+        LocalAction::Rewind
+        | LocalAction::Undo
+        | LocalAction::Retry
+        | LocalAction::Rollback
+        | LocalAction::Diff
+        | LocalAction::Context
+        | LocalAction::Compact
+        | LocalAction::Branch
+        | LocalAction::Rename
+        | LocalAction::Bg
+        | LocalAction::Stop
+        | LocalAction::Configure
+        | LocalAction::SecondOpinion
+        | LocalAction::Handoff => true,
+        // Without an argument they show a list or what is set now.
+        LocalAction::Model | LocalAction::Effort | LocalAction::Cd => !argument.trim().is_empty(),
+        LocalAction::Permissions => matches!(
+            parse_permissions_command(argument),
+            Ok(PermissionsCommand::Profile(_)
+                | PermissionsCommand::SessionOff
+                | PermissionsCommand::SessionDefault)
+        ),
+        // A switch to another session opens a connection of its own.
+        _ => false,
+    }
+}
+
+/// While Hermes is away a command of Talaria that needs it does not start. The person gets the
+/// line back, as for a command of Hermes. `typed` is the line, `text` what it stands for.
+pub(super) fn keeps_command(
+    state: &mut AppState,
+    typed: &str,
+    text: &str,
+) -> Option<Vec<AppEffect>> {
+    let is_away = is_link_down(state) || state.link_failed;
+    if !is_away || state.session_gone || state.opened.is_none() {
+        return None;
+    }
+    let Slash::Local(action, argument) = slash_line(text) else {
+        return None;
+    };
+    needs_hermes(&action, &argument).then(|| command_back(state, typed))
+}
+
+/// The line that a command without a connection leaves, and the command in the composer again.
+pub(super) fn command_back(state: &mut AppState, typed: &str) -> Vec<AppEffect> {
+    let name = parse_slash_line(typed).map_or_else(String::new, |line| line.name);
+    let mut effects = vec![notice_lines(&talaria_core::commands::not_connected(&name))];
+    if has_room(state) || state.draft == typed {
+        state.draft = typed.to_owned();
+        state.caret = typed.len();
+        effects.extend(load_returned_draft(state, typed.to_owned(), false));
+    }
+    effects
 }
 
 /// What the reply line of `/fleet` hears when a prompt would have to wait.
@@ -502,6 +564,14 @@ pub(super) fn has_room(state: &AppState) -> bool {
     state.draft.is_empty() && !state.attachments.has_pending_work()
 }
 
+/// Whether the composer holds what came back by itself, and nobody touched it since. An
+/// attachment has its name in the text, so a new one changes it.
+fn holds_returned(state: &AppState) -> bool {
+    state.waiting.returned.as_deref() == Some(state.draft.as_str())
+        && !state.draft.is_empty()
+        && !state.attachments.has_pending_work()
+}
+
 /// Give prompts back: into an empty composer, or else into the prompt history.
 fn give_back(state: &mut AppState, prompts: Vec<Prompt>, why: Back) -> Vec<AppEffect> {
     if prompts.is_empty() {
@@ -527,16 +597,18 @@ fn give_back(state: &mut AppState, prompts: Vec<Prompt>, why: Back) -> Vec<AppEf
         return effects;
     }
     let kept: Vec<Kept> = unsent.into_iter().map(|prompt| prompt.payload).collect();
-    let is_free = has_room(state);
+    let is_below = holds_returned(state);
     let mut line = not_sent_line(why, kept.len(), title.as_deref());
-    if is_free {
-        line.push_str(if kept.len() == 1 {
-            " It is back in the composer."
-        } else {
-            " They are back in the composer."
+    if is_below || has_room(state) {
+        line.push_str(match (kept.len(), is_below) {
+            (1, false) => " It is back in the composer.",
+            (1, true) => " It is back in the composer too.",
+            (_, false) => " They are back in the composer.",
+            (_, true) => " They are back in the composer too.",
         });
         effects.push(notice_lines(&line));
         effects.extend(put_in_composer(state, kept));
+        state.waiting.returned = Some(state.draft.clone());
         return effects;
     }
     line.push_str(if kept.len() == 1 {
@@ -600,15 +672,21 @@ fn whole_text(payload: &SubmittedAttachments) -> String {
     }
 }
 
-/// Put prompts into the empty composer, one below the other, with what was attached to them.
+/// Put prompts into the composer, below what stands there, one below the other, with what was
+/// attached to them.
 fn put_in_composer(state: &mut AppState, prompts: Vec<Kept>) -> Vec<AppEffect> {
-    let texts: Vec<&str> = prompts
-        .iter()
-        .map(|kept| kept.payload.expanded.display.as_str())
+    let there = Some(state.draft.as_str()).filter(|draft| !draft.is_empty());
+    let texts: Vec<&str> = there
+        .into_iter()
+        .chain((prompts.iter()).map(|kept| kept.payload.expanded.display.as_str()))
         .collect();
     let text = texts.join("\n\n");
-    let is_literal = prompts.iter().any(|kept| kept.payload.literal);
-    let mut labels: HashSet<String> = HashSet::new();
+    let is_literal =
+        there.is_some() && state.draft_literal || prompts.iter().any(|kept| kept.payload.literal);
+    let mut labels: HashSet<String> = (state.attachments.chips.live(&state.draft))
+        .into_iter()
+        .map(|(chip, _)| chip.label.clone())
+        .collect();
     let mut is_lost = false;
     for kept in prompts {
         // Every prompt numbers its pictures from one, so two prompts can hold the same label.

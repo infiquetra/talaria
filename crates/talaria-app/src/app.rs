@@ -12268,9 +12268,7 @@ fn run_command(state: &mut AppState, typed: String) -> Vec<AppEffect> {
         .map(|line| line.name)
         .unwrap_or_default();
     if state.link_failed {
-        return vec![notice_lines(&format!(
-            "Talaria is not connected to Hermes, so /{name} did not run."
-        ))];
+        return waiting::command_back(state, &typed);
     }
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(&name))];
@@ -14540,7 +14538,11 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(refusal) = session_yes::hidden(&text) {
         return refusal;
     }
-    let text = done_here(state, &text).unwrap_or(text);
+    let typed = text;
+    let text = done_here(state, &typed).unwrap_or_else(|| typed.clone());
+    if let Some(effects) = waiting::keeps_command(state, &typed, &text) {
+        return effects;
+    }
     if let Some(Ok((LocalAction::Configure, request))) = local_line(&text) {
         return configure_command(state, request, text);
     }

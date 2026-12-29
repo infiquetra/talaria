@@ -299,7 +299,9 @@ fn restarting(name: &str) -> String {
     format!("Hermes is restarting, so /{name} did not run. Try again in a moment.")
 }
 
-fn not_connected(name: &str) -> String {
+/// The line for a command that found no connection.
+#[must_use]
+pub fn not_connected(name: &str) -> String {
     format!("Talaria is not connected to Hermes, so /{name} did not run.")
 }
 
