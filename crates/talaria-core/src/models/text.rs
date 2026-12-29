@@ -1,5 +1,7 @@
 //! Sentences the model picker shows. Issue 230. Callers copy the same words in tests.
 
+use crate::text::sanitize;
+
 pub fn notice_t6(model: &str, provider: &str) -> String {
     format!(
         "Hermes could not switch to {model}: it does not know that model on {provider}, or the provider is not set up. Nothing changed."
@@ -116,6 +118,19 @@ pub fn notice_not_offered(option: &str) -> String {
 
 pub fn notice_stale(model: &str, provider: &str, why: &str) -> String {
     notice_t36(model, provider, why)
+}
+
+/// The model saved for new sessions, which Hermes no longer lists. It is not used.
+pub(super) fn notice_missing_default(model: &str, provider: &str, needs_setup: bool) -> String {
+    let setup = if needs_setup { " (not set up)" } else { "" };
+    let text = format!("Saved for new sessions, but not in the list: {model} on {provider}{setup}");
+    sanitize(&text).into_owned()
+}
+
+/// The model saved for new sessions, when Hermes lists only a part of the provider's models.
+pub(super) fn notice_unlisted_default(model: &str, provider: &str) -> String {
+    let text = format!("New sessions start with {model} on {provider}, which this list leaves out");
+    sanitize(&text).into_owned()
 }
 
 /// A context size such as 200K or 1.5M, rounded to one decimal place.

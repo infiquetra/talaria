@@ -1051,6 +1051,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn startup_appearance(&self) -> Option<(TerminalColors, (Polarity, PolaritySource))> {
         None
     }
+    /// The theme selection that the start did not wait for, taken once.
+    fn late_theme_files(&mut self) -> Option<appearance::LateThemeFiles> {
+        None
+    }
     /// Theme file selection prepared before the application starts.
     fn startup_theme_files(&self) -> Option<appearance::ThemeFileSession> {
         None
@@ -2863,6 +2867,8 @@ pub enum AppMessage {
         result: Result<OpenedSession, OpenError>,
     },
     Models(ModelsInput),
+    /// The file of saved choices, read for the change number it was asked for at.
+    SavedModelsRead(u64, Result<SavedModels, String>),
     /// A `model.options` reply tagged with the request and connection/session epoch that issued it.
     ModelOptions {
         token: ModelOptionsToken,
@@ -3017,6 +3023,10 @@ pub enum AppMessage {
     },
     /// Work for the `/theme` or `/skin` selector finished.
     Choice(choice::ChoiceReply),
+    /// A look at the selected theme file ended. `None` when it could not be made.
+    ThemeFileLooked(Option<Box<appearance::ThemeLook>>),
+    /// The theme selection that the start did not wait for, with its notices.
+    ThemeFilesStarted(Box<appearance::ThemeFileSession>, Vec<String>),
     /// A file read and whole-file validation completed off the application loop.
     ThemeFileDone {
         generation: u64,
@@ -3354,6 +3364,8 @@ pub enum AppEffect {
         effect: BackgroundEffect,
     },
     Models(ModelsEffect),
+    /// Read the file of saved choices, which a new session reads again too.
+    ReadSavedModels(u64),
     /// Fetch `model.options` tagged with a monotonic request id and connection/session epoch.
     ModelOptionsLoad {
         token: ModelOptionsToken,
@@ -4317,6 +4329,8 @@ fn dispatch_models_effects(state: &mut AppState, produced: Vec<ModelsEffect>) ->
             other => effects.push(AppEffect::Models(other)),
         }
     }
+    let read = state.models.take_saved_read();
+    effects.extend(read.map(AppEffect::ReadSavedModels));
     choice::refresh_effort(state);
     effects
 }
@@ -4710,6 +4724,10 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
             }
         }
         _ => {}
+    }
+    if let Some(service) = &state.service {
+        let is_taken = service.takes_model();
+        state.models.set_model_for_new_sessions(is_taken);
     }
     let produced = state.models.update(input);
     dispatch_models_effects(state, produced)
@@ -5352,6 +5370,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
         AppMessage::FlightWhy { .. }
+        | AppMessage::ThemeFileLooked(_)
+        | AppMessage::SavedModelsRead(..)
         | AppMessage::Handoff(_)
         | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
@@ -5652,6 +5672,14 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             return Vec::new();
         }
         AppMessage::Models(input) => models_input(state, input),
+        AppMessage::SavedModelsRead(version, saved) => {
+            state.models.adopt_saved(version, saved);
+            let mut effects = dispatch_models_effects(state, Vec::new());
+            if state.models.view().is_some() {
+                effects.push(AppEffect::Redraw);
+            }
+            effects
+        }
         AppMessage::ModelOptions { token, input } => {
             let Some(effects) = model_options_message(state, token, input) else {
                 return Vec::new();
@@ -6744,6 +6772,31 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects
         }
         AppMessage::Choice(reply) => choice::reply(state, reply),
+        AppMessage::ThemeFileLooked(look) => {
+            let (lines, changed) = state.appearance.finish_look(look.map(|look| *look));
+            let mut effects = Vec::new();
+            if !lines.is_empty() {
+                effects.push(notice_lines(&lines.join("\n")));
+                effects.push(AppEffect::Redraw);
+            }
+            if changed {
+                effects.push(AppEffect::Appearance);
+            }
+            if state.appearance.is_look_waiting() {
+                effects.push(AppEffect::ContinueThemeFiles);
+            }
+            effects
+        }
+        AppMessage::ThemeFilesStarted(files, lines) => {
+            if !state.appearance.adopt_late_start(*files) {
+                return vec![AppEffect::RefreshThemeProfile];
+            }
+            let mut effects = vec![AppEffect::Appearance];
+            if !lines.is_empty() {
+                effects.push(notice_lines(&lines.join("\n")));
+            }
+            effects
+        }
         AppMessage::ThemeFileDone { generation, result } => {
             if !state.appearance.finish_file_request(generation) {
                 return Vec::new();
@@ -22794,6 +22847,13 @@ fn apply<S: Screen>(
                     });
                 }
             }
+            AppEffect::ReadSavedModels(version) => {
+                if let Some(service) = state.model_service.clone() {
+                    executor.send_later(async move {
+                        AppMessage::SavedModelsRead(version, service.read_saved().await)
+                    });
+                }
+            }
             AppEffect::Models(effect) => match effect {
                 ModelsEffect::OpenOverlay | ModelsEffect::CloseOverlay => redraw = true,
                 ModelsEffect::Notice { level, text, .. } => {
@@ -24301,7 +24361,12 @@ fn apply<S: Screen>(
             AppEffect::RefreshThemeProfile => {
                 refresh_theme_profile(state, executor);
             }
-            AppEffect::ContinueThemeFiles => start_next_theme_file_command(state, executor),
+            AppEffect::ContinueThemeFiles => {
+                start_next_theme_file_command(state, executor);
+                if state.appearance.is_look_waiting() {
+                    look_at_theme_file(state, executor);
+                }
+            }
             AppEffect::Choice(work) => {
                 let ignored = screen.theme_report().and_then(|report| report.not_applied);
                 choice::run(state, executor, work, ignored);
@@ -24721,6 +24786,22 @@ fn start_next_theme_file_command(state: &mut AppState, executor: &Executor) {
         });
         AppMessage::ThemeFileDone { generation, result }
     });
+}
+
+/// Look whether the selected theme file changed. Nothing waits for the answer.
+fn look_at_theme_file(state: &mut AppState, executor: &Executor) {
+    let Some(look) = state.appearance.begin_look() else {
+        return;
+    };
+    let sender = executor.sender.clone();
+    // Not a worker of the runtime: a disk that never answers would hold the end of the program.
+    let thread = std::thread::Builder::new().name("theme-look".to_owned());
+    let spawned = thread.spawn(move || {
+        let _ = sender.send(AppMessage::ThemeFileLooked(Some(Box::new(look.run()))));
+    });
+    if spawned.is_err() {
+        state.appearance.finish_look(None);
+    }
 }
 
 /// Finish choices already confirmed before the terminal closed, including queued writes.
@@ -26684,6 +26765,14 @@ async fn run_inner<S: Screen>(
             screen.appearance_changed(&state.appearance.view());
         }
     }
+    if let Some(late) = screen.late_theme_files() {
+        let sender = executor.sender.clone();
+        executor.spawn(async move {
+            if let Ok((files, notices)) = late.await {
+                let _ = sender.send(AppMessage::ThemeFilesStarted(Box::new(files), notices));
+            }
+        });
+    }
     configure_run_attachments(
         &mut state,
         screen.attachment_rule(),
@@ -26849,6 +26938,7 @@ async fn run_inner<S: Screen>(
                 for action in actions {
                     redraw |= apply(&mut state, AppMessage::ForegroundKey(action), screen, &executor);
                 }
+                look_at_theme_file(&mut state, &executor);
             }
             Some(message) = messages.recv() => {
                 redraw |= apply(&mut state, message, screen, &executor);
@@ -26949,6 +27039,7 @@ async fn run_inner<S: Screen>(
                         &executor,
                     );
                 }
+                look_at_theme_file(&mut state, &executor);
             }
             if !woke_on_message || state.quitting || drained == MESSAGE_BATCH {
                 break;

@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-28 — A new message draws the screen even when it changed nothing
+
+**Evidence.** A look at the theme file after a key press found the same text and changed nothing. The screen was drawn once more
+all the same: 11 draws where `a_changed_file_shows_after_the_next_key_and_not_before` in
+[`theme_file_watch.rs`](../../crates/talaria-app/tests/integration/theme_file_watch.rs) allows 10. The state was right, so only
+the count of the draws showed it.
+
+**Mechanism.** `update_message` in [`app.rs`](../../crates/talaria-app/src/app.rs) begins with a list of the messages that do not
+draw. Every message that is not in it draws, whatever its handler returns.
+
+**Generalizable rule.** Put a message that can end without a change into that list, return `Redraw` where something did change, and
+count the draws in its test.
+
 ## 2026-12-28 — What works on a remote may work only because it asks this computer
 
 **Evidence.** Two stock Hermes v1.1.1 in one room, the second as a saved remote, and a listener before the first. Opening every page

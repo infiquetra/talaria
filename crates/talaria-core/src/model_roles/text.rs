@@ -39,6 +39,9 @@ pub const NOT_SET_UP_MARK: &str = "not set up";
 pub const NOT_SET_UP_OTHER: &str =
     "not set up for this profile: connect to it from /profiles, then add it under Providers";
 pub const CURRENT_ROUTE: &str = "(current)";
+pub(super) const PROVIDER_STEP: &str = "Choose a provider";
+/// The title of the picker's second step, before the name of the provider.
+pub(super) const MODEL_STEP: &str = "Choose a model - ";
 pub const LOADING_MODELS: &str = "loading models...";
 pub const UNAVAILABLE: &str = "This Hermes has no {route}.";
 pub const NO_ANSWER: &str = "Hermes did not answer. Ctrl+R to retry.";

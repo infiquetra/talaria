@@ -14,8 +14,6 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 - [See what Hermes has learned, and correct it](docs/terminal-ui.md#what-hermes-has-learned): the new tab "Learned" in `/memory-settings` lists the skills and memories that Hermes keeps, newest first. Enter shows one in full, `e` opens it in your editor, and `d` removes a memory or archives a skill after asking. If a background review changed the entry meanwhile, nothing is sent: you see both versions, or that the entry is gone, and your text is kept. No text of this tab is recorded. After a background review, a line in the chat names the tab.
 - [Go on with an old conversation of Claude Code or Codex](docs/coming-from-other-agents.md#go-on-with-an-old-conversation): press S in the session picker to see them, read the end of one, and copy the whole conversation into a new Hermes session. Talaria asks once and shows the number of turns, the size, the folder and the profile first. No prompt is sent. When you write to a conversation that Hermes imported read-only, your message stays in the prompt box and Talaria offers the same way on. Needs a gateway with import.
-
-- [Go on with an old conversation of Claude Code or Codex](docs/coming-from-other-agents.md#go-on-with-an-old-conversation): press `s` in the session picker to see them, read the end of one, and copy the whole conversation into a new Hermes session. Talaria asks once and shows the number of turns, the size, the folder and the profile first. No prompt is sent. When you write to a conversation that Hermes imported read-only, your message stays in the prompt box and Talaria offers the same way on. Needs a gateway with import.
 - [Say yes to workflows and swarms once for a whole session](docs/workflows/session-yes.md): press S on the approval of a Hyper plan or a swarm, type `yes for this session` when a plan waits in the chat, or run `/session-yes on` twice. Later plans that you ask for in this window, and swarms from your `/swarm` screen, then start without a question. Each plan gets a token limit that you see and can change first. A new check command, a plan from a file, a follow-up run and everything unclear still ask, and one line says why. The status line shows `session yes` while it is on. Alt+Y or `/session-yes off` takes it back at once. It is never saved, and it ends when you close Talaria.
 - `talaria workflow result --wait <run-id>` waits until a run has ended and then prints its result. It starts nothing.
 - `/cd -` takes this session back to the folder it was in before its last move; running it again returns to the folder it just left. With no earlier folder it says so and moves nothing.
@@ -79,6 +77,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - [Remove a skill that came from the skill hub](docs/terminal-ui.md#remove-a-skill-or-a-plugin) with `x` in `/capabilities`. Talaria asks first, and says "Removed" only when Hermes no longer lists it. The same now holds for plugins.
 - [Look for updates of your hub skills and plugins](docs/terminal-ui.md#update-skills-and-plugins) with `u` in `/capabilities`, and update one. When the new version of a plugin wants more rights, or its scan finds something doubtful, you see what Hermes asks and say yes once more. A skill that you changed is left as it is. Where Hermes asks nothing, the question says so.
 - Search one source of the skill hub: press `s` in the Skill hub of `/capabilities` and choose it from the list of Hermes.
+- The session picker says when there are more sessions than you see, and which ones you see: `Rows 5–20 of 63 · More above · More below`. This works for the sessions of Hermes, Claude Code and Codex.
+- The model picker shows [which model new sessions start with](docs/terminal-ui.md#the-model-of-new-sessions): each row of the model you saved says `default`, and its details say it in a sentence. When Hermes no longer lists that model, the picker names it.
+- Save your theme file, and [the next key press shows it](docs/themes.md#when-the-file-changes). A file with a mistake changes nothing and is named once. Before, you had to run `/theme reload` each time.
 
 ### Fixed
 
@@ -136,6 +137,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - `/mcp` no longer shows an empty Catalogue tab. Hermes 1.1 has no catalogue of tool servers; with an older Hermes that has one, the tab is there.
 - For a tool server with both an `include` and an `exclude` list, `/mcp` says that Hermes uses `include` alone. Before, it showed both as if both counted.
 - The lines and messages of `/mcp` name the keys that you set under `[keys]`, and leave out an action without a key. Before, they always named the default keys.
+- Talaria starts also when the disk with your theme files does not answer. After two seconds it shows its default look, and it uses your theme as soon as the disk answers. Before, the screen stayed empty.
+
 - `talaria workflow raise` and `talaria workflow step` show their question before they wait for the answer. Before, a terminal showed it only after you had typed one. With a revision that no longer fits, they say line by line how it stands now, and no longer in one line with `\n` in it.
 - The approval of a swarm says when a model that it lists is marked as having no tools, or does not have the effort that you chose. Before, nothing said so.
 
@@ -147,6 +150,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - Talaria is now tested against Hermes v1.1.1. The oldest supported release stays v0.23.0. On Hermes 1.1 the notices about unknown events are gone, a Talaria without an open session no longer counts as a person at the computer, and the question before an MCP reload fits the keys the card takes.
 - When a workflow run ends, Talaria now saves the uncommitted files of every isolated agent to a `-saved` branch, also when the agent finished. New build output such as `__pycache__` or `node_modules` is left out, and a worktree that holds nothing else gets no branch. The run's output names every other new or changed file, or its folder, that the save does not hold.
 - [Privacy and data](docs/privacy.md#voice-when-talaria-listens-and-where-the-sound-goes) says in one place when Talaria listens, where the sound goes and what a spoken word can do. The [guide to client voice](docs/configuration.md#client-voice) says how it works with a remote gateway, and no longer lists 13 settings that did nothing.
+- The picker in [`/models`](docs/model-roles.md#keys) looks and works like the model picker of a session, with details and with a line that says when rows are hidden. Esc goes back from the models to the providers first; before, it closed the picker. Its bottom lines name the keys that you set.
 
 ## [0.9.8] - 2026-12-14
 

@@ -154,14 +154,22 @@ you see of the advisors in the chat.
 | Esc | Close the page |
 | `?` | List the keys |
 
-In the picker, typing filters the list, Enter chooses, Backspace on an empty filter goes back to
-the providers, Esc cancels, and Ctrl+R refreshes the model list. Providers that are set up come
+The picker looks like the [model picker](terminal-ui.md#model-picker) of a session: the filter on top, then
+the two steps `Provider` and `Model`, the list, the details of the selected row, and two lines of keys. When the
+list is longer than the window, a line such as `Rows 5–20 of 63 · More above · More below` says so.
+
+Typing filters the list, and Enter chooses. Esc goes back from the models to the
+providers, and from there it closes the picker without a change. Backspace on an empty filter goes back to
+the providers too. Ctrl+R refreshes the model list. A choice only changes the form: Hermes gets it
+when you save the section with Ctrl+S.
+
+Providers that are set up come
 first, then the rest. A provider that is not set up is dimmed and marked `not set up`; while it is
-selected, the status line says `not set up: add it under Providers`. Providers sets up the
-profile Talaria is connected to, so on another profile's page the status line says `not set up
+selected, the picker says `not set up: add it under Providers`. Providers sets up the
+profile Talaria is connected to, so on another profile's page it says `not set up
 for this profile: connect to it from /profiles, then add it under Providers`. A stored model missing from the list is
-shown with `(not in the model list)`, never replaced. Esc in the picker opened by adding a Mixture
-of Agents reference removes the empty reference it added.
+shown with `(not in the model list)`, never replaced. When you close the picker that adding a Mixture
+of Agents reference opened, the empty reference it added goes away.
 
 Only one section holds unapplied changes at a time. Changing section, reloading or closing with
 changes pending asks `a` apply, `d` discard, or Esc stay.

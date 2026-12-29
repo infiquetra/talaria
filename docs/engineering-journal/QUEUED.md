@@ -130,25 +130,6 @@ When an administrator pinned it, Talaria says that the connection may not change
 Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
 hooks. M.
 
-### Pickers and themes
-
-#### I-011. "More above" and "more below" in the session picker
-
-The other pickers with the shared frame say when rows are hidden. The session picker does not. S.
-
-#### I-022. Mark the saved default in the model picker
-
-Apart from the model of the session. The data is there; the list does not show it. S.
-
-#### I-013. Reload the selected theme file when it changes
-
-Watch only while a theme file is selected, keep the last good theme when the file is broken, and draw nothing when nothing changed.
-`/theme reload` does it by hand. S.
-
-#### Restyle the model-roles route picker with the shared frame
-
-It is the last model picker with a plain look of its own. Its steps, warnings and saving stay as they are. M.
-
 ### Workflows and swarms
 
 #### I-159. Post the findings of a review on its pull request

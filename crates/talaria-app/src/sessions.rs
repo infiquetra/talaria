@@ -236,6 +236,16 @@ impl SessionService {
         self
     }
 
+    /// Whether this Hermes takes the saved model of a new session.
+    #[must_use]
+    pub fn takes_model(&self) -> bool {
+        self.create_defaults.as_ref().is_none_or(|(_, offered)| {
+            ["model", "provider"]
+                .iter()
+                .all(|key| offered.0.contains(*key))
+        })
+    }
+
     /// Reuse the launch handshake's profile and offered create fields.
     #[must_use]
     pub fn with_create_defaults(mut self, profile: &str, parameters: &[String]) -> Self {

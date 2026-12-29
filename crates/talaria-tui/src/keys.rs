@@ -427,7 +427,9 @@ fn screen_description(name: &str) -> &'static str {
         "route_picker_end" => "Jump to the last provider or model.",
         "route_picker_choose" => "Pick the selected provider, then the selected model.",
         "route_picker_refresh" => "Reload the model list from Hermes.",
-        "route_picker_cancel" => "Close the picker without changing the route.",
+        "route_picker_cancel" => {
+            "Go back to the providers, then close the picker without changing the route."
+        }
         "memory_up" => "Move the selection up.",
         "memory_down" => "Move the selection down.",
         "memory_open" => "Open the selected provider's settings, or edit the selected field.",
@@ -3252,6 +3254,41 @@ impl KeyMap {
                 )
             })
             .collect()
+    }
+
+    /// The two lines of keys below the provider and model picker of the model roles page. An
+    /// action without a key is left out.
+    #[must_use]
+    pub fn route_picker_hints(&self, lists_models: bool) -> Vec<String> {
+        let label = |wanted: RolesKey| {
+            let index = ROUTE_PICKER_BINDINGS
+                .iter()
+                .position(|(action, _, _)| *action == wanted)?;
+            let chords = &self.chords[Binding::RoutePicker(index).index()];
+            chords.first().map(KeyChord::short_label)
+        };
+        let hint = |action, what: &str| label(action).map(|key| format!("{key} {what}"));
+        let moves = match (label(RolesKey::Up), label(RolesKey::Down)) {
+            (Some(up), Some(down)) if up == "↑" && down == "↓" => Some("↑↓ move".to_owned()),
+            (Some(up), Some(down)) => Some(format!("{up}/{down} move")),
+            _ => None,
+        };
+        let leave = if lists_models { "back" } else { "close" };
+        [
+            vec![
+                moves,
+                hint(RolesKey::Enter, "choose"),
+                hint(RolesKey::Escape, leave),
+            ],
+            vec![
+                Some("Type to filter".to_owned()),
+                lists_models.then(|| "Backspace back".to_owned()),
+                hint(RolesKey::Reload, "refresh"),
+            ],
+        ]
+        .into_iter()
+        .map(|line| line.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+        .collect()
     }
 
     /// The label of the first key bound to a settings action that a chooser takes, for a chooser

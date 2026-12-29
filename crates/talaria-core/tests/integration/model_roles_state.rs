@@ -948,3 +948,58 @@ fn the_picker_shows_the_stored_route_while_the_model_list_is_missing() {
     assert!(state.view().picker.is_none());
     assert!(!shown(&state).contains("unapplied"));
 }
+
+/// Escape goes back one step before it closes the picker, and neither changes the route.
+#[test]
+fn escape_leaves_the_picker_one_step_at_a_time() {
+    let mut state = open();
+    state.update(RolesInput::CatalogLoaded(unready_catalog()));
+    state.update(RolesInput::Loaded(Loaded::Info(RolesInfo {
+        model: "alpha".to_owned(),
+        provider: "public".to_owned(),
+        auto_context_length: 0,
+        config_context_length: 0,
+        capabilities: Map::new(),
+    })));
+    let before = shown(&state);
+    let mut effects = state.update(RolesInput::Key(RolesKey::Enter));
+    effects.extend(state.update(RolesInput::Key(RolesKey::Down)));
+    effects.extend(state.update(RolesInput::Key(RolesKey::Enter)));
+    let footer = state.view().footer;
+    assert_eq!(footer.len(), 2, "two lines of keys: {footer:?}");
+    assert!(footer[0].contains("Esc back"), "{footer:?}");
+    effects.extend(state.update(RolesInput::Key(RolesKey::Char('g'))));
+    assert_eq!(state.view().picker.unwrap().provider(), Some("Second"));
+    effects.extend(state.update(RolesInput::Key(RolesKey::Escape)));
+    let picker = state.view().picker.expect("the first step is in front");
+    assert_eq!(picker.provider(), None);
+    assert_eq!(picker.filter, "");
+    let selected = picker.rows.iter().find(|row| row.selected).unwrap();
+    assert_eq!(selected.text, "Second", "the provider that was left");
+    assert!(state.view().footer[0].contains("Esc close"));
+    effects.extend(state.update(RolesInput::Key(RolesKey::Escape)));
+    assert!(state.view().picker.is_none());
+    assert_eq!(shown(&state), before);
+    assert_eq!(effects, Vec::new(), "nothing is asked of Hermes");
+}
+
+/// The list is drawn with its own scroll marks, so it holds every row.
+#[test]
+fn a_long_list_holds_every_row_and_a_shorter_one_keeps_a_selection() {
+    let names: Vec<String> = (0..40).map(|index| format!("model-{index:02}")).collect();
+    let models: Vec<&str> = names.iter().map(String::as_str).collect();
+    let catalog = |models: &[&str]| RouteCatalog {
+        providers: vec![provider("public", "Public", models, true)],
+    };
+    let mut state = open();
+    state.update(RolesInput::CatalogLoaded(catalog(&models)));
+    state.update(RolesInput::Key(RolesKey::Enter));
+    state.update(RolesInput::Key(RolesKey::Enter));
+    state.update(RolesInput::Key(RolesKey::End));
+    assert_eq!(picker_rows(&state), names);
+    state.update(RolesInput::Key(RolesKey::Reload));
+    assert_eq!(picker_status(&state).as_deref(), Some("refreshing..."));
+    state.update(RolesInput::CatalogLoaded(catalog(&models[..3])));
+    let picker = state.view().picker.unwrap();
+    assert_eq!(picker.rows.iter().position(|row| row.selected), Some(2));
+}
