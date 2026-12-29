@@ -397,6 +397,7 @@ speech = []
 done_after_seconds = 20
 fleet_needs_you = "all"
 fleet_finished = "watched"
+when = "always"
 [herdr]
 report_state = true
 allow_hc_slash_commands = true
@@ -545,6 +546,12 @@ least `done_after_seconds`; one that fails is `failed` at once. The alert says o
 path. Hermes doesn't tell whether a `/bg` task succeeded, so it "ended". There is no alert for a process that was stopped, for one that was over when you opened the
 session, and none for an end older than a minute that Talaria only learns of after a reconnect. When Hermes starts a turn to report the end,
 that turn does not alert a second time. Talaria reads the processes of the session in front only; those of others alert when you go back within a minute.
+
+`when = "unfocused"` keeps every bell, notification and spoken alert back while the window with Talaria is in front. The counters and marks go on as before. The default, `"always"`,
+alerts in both cases. Know the risk: if you leave the desk with the window in front, you hear nothing.
+Talaria asks the terminal to report its focus only with this setting, and stops that when it ends, on Ctrl+Z and for an editor. Until the terminal has reported something, alerts
+come as with `"always"`; the same holds after Ctrl+Z or an editor. Many terminals report only the next change. In tmux the reports need `set -g focus-events on` in `tmux.conf`; without it nothing is reported and
+alerts always come. With it, the pane counts: in front means that Talaria's pane is the active one in the window in front.
 
 `[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
 or `off`; auto prefers Herdr. `direction` is `auto`, `right`, or `down`; auto splits right
@@ -1222,6 +1229,7 @@ saved and Ctrl+R still finds them. Any other value is reported at startup and re
 | `done_after_seconds` | integer | 20 | 0–86400 seconds | 20 |
 | `fleet_needs_you` | string | all | see the section above | all |
 | `fleet_finished` | string | watched | see the section above | watched |
+| `when` | string | always | always, unfocused | unfocused |
 
 ### `herdr`
 

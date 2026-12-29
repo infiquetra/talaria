@@ -306,6 +306,15 @@ pub struct HistoryConfig {
     pub up_walk: UpWalk,
 }
 
+/// Whether an alert also comes while the person looks at the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlertWhen {
+    #[default]
+    Always,
+    /// Only while the terminal does not say that its window is in front.
+    Unfocused,
+}
+
 /// Bell, desktop, and spoken notification channels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationsConfig {
@@ -321,6 +330,8 @@ pub struct NotificationsConfig {
     pub fleet_needs_you: FleetScope,
     /// Which background finishes raise an alert. The default is watched rows.
     pub fleet_finished: FleetScope,
+    /// Whether alerts also come while the window is in front. The default is always.
+    pub when: AlertWhen,
 }
 
 /// Herdr seat state reporting and envelope settings.
@@ -485,6 +496,7 @@ impl Default for Config {
                 done_after_seconds: DEFAULT_DONE_AFTER_SECONDS,
                 fleet_needs_you: FleetScope::All,
                 fleet_finished: FleetScope::Watched,
+                when: AlertWhen::Always,
             },
             herdr: HerdrConfig {
                 report_state: true,
@@ -1475,6 +1487,14 @@ fn read_comforts(
                 }
                 match key.as_str() { "bell" => config.notifications.bell=kinds, "desktop" => config.notifications.desktop=kinds, _ => config.notifications.speech=kinds }
             }
+            ("notifications", "when") => match value.as_str() {
+                Some("always") => config.notifications.when = AlertWhen::Always,
+                Some("unfocused") => config.notifications.when = AlertWhen::Unfocused,
+                _ => notices.push(
+                    "[notifications] when must be \"always\" or \"unfocused\"; using \"always\"."
+                        .into(),
+                ),
+            },
             ("notifications", "fleet_needs_you" | "fleet_finished") => {
                 let scope = match value.as_str() {
                     Some("all") => Some(FleetScope::All),

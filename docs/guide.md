@@ -146,7 +146,8 @@ not attach to them. [Other vendors' agents](external-agents.md) has recipes
 and says what each does without asking you.
 
 When a background process or a `/bg` task ends, you get
-[an alert](configuration.md#notifications), as for the end of a turn.
+[an alert](configuration.md#notifications), as for the end of a turn. With
+`[notifications] when = "unfocused"` alerts come only while you look elsewhere.
 
 The status line counts requests that need you. Press Alt+A, shown beside the
 count when space allows, to visit waiting background requests oldest first.

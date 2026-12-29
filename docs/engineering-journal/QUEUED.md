@@ -61,9 +61,9 @@ routes, and Talaria shows none of them. M.
 
 ### Fleet, alerts and worktrees
 
-#### I-058. Alert only while the window is not in front, and open a session in a new Zellij pane
+#### I-058. Open a session in a new Zellij pane
 
-Both off unless chosen. The first needs a terminal that reports its focus; without that it alerts as today. S each.
+Off unless chosen. S.
 
 #### I-151. Worktrees from another branch or a pull request
 

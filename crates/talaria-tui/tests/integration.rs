@@ -310,6 +310,8 @@ mod status_profile_segment;
 mod status_record;
 #[path = "integration/subagent_view.rs"]
 mod subagent_view;
+#[path = "integration/terminal_focus.rs"]
+mod terminal_focus;
 #[path = "integration/theme_builtin.rs"]
 mod theme_builtin;
 #[path = "integration/theme_color.rs"]

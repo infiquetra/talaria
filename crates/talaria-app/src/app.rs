@@ -708,6 +708,10 @@ pub enum TerminalActivity {
 
 /// The terminal side of the loop.
 pub trait Screen: ComposerDeadline + StatusHost {
+    /// The person looks at the window and asked for no alert then.
+    fn is_watched(&self) -> bool {
+        false
+    }
     /// Take the activity associated with the input just handled.
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         None
@@ -21788,6 +21792,7 @@ fn apply<S: Screen>(
         other => other,
     };
     state.attention_at = Instant::now();
+    state.hub.set_silent(screen.is_watched());
     let mut redraw = false;
     state.now_ms = executor.now_ms();
     state.wall_s = std::time::SystemTime::now()

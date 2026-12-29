@@ -75,6 +75,19 @@ get both alerts.
 
 **Revisit when** Hermes sends the end of a process as an event.
 
+### Silence needs a report that the window is in front
+
+**Decision.** With `[notifications] when = "unfocused"` an alert is dropped only when the last thing that the terminal said is that its
+window is in front. Without a report, alerts come. A person who hears one too many has lost nothing; one who hears none can wait for hours.
+
+- **After Ctrl+Z, an editor or a stop** the last report no longer counts. An editor can have its own window, and nothing was
+  reported meanwhile.
+- **A dropped alert leaves the shared limit alone**, so it can't hold back the next one.
+- **The reports are on only with the setting.** They end before another program has the terminal, at the end and in the panic hook, so no
+  `[I` reaches a shell. A process that is killed with signal 9 can't clean up; this holds for every mode.
+
+**The risk stays with the person** and is in the description of the setting: a window can be in front of an empty chair.
+
 ### An end is said when the list says it, and an archive sends two numbers
 
 **Decision.** `/resume` and `/fleet` can end a session and archive a conversation. Both look at the session first

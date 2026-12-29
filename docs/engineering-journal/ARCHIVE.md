@@ -33,6 +33,11 @@ also those of the composer's own steer.
 [By the lists of `[notifications]`](../configuration.md#notifications). The signal was there and nobody took it. The work was in
 [one alert for one end](DECISIONS.md#one-end-of-background-work-gives-one-alert).
 
+### Part of I-058. Alert only while the window is not in front
+
+[`[notifications] when = "unfocused"`](../configuration.md#notifications). Until the terminal says where its window is,
+[alerts come as before](DECISIONS.md#silence-needs-a-report-that-the-window-is-in-front).
+
 ## Outcomes of 2026-12-28
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for the

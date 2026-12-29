@@ -32,7 +32,7 @@ use talaria_app::appearance::{AppearanceView, ThemeFileSession};
 use talaria_app::attachments::{Action as AttachmentAction, LabelStyle};
 use talaria_app::bg::dialog::{DialogEvent, DialogStatus, LaunchSubmit};
 use talaria_app::comforts::{editor, prompt_history::PromptHistory, suspend};
-use talaria_app::config::{self, LoadedConfig};
+use talaria_app::config::{self, AlertWhen, LoadedConfig};
 use talaria_app::connection::OpenConnection;
 use talaria_app::context::ContextBlock;
 use talaria_app::failure::{self, LaunchFailure};
@@ -585,6 +585,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
     terminal_activity: Option<TerminalActivity>,
+    /// Whether the window is in front, as far as the terminal has said it.
+    in_front: Option<bool>,
     released: Arc<AtomicBool>,
     editor_failure: Option<Outcome>,
     /// The draft the external editor was given, to find words that arrived in the meantime.
@@ -7562,6 +7564,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
     }
 
+    fn is_watched(&self) -> bool {
+        self.config.notifications.when == AlertWhen::Unfocused && self.in_front == Some(true)
+    }
+
     fn take_terminal_activity(&mut self) -> Option<TerminalActivity> {
         self.terminal_activity.take()
     }
@@ -7580,6 +7586,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             ScreenInput::Continued | ScreenInput::Resumed(_) => Some(TerminalActivity::Resume),
             _ => None,
         };
+        match &input {
+            ScreenInput::Terminal(Event::FocusGained) => self.in_front = Some(true),
+            ScreenInput::Terminal(Event::FocusLost) => self.in_front = Some(false),
+            // What happened while Talaria was stopped is not known.
+            ScreenInput::Continued => self.in_front = None,
+            _ => {}
+        }
         let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
@@ -9719,6 +9732,8 @@ impl<W: io::Write> TuiScreen<W> {
             input.pause()?;
         }
         self.terminal.release()?;
+        // Another program has the window, and it can be left from there.
+        self.in_front = None;
         if let Some(guard) = &self.guard {
             guard.leave_raw()?;
         }
@@ -10437,6 +10452,9 @@ fn session(
     terminal.set_bracketed_paste_supported(startup_probe.bracketed_paste);
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
+    if config.notifications.when == AlertWhen::Unfocused {
+        terminal.report_focus().map_err(TerminalError::Io)?;
+    }
     terminal.set_inline_theme(inline_canvas, false);
     if config.flight.cast
         && writer
@@ -10523,6 +10541,7 @@ fn session(
         seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
         terminal_activity: None,
+        in_front: None,
         released: Arc::new(AtomicBool::new(false)),
         editor_failure: None,
         editor_draft: None,
@@ -17089,6 +17108,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,
@@ -17673,6 +17693,36 @@ mod tests {
             input(super::ScreenInput::Continued),
             Some(TerminalActivity::Resume)
         ));
+    }
+
+    #[test]
+    fn the_window_counts_as_watched_only_with_the_setting_and_a_report() {
+        use crossterm::event::Event;
+        use talaria_app::app::Screen;
+        use talaria_app::config::AlertWhen;
+
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let state = AppState::new("focus");
+        let input = |screen: &mut TuiScreen<_>, event| {
+            let actions = screen.input(event, &state.view(), Instant::now());
+            assert!(actions.is_empty());
+            assert_eq!(screen.composer.text(), "");
+            screen.is_watched()
+        };
+        let gained = || super::ScreenInput::Terminal(Event::FocusGained);
+        let lost = || super::ScreenInput::Terminal(Event::FocusLost);
+        assert!(!input(&mut screen, gained()), "without the setting");
+        screen.config.notifications.when = AlertWhen::Unfocused;
+        screen.in_front = None;
+        assert!(!screen.is_watched(), "nothing was reported");
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, lost()));
+        assert!(input(&mut screen, gained()));
+        assert!(!input(&mut screen, super::ScreenInput::Continued));
+        assert!(input(&mut screen, gained()));
+        screen.release_terminal().unwrap();
+        assert!(!screen.is_watched(), "another program has the window");
     }
 
     #[test]
@@ -18368,6 +18418,7 @@ mod tests {
             seat_sidecar: None,
             expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_activity: None,
+            in_front: None,
             released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             editor_failure: None,
             editor_draft: None,
