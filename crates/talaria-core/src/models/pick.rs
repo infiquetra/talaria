@@ -2,7 +2,7 @@
 
 use super::browse::{self, RouteFacts, RowFacts};
 use super::picker::*;
-use super::saved::{SavedChange, SavedModels};
+use super::saved::{SavedChange, SavedCheck, SavedModels, StaleReason, check_saved_default};
 use super::text::*;
 use super::{BrowseCounts, BrowseView, Catalog, CatalogKind, DisplayZone, Effort, ListScope};
 use crate::mutation::{Confirmation, Fences, MutationLedger, MutationOutcome, MutationRequest};
@@ -85,6 +85,8 @@ struct Picker {
     details_open: bool,
     details_scroll: usize,
     hints: String,
+    /// The model saved for new sessions, when no row can carry the mark.
+    missing_default: Option<String>,
 }
 
 impl Picker {
@@ -145,10 +147,26 @@ impl Picker {
     }
 }
 
+/// Whether this window's copy of the saved defaults can differ from the file. A new session
+/// reads the file, so the picker has to say what stands there.
+#[derive(Default)]
+struct SavedFile {
+    /// Counts the changes this window made.
+    version: u64,
+    /// The writes that have no answer yet.
+    writes: usize,
+    wants_read: bool,
+    /// The file has to be read again after the next write that succeeds.
+    is_doubtful: bool,
+}
+
 /// The picker, per-session requests, and saved choices for this launch.
 pub struct ModelsState {
     ledger: MutationLedger,
     saved: Result<SavedModels, String>,
+    saved_file: SavedFile,
+    /// Whether this Hermes takes a model when a session is created.
+    has_model_for_new_sessions: bool,
     saved_warned: bool,
     sessions: BTreeMap<String, Session>,
     foreground: Option<String>,
@@ -171,6 +189,29 @@ fn notice(session_id: &str, level: NoticeLevel, text: impl Into<String>) -> Mode
         session_id: session_id.into(),
         level,
         text: text.into(),
+    }
+}
+/// Name the model saved for new sessions when the list does not have it.
+fn missing_default(
+    catalog: &Catalog,
+    provider: &str,
+    model: &str,
+    check: SavedCheck,
+) -> Option<String> {
+    let is_listed = catalog
+        .result
+        .providers
+        .iter()
+        .any(|p| p.slug == provider && p.models.iter().any(|listed| listed == model));
+    let name = catalog.display_name(provider).unwrap_or(provider);
+    match check {
+        SavedCheck::Keep if is_listed => None,
+        SavedCheck::Keep => Some(notice_unlisted_default(model, name)),
+        SavedCheck::DropModelAndProvider(reason) => Some(notice_missing_default(
+            model,
+            name,
+            reason == StaleReason::ProviderNotSetUp,
+        )),
     }
 }
 fn unknown_method(action: &str) -> String {
@@ -226,6 +267,8 @@ impl ModelsState {
         Self {
             ledger: MutationLedger::new(launch_id),
             saved,
+            saved_file: SavedFile::default(),
+            has_model_for_new_sessions: true,
             saved_warned: false,
             sessions: BTreeMap::new(),
             foreground: None,
@@ -274,6 +317,33 @@ impl ModelsState {
                 notice_t21(reason)
             },
         )
+    }
+    /// Hermes says which parameters a new session takes. Without the model, the saved one is not
+    /// used and no row is marked.
+    pub fn set_model_for_new_sessions(&mut self, is_taken: bool) {
+        self.has_model_for_new_sessions = is_taken;
+    }
+    /// Whether the file of saved choices has to be read, with the version to hand back.
+    pub fn take_saved_read(&mut self) -> Option<u64> {
+        std::mem::take(&mut self.saved_file.wants_read).then_some(self.saved_file.version)
+    }
+    /// Take the saved defaults from the file, where another window or an editor may have changed
+    /// them. A copy that is older than a change made here is not used.
+    pub fn adopt_saved(&mut self, version: u64, read: Result<SavedModels, String>) {
+        let file = &mut self.saved_file;
+        if file.writes > 0 {
+            file.is_doubtful = true;
+            return;
+        }
+        if file.version != version {
+            file.wants_read = true;
+            return;
+        }
+        if let Ok(saved) = &mut self.saved {
+            // A file that cannot be read gives new sessions no model either.
+            saved.defaults = read.map(|read| read.defaults).unwrap_or_default();
+            self.rebuild();
+        }
     }
     pub fn set_list_height(&mut self, rows: usize) {
         self.list_height = rows.max(1);
@@ -616,12 +686,23 @@ impl ModelsState {
                 type_name,
                 payload,
             } => self.event(&session_id, &type_name, &payload, &mut effects),
-            ModelsInput::FileSaved => {}
-            ModelsInput::FileFailed { reason } => effects.push(notice(
-                self.foreground.as_deref().unwrap_or(""),
-                NoticeLevel::Error,
-                format!("Could not save model choices: {reason}."),
-            )),
+            ModelsInput::FileSaved => {
+                let file = &mut self.saved_file;
+                file.writes = file.writes.saturating_sub(1);
+                file.wants_read |= std::mem::take(&mut file.is_doubtful);
+            }
+            ModelsInput::FileFailed { reason } => {
+                // The change is not in the file, and the next write tries it again.
+                let file = &mut self.saved_file;
+                file.writes = file.writes.saturating_sub(1);
+                file.wants_read = true;
+                file.is_doubtful = true;
+                effects.push(notice(
+                    self.foreground.as_deref().unwrap_or(""),
+                    NoticeLevel::Error,
+                    format!("Could not save model choices: {reason}."),
+                ));
+            }
         }
         self.rebuild();
         effects
@@ -680,7 +761,9 @@ impl ModelsState {
             details_open: false,
             details_scroll: 0,
             hints: String::new(),
+            missing_default: None,
         });
+        self.saved_file.wants_read = true;
         self.rebuild();
         effects.extend([
             ModelsEffect::OpenOverlay,
@@ -705,8 +788,9 @@ impl ModelsState {
             .map_or(&[][..], |s| s.favourites.as_slice());
         picker.rows.clear();
         picker.facts.clear();
+        picker.missing_default = None;
         if let Some(catalog) = catalog {
-            let result = browse::rows(
+            let mut result = browse::rows(
                 catalog,
                 favourites,
                 self.display_zone,
@@ -717,6 +801,18 @@ impl ModelsState {
                     .as_ref()
                     .map_or(&[][..], |saved| saved.recent(&picker.profile)),
             );
+            if self.has_model_for_new_sessions
+                && let Ok(saved) = &self.saved
+                && let Some(chosen) = saved.defaults.get(&picker.profile)
+                && let (Some(provider), Some(model)) = (&chosen.provider, &chosen.model)
+            {
+                // The same check as before a new session is created.
+                let check = check_saved_default(chosen, Some(&catalog.result));
+                if check == SavedCheck::Keep {
+                    result.mark_new_sessions(provider, model);
+                }
+                picker.missing_default = missing_default(catalog, provider, model, check);
+            }
             picker.rows = result.rows;
             picker.facts = result.facts;
             picker.counts = result.counts;
@@ -780,15 +876,19 @@ impl ModelsState {
         } else if catalog.is_none() && picker.loading {
             Some("Loading models from Hermes…".into())
         } else {
-            picker.feedback.clone().or_else(|| {
-                picker.failed.as_ref().map(|reason| {
-                    if catalog.is_some() {
-                        format!("Showing stale models; {reason}")
-                    } else {
-                        reason.clone()
-                    }
+            picker
+                .feedback
+                .clone()
+                .or_else(|| {
+                    picker.failed.as_ref().map(|reason| {
+                        if catalog.is_some() {
+                            format!("Showing stale models; {reason}")
+                        } else {
+                            reason.clone()
+                        }
+                    })
                 })
-            })
+                .or_else(|| picker.missing_default.clone())
         };
         picker.current = catalog.and_then(|catalog| {
             let model = &catalog.result.model;
@@ -1485,6 +1585,7 @@ impl ModelsState {
             return;
         };
         saved.apply(&change);
+        self.saved_file.version += 1;
         let queued = effects[from..].iter_mut().find_map(|effect| match effect {
             ModelsEffect::SaveFile(snapshot, changes) => Some((snapshot, changes)),
             _ => None,
@@ -1494,7 +1595,10 @@ impl ModelsState {
                 *snapshot = saved.clone();
                 changes.push(change);
             }
-            None => effects.push(ModelsEffect::SaveFile(saved.clone(), vec![change])),
+            None => {
+                self.saved_file.writes += 1;
+                effects.push(ModelsEffect::SaveFile(saved.clone(), vec![change]));
+            }
         }
     }
     fn save_pick(

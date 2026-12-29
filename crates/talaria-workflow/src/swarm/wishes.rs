@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{limits::Raise, notes::Note, shift::Shift};
+use super::{added::Addition, limits::Raise, notes::Note, shift::Shift};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -12,6 +12,7 @@ pub enum Wish {
     Stop(Stop),
     Raise(Raise),
     Shift(Shift),
+    Addition(Addition),
 }
 
 /// End this piece, with what it has done so far.
@@ -30,6 +31,7 @@ impl Wish {
             Self::Stop(stop) => &stop.id,
             Self::Raise(raise) => &raise.id,
             Self::Shift(shift) => &shift.id,
+            Self::Addition(addition) => &addition.id,
         }
     }
 }

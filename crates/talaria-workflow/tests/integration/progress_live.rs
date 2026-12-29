@@ -729,6 +729,10 @@ fn effect_fields(effect: &ProgressEffect) -> (String, i64, String) {
                 (piece.clone(), 0, "step".to_string())
             }
             ControlRequest::Raise { revision, .. } => (revision.clone(), 0, "raise".to_string()),
+            ControlRequest::ListModels => (String::new(), 0, "models".to_string()),
+            ControlRequest::OfferModel(new) | ControlRequest::AddModel { new, .. } => {
+                (new.model.clone(), 0, "model".to_string())
+            }
         },
     }
 }

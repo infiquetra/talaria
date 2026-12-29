@@ -4,6 +4,149 @@
 
 ## 2026-12-28
 
+### An event about the approval mode is a reason to read it, and no answer
+
+This changes the entry of 2026-10-24, [The approvals segment shows only values Hermes confirmed](#2026-10-24--the-approvals-segment-shows-only-values-hermes-confirmed),
+whose "Revisit when" has come true for the profile's mode. Hermes v1.1.1 sends `session.info` with `approval_mode` to each
+open session when the mode has changed, whoever changed it. For the bypass of a session it still sends nothing.
+
+**Decision.** The segment still shows only what a read has confirmed. An event is a reason to read:
+
+1. Only a mode that differs from the last one known is news. Hermes puts the mode into every `session.info` with the facts of a
+   session, several in each turn, so the same mode asks for nothing. There is no timer.
+2. News takes the confirmed mode away at once. Between the event and the answer the segment is empty.
+3. An answer that was asked for before the news does not count, whether it is a value or an error. The mode is read once more, and never
+   with two reads on their way. The same holds when the answer to an own change and the last event name different modes.
+4. An own change is known by what this window asked for: with `/permissions`, `/approvals`, `/config` or `/configure`. The event and
+   the answer come 0 to 12 ms apart in either order, so neither order may decide whose change it is.
+5. A change to `off` from elsewhere gives one line. A read at the end of a turn can find it before the event does. If this gateway has
+   never named a mode in an event, the line waits for the first one that does, so an older gateway stays silent as before.
+6. A refusal that names `approvals.mode` puts the known mode in doubt too, and it is read once.
+
+The code is in [`permissions.rs`](../../crates/talaria-core/src/permissions.rs), and which event counts is in
+[`approval_news.rs`](../../crates/talaria-app/src/app/approval_news.rs).
+
+**Rejected.** Show the word of the event: it can be older than an answer that is already there, and a replay after a reconnect brings old
+ones. Keep the old mode with a mark until the read is done: a mark that is seen for 10 ms teaches nobody anything, and the old mode is
+the one thing that is certainly in doubt. A poll: it would ask for nothing nearly always.
+
+**Known limit.** An administrator can pin the mode while Hermes runs. Hermes sends no event then, so the segment is wrong until the next
+turn ends or somebody tries to change the mode.
+
+**Revisit when.** Hermes sends an event for the bypass of a session or for a pinned mode.
+
+### The cost of a turn is a difference that the token counts prove, or null
+
+**Decision.** Version 3 of the [status command's document](../formats/status-line.md) has the five fields decided on
+[2026-12-22](#version-2-of-the-status-command-input-including-cache-hit-counts), and also allowance, latency and the cost of the last
+turn. That entry left these three out: the first two arrive without a request, and the cost needs one for each finished turn.
+
+`estimated_cost_usd` in a receipt of Hermes v1.1.1 is no cost of a turn. It is the total since the agent was built
+(`gateway/session_controls.py` takes it from the agent). Three turns of 0.106, 0.318 and 0.105 US dollars gave 0.106, 0.424 and 0.529. The
+receipt's own `usage` counts the turn alone, but has no cost. So [`turn_cost.rs`](../../crates/talaria-core/src/session/turn_cost.rs)
+takes one of two:
+
+1. The tokens of the total are those of the turn: the agent is new, and the total is the turn's cost.
+2. The tokens of the total read before, plus those of this turn, are those of the new total: nothing but this turn lies between
+   them, and the difference is its cost.
+
+Everything else is null. That covers a model change, `/compress`, a restart, a missed receipt and calls that Hermes makes between two
+turns. The cost is also null with the status `unknown`, with a negative difference, for a turn that was stopped and for one without
+counted tokens: for those last two Hermes has no complete count. `included` counts only with a difference of zero, because the status speaks of the last call alone.
+
+| Figure | Counts | Null |
+| --- | --- | --- |
+| Cache reads and hit rate | since the agent was built | after a change of provider; the rate also while nothing was read |
+| Context | the conversation as the model last saw it | before the first figure and after a compaction |
+| Allowance | one window that Hermes chooses | none sent, another provider's, or started again |
+| Latency | the mean of whole calls, the last ten at most | after a change of provider |
+| Cost | one turn | unless one of the two rules above holds |
+
+**Whose figures they are.** [`usage_owner.rs`](../../crates/talaria-core/src/session/usage_owner.rs) compares the provider in each reading
+with the one in `session.info`. After a change of provider, and while another one answers in place of the session's own, allowance and
+latency are dropped. This holds for the built-in line too, which showed the old plan until the next turn. Hermes calls every endpoint that
+a person added `custom` in a reading, and by its name in `session.info`, so there the model decides. A snapshot of a session without a
+loaded agent has the allowance of the signed-in Nous account, whatever its provider. It is taken for a session on Nous alone.
+
+**The request.** `prompt.receipt` is asked for once after a turn, in a task of its own, only with a status command. No answer, a refusal
+and an old gateway all leave the cost null, without a notice and without a second try. An answer counts only for its own turn and
+session. When it is late, its total still serves the next difference.
+
+**Rejected.** A total for the session: it would fall back to zero with each new agent. The price of a turn worked out from its tokens:
+Talaria has no price list. Showing the total as it comes: it reads like the turn's cost, and is the wrong one from the second turn on. A
+zero for an unknown cost. Counting a stopped turn by the same rule: Hermes does not count a stream that was cut off, so the
+figure would be too low.
+
+**Consequence.** The first turn after a resume or a reconnect often has no cost. A subagent that ends after its turn adds its cost to the
+next one, because Hermes adds it to the total without tokens. Calls for a title or a summary are in no total of the agent, so they are
+in no turn's cost. The page says both.
+
+**Revisit when.** Hermes puts the cost of the turn into the receipt or into `message.complete`. Then the request can go.
+
+### A key press looks at the theme file, and "default" is the one mark beside a badge
+
+**Decision.** This replaces "File watching remains deferred" from the decision about theme files, and it adds one exception to
+the rule that a row of the model picker has at most one badge.
+
+1. After a key press Talaria looks whether the selected theme file is another version
+   ([`watch.rs`](../../crates/talaria-app/src/theme_file/watch.rs)). It compares time, size, inode and change time for "different", not
+   for "newer", so an older copy counts. The text decides at the end: the same text draws nothing.
+2. A look has a thread of its own, one at a time. It is not in the queue of the `/theme` commands, and no key, command
+   or `/quit` waits for it. Its result is dropped when the selection changed meanwhile.
+3. A file that cannot be used is looked at again after 100 ms before anybody hears of it, because a program that saves can leave it empty or
+   away for a moment. After that there is one notice for this version. `/theme reload` always answers.
+4. The start waits at most two seconds for the theme files.
+5. `default` in the model picker is a tag. It stands after the badge and is the first to give way; then the details say "New sessions start
+   with this model." It stands only where a new session of this profile would take the saved model: the same check decides
+   both, and the file with the choices is read again when the picker opens.
+
+**Rationale.** A timer wakes an idle program, and a watcher needs another library for each system and says nothing on many network
+disks. Somebody who edits a theme comes back with a key press anyway. A runtime waits for its workers at the end, so a look at a dead disk
+on one of them would hold `/quit`; a thread of its own does not. A model can be the current one and the saved one at once, and with one
+badge the more frequent case would hide the other.
+
+**Consequence.** Each key press costs three `open` calls and one `fstat` while a theme file is selected, and nothing with a built-in theme. A file that was
+written less than two seconds before it was read is read again at the next key, because some disks keep whole seconds. A
+file with the name of a selected built-in theme needs `/theme reload`. The session picker counts sessions, and the shared frame
+counts its rows with the headings, as before.
+
+**Rejected.** The word "default" alone in details and notices: a profile can have that name.
+
+**Revisit when.** People keep a theme file open beside Talaria and want to see it without a key press.
+
+### One file decides whether a page may reach the Hermes on this computer
+
+**Decision.** The dashboard routes and the control socket belong to the Hermes on this computer. Talaria has no such way to a
+remote one. Everything the interface does over them goes through one pass, `LocalHermes` in
+[`local_hermes.rs`](../../crates/talaria-app/src/local_hermes.rs):
+
+1. A page asks `AppState::local_hermes` for the pass. It is open for `HostTarget::Local` and for nothing else, so a new kind of
+   target is closed until somebody names it there. A shut pass finds no gateway, gives no ticket and sends nothing.
+2. The target that the person chose decides, not the connection. The pass is also shut while Talaria connects to the remote and
+   after it has lost it.
+3. The pass is asked again for each ticket, and each request needs a new ticket. A change to a remote shuts every pass that was
+   given out before, for good. A page, a retry or a save that comes late reaches nothing.
+4. A test at the end of that file reads the sources of the interface. Code that builds such a client, takes such a ticket or asks
+   the control socket anywhere else fails it, except for a short list with a count and a reason for each entry.
+5. What a page says instead is in [`this_computer.rs`](../../crates/talaria-core/src/this_computer.rs): one sentence with the page,
+   the remote by name, and a way that works.
+
+`/capabilities`, `/mcp`, `/cron` and `/providers` keep the half that goes over the connection of the session. Their services get no
+client for the other half, and the page says in its place why it is missing.
+
+**Rationale.** Each page had found the gateway by itself, from the home folder of Hermes on this computer, and only a few asked for the
+target first. A check in each page would have repaired the pages of today and not the next one. The connection is the wrong thing to
+ask: while a remote is away the screen still shows its session, and a restart or a save would then have gone to this computer.
+
+**Consequence.** An API key for a remote is saved without a check before it: the check is a dashboard route, so the key would go to
+another computer. A skill from the hub is installed on a remote without Talaria's view of its scan. Hermes scans there all the same
+and refuses what its rules forbid. Workflows run on this computer, and the view of a run reads its files; the live events of its
+sessions, which it asked the gateway here for, are left out while a remote is chosen. A plugin on a remote is looked up and updated
+over the connection, but its manifest can't be read there, so Talaria can't name what the new version may do beyond what Hermes asked
+about. A text from the editor of the Learned tab that comes back while a remote is chosen goes to neither Hermes; the tab keeps it.
+
+**Revisit** when the owner decides on [these pages for the remote itself](QUEUED.md#dashboard-pages-for-a-remote-hermes).
+
 ### An edit of a memory finds its own entry again, or none
 
 **Decision.** The tab [Learned](../terminal-ui.md#what-hermes-has-learned) changes an entry only while it has the text that the
@@ -42,6 +185,37 @@ its name alone.
 same place in the list. Keeping an unsent text in a recovery file, as for other editors. Sending again after a lost answer.
 
 **Revisit when.** Hermes takes the expected text or a revision with a write, or gives a memory an id that outlives its text.
+
+### A model is added to a swarm beside its charter, and only by a person
+
+**Decision.** A person can let one role of a working swarm use one more model. This replaces the part of [the decision about a
+swarm without an open model](#a-swarm-without-an-open-model-asks-its-coordinator-first-then-the-person) that rejected it.
+
+1. The approved charter is never changed, in its file, in the journal or in the first line of the board. An addition is an
+   event of its own (`swarm_addition`), and the charter of now is the approved one with the additions applied in order.
+2. The yes is a file in the folder of the run, like a raise. The rules take it at one place between two deliveries, and a
+   resume applies it there again. Its id makes it count once, whoever reads it and however often.
+3. The approval is a hash of the whole charter of now, the limits, the model, its price and the provider's limit of agents. So
+   a raise makes an open question about a model old, and the other way round.
+4. The model comes last in its step. It gets work only by the rules for several models, and no limit goes up.
+5. One event does all that follows from it, in this order: the route is there, an open `no_route` question about that step is
+   withdrawn, and a turn that waits in the queue of a closed provider is given back.
+
+**Rationale.** The charter was fixed because it is what a person approved. That is kept: the person approves the addition in
+the same way, and both stay readable. A changed charter file could not say which part was approved when. The queue has to be
+told, because a role with one model has no turn that is given back: the piece would wait a minute, ask the closed provider
+again and fail beside a model that is open.
+
+**Consequence.** Catalogue, sign-in, price and effort are looked up twice, before the question and after the yes. Hermes calls
+a provider signed out for a moment while it opens a session, so that is asked again before a refusal. The catalogue of Hermes
+1.1 does not say whether a model takes tools; only a mark in the person's own configuration does, so only that is refused. At
+the start the same two findings are a line in the question and refuse nothing.
+
+**Rejected.** A yes that starts a runner when there is none: nothing else that a person leaves for a run does that. Letting
+the coordinator ask for a model: its texts can come from what a worker read. A new step: the ladder decides when work moves
+up, and that is another approval.
+
+**Revisit when.** People want to take a model away again, or change the order.
 
 ### A tool filter is read before and after each save
 
@@ -954,9 +1128,10 @@ limit that ends at night needs nobody. The end of the limit is part of the quest
 at once, and the journal never says that a person decided.
 
 **Rejected.** Asking for every limit: many end within a minute, so five minutes are waited for in silence. Adding a model
-to an open swarm: its charter is what was approved.
+to an open swarm was rejected here too. Since 2026-12-28 [a person can add
+one](#a-model-is-added-to-a-swarm-beside-its-charter-and-only-by-a-person).
 
-**Revisit when.** People ask to change the models of a swarm that is open.
+**Revisit when.** People wait for a limit although another model could do the work.
 
 ### A swarm with an approved charter stays on the commit of its start
 
@@ -1688,6 +1863,9 @@ jobs is not known.
 ## 2026-12-22
 
 ### Version 2 of the status-command input, including cache-hit counts
+
+**Changed on 2026-12-28.** Version 3 also has allowance, latency and the cost of the last turn, which this entry left out. See
+[the newer entry](#the-cost-of-a-turn-is-a-difference-that-the-token-counts-prove-or-null).
 
 **Context.** A status command is a program the operator names under `[status]` in `config.toml`.
 Talaria runs it on a timer and writes one JSON document to its standard input
@@ -8338,6 +8516,10 @@ turn end and reconnect cover the changes Talaria can cause or observe.
 
 **Revisit when.** Hermes publishes an event when either setting changes.
 
+**Changed on 2026-12-28.** It does for the profile's mode, and
+[the event is a reason to read it](#an-event-about-the-approval-mode-is-a-reason-to-read-it-and-no-answer). For the bypass this
+entry stands.
+
 ## 2026-10-24 — `/permissions`, not `/approvals`, and `/cd` refused while a turn runs
 
 **Decision.** For #237, Talaria's local command for the approval settings is `/permissions`
@@ -8550,7 +8732,8 @@ untrusted terminal defaults remain unknown; authored colours are never lifted.
 unknown-key acceptance, background painting in native scrollback and edits to Hermes files.
 They add ambiguity, security exposure or behaviour outside appearance. **Revisit when.** The
 catalogue needs a compatible schema extension, the picker names are finalized, or measured use
-justifies an offline import tool. File watching remains deferred.
+justifies an offline import tool. File watching was deferred here;
+[a key press looks at the file](#a-key-press-looks-at-the-theme-file-and-default-is-the-one-mark-beside-a-badge) since 2026-12-28.
 
 ### Work panel keeps the last finished goal
 

@@ -315,7 +315,16 @@ impl Editor {
                     items.push(commit);
                     items.push(fact("Profile", vec![line(&owner.profile)]));
                 }
-                Setting::KeptBack => items.push(fact("Cost", vec![line(self.cost())])),
+                Setting::KeptBack => {
+                    items.push(fact("Cost", vec![line(self.cost())]));
+                    // Hermes goes on without these, and nobody would see that later.
+                    let misfits = self.gateway.misfits(&self.draft.roles);
+                    let lines: Vec<_> = misfits
+                        .into_iter()
+                        .map(|text| line(format!("{text}.")))
+                        .collect();
+                    items.extend((!lines.is_empty()).then(|| fact("Note", lines)));
+                }
                 _ => {}
             }
         }

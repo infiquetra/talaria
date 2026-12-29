@@ -132,7 +132,7 @@ impl Desk {
                             warnings: self.warnings.clone(),
                         })
                     };
-                    let done = job.run(None, PathBuf::new(), launch).await;
+                    let done = job.run(None, LocalHermes::closed(), launch).await;
                     match launched {
                         None => self.refusals = refused,
                         Some(launch) if refused.is_empty() => self.launches.push(launch),
@@ -290,6 +290,7 @@ impl Desk {
     fn hermes(&mut self, config: &serde_json::Value) {
         let now = SystemTime::now().into();
         let roster = Roster::from_model_options(&options(), "work", now).unwrap();
+        let roster = roster.with_config(config);
         self.hear(Outcome::Start(hermes_fallbacks(config), Some(roster)));
     }
 
@@ -1113,7 +1114,8 @@ async fn nothing_is_lost_when_the_program_ends() {
     let (sender, mut messages) = tokio::sync::mpsc::unbounded_channel();
     for effect in effects {
         if let AppEffect::SwarmCharter(job) = effect {
-            let done = AppMessage::SwarmCharter(job.run(None, PathBuf::new(), no_start).await);
+            let done =
+                AppMessage::SwarmCharter(job.run(None, LocalHermes::closed(), no_start).await);
             sender.send(done).unwrap();
         }
     }
@@ -1199,7 +1201,7 @@ async fn walk(seed: u64) {
             13..18 if !jobs.is_empty() => {
                 let done = jobs
                     .remove(any(jobs.len()))
-                    .run(None, PathBuf::new(), no_start)
+                    .run(None, LocalHermes::closed(), no_start)
                     .await;
                 let done = AppMessage::SwarmCharter(done);
                 ("a job ends".into(), update(&mut desk.state, done))
@@ -1377,6 +1379,33 @@ async fn a_start_takes_two_keys_and_exactly_the_approved_file() {
     assert!(desk.is_closed());
 }
 
+/// Hermes starts such a model without a word, so the approval names what it does not have. Nothing
+/// is refused for it.
+#[tokio::test]
+async fn the_approval_names_what_a_model_does_not_have() {
+    let mut desk = ready().await;
+    let text = desk.file(&format!("{NAME}.charter.json"));
+    let text = text.replace("\"high\"", "\"xhigh\"");
+    std::fs::write(desk.root.path().join("the project/odd.charter.json"), text).unwrap();
+    desk.submit("/swarm odd.charter.json").await;
+    desk.learn();
+    let no_tools = json!({"two": {"small": {"supports_tools": false}}});
+    desk.hermes(&json!({"model_overrides": no_tools}));
+    desk.keys("^a").await;
+    let shown = approval(&desk);
+    let at = shown.iter().position(|row| row.starts_with("Note|"));
+    let at = at.unwrap_or_else(|| panic!("no note: {shown:#?}"));
+    assert_eq!(
+        shown[at..at + 2],
+        [
+            "Note|big on one has no effort xhigh; Hermes sends high.",
+            "|small on two is marked as having no tools.",
+        ]
+    );
+    desk.keys("enter").await;
+    assert_eq!(desk.launches.len(), 1);
+}
+
 /// What the tokens can cost at most is counted from the ceiling and the dearest price.
 #[tokio::test]
 async fn the_cost_is_a_ceiling_or_not_known() {
@@ -1451,7 +1480,7 @@ async fn enter_waits_for_the_commit_and_the_price() {
     let mut gateway = Vec::new();
     for effect in update(&mut desk.state, AppMessage::User(action)) {
         if let AppEffect::SwarmCharter(job) = effect {
-            let done = job.run(None, PathBuf::new(), no_start).await;
+            let done = job.run(None, LocalHermes::closed(), no_start).await;
             gateway.extend(update(&mut desk.state, AppMessage::SwarmCharter(done)));
         }
     }
@@ -1767,7 +1796,7 @@ async fn a_start_is_not_lost_when_the_program_ends() {
                             warnings: vec!["a warning".into()],
                         }
                     };
-                    let done = job.run(None, PathBuf::new(), launch).await;
+                    let done = job.run(None, LocalHermes::closed(), launch).await;
                     sender.send(AppMessage::SwarmCharter(done)).ok();
                 });
             }

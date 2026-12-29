@@ -9,7 +9,10 @@ mod saved;
 mod scale;
 mod text;
 
-pub use browse::{BrowseCounts, BrowseRows, BrowseView, ListScope, RowFacts, rows as browse_rows};
+pub use browse::{
+    BrowseCounts, BrowseRows, BrowseView, ListScope, NEW_SESSIONS_MARK, RowFacts,
+    rows as browse_rows,
+};
 pub use catalog::{
     Catalog, CatalogKind, CatalogMetadata, CatalogRow, DisplayZone, EFFORT_NOT_OFFERED, FilterRow,
     ModelMetadata, filter_row_indexes,

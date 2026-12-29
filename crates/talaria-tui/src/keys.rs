@@ -427,7 +427,9 @@ fn screen_description(name: &str) -> &'static str {
         "route_picker_end" => "Jump to the last provider or model.",
         "route_picker_choose" => "Pick the selected provider, then the selected model.",
         "route_picker_refresh" => "Reload the model list from Hermes.",
-        "route_picker_cancel" => "Close the picker without changing the route.",
+        "route_picker_cancel" => {
+            "Go back to the providers, then close the picker without changing the route."
+        }
         "memory_up" => "Move the selection up.",
         "memory_down" => "Move the selection down.",
         "memory_open" => "Open the selected provider's settings, or edit the selected field.",
@@ -904,6 +906,7 @@ pub enum Action {
     ProgressNote,
     ProgressRaise,
     ProgressStep,
+    ProgressModel,
     StopAgent,
     RestartAgent,
     PauseRun,
@@ -1339,7 +1342,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 245] = [
+    pub const ALL: [Self; 246] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1349,6 +1352,7 @@ impl Action {
         Self::ProgressNote,
         Self::ProgressRaise,
         Self::ProgressStep,
+        Self::ProgressModel,
         Self::StopAgent,
         Self::RestartAgent,
         Self::PauseRun,
@@ -1600,6 +1604,7 @@ impl Action {
             Self::ProgressNote => "workflow_note",
             Self::ProgressRaise => "workflow_raise",
             Self::ProgressStep => "workflow_step",
+            Self::ProgressModel => "workflow_model",
             Self::StopAgent => "workflow_stop_agent",
             Self::RestartAgent => "workflow_restart",
             Self::PauseRun => "workflow_pause",
@@ -1861,6 +1866,9 @@ impl Action {
             }
             Self::ProgressStep => {
                 "Move the selected piece to a stronger or weaker model, from its next turn. It asks first."
+            }
+            Self::ProgressModel => {
+                "Let the workers, the coordinator or the verifier use one more model. It asks first."
             }
             Self::StopAgent => {
                 "Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (talaria workflow resolve)."
@@ -2181,6 +2189,7 @@ impl Action {
             | Self::ProgressNote
             | Self::ProgressRaise
             | Self::ProgressStep
+            | Self::ProgressModel
             | Self::StopAgent
             | Self::RestartAgent
             | Self::PauseRun
@@ -2427,6 +2436,7 @@ impl Action {
             Self::ProgressNote => &["n"],
             Self::ProgressRaise => &["b"],
             Self::ProgressStep => &["m"],
+            Self::ProgressModel => &["u"],
             Self::StopAgent => &["x"],
             Self::RestartAgent => &["r"],
             Self::PauseRun => &["p"],
@@ -3246,6 +3256,41 @@ impl KeyMap {
             .collect()
     }
 
+    /// The two lines of keys below the provider and model picker of the model roles page. An
+    /// action without a key is left out.
+    #[must_use]
+    pub fn route_picker_hints(&self, lists_models: bool) -> Vec<String> {
+        let label = |wanted: RolesKey| {
+            let index = ROUTE_PICKER_BINDINGS
+                .iter()
+                .position(|(action, _, _)| *action == wanted)?;
+            let chords = &self.chords[Binding::RoutePicker(index).index()];
+            chords.first().map(KeyChord::short_label)
+        };
+        let hint = |action, what: &str| label(action).map(|key| format!("{key} {what}"));
+        let moves = match (label(RolesKey::Up), label(RolesKey::Down)) {
+            (Some(up), Some(down)) if up == "↑" && down == "↓" => Some("↑↓ move".to_owned()),
+            (Some(up), Some(down)) => Some(format!("{up}/{down} move")),
+            _ => None,
+        };
+        let leave = if lists_models { "back" } else { "close" };
+        [
+            vec![
+                moves,
+                hint(RolesKey::Enter, "choose"),
+                hint(RolesKey::Escape, leave),
+            ],
+            vec![
+                Some("Type to filter".to_owned()),
+                lists_models.then(|| "Backspace back".to_owned()),
+                hint(RolesKey::Reload, "refresh"),
+            ],
+        ]
+        .into_iter()
+        .map(|line| line.into_iter().flatten().collect::<Vec<_>>().join(" · "))
+        .collect()
+    }
+
     /// The label of the first key bound to a settings action that a chooser takes, for a chooser
     /// hint; `None` when no bound key reaches a chooser.
     #[must_use]
@@ -4008,7 +4053,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 245);
+        assert_eq!(Action::ALL.len(), 246);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -4032,6 +4077,7 @@ mod tests {
                 | Action::ProgressNote
                 | Action::ProgressRaise
                 | Action::ProgressStep
+                | Action::ProgressModel
                 | Action::StopAgent
                 | Action::RestartAgent
                 | Action::PauseRun
@@ -4238,6 +4284,7 @@ mod tests {
                 | Action::ProgressNote
                 | Action::ProgressRaise
                 | Action::ProgressStep
+                | Action::ProgressModel
                 | Action::StopAgent
                 | Action::RestartAgent
                 | Action::PauseRun
@@ -4597,7 +4644,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (401, 401));
+        assert_eq!((listed.len(), distinct.len()), (402, 402));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4778,7 +4825,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 245);
+        assert_eq!(Action::ALL.len(), 246);
     }
 
     #[test]

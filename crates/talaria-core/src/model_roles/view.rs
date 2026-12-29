@@ -1,6 +1,6 @@
 //! Everything the terminal draws, built from the state.
 
-use super::items::{Item, Kind, fit, window};
+use super::items::{Item, Kind, every_row, window};
 use super::state::{
     CatalogState, ChoiceTarget, InputTarget, Link, Mode, ModelRolesState, PickTarget, PickerMode,
     Prompt, SECTIONS, index_of,
@@ -141,10 +141,15 @@ impl ModelRolesState {
             Mode::Review(_) => return vec![text::REVIEW_FOOTER.to_owned()],
             Mode::Input(_) => return vec!["Enter accept  Esc cancel".to_owned()],
             Mode::Choice(_) => return vec!["Up Down choose  Enter accept  Esc cancel".to_owned()],
-            Mode::Picker(_) => {
+            Mode::Picker(picker) => {
+                // The default keys. The screen names the configured ones.
+                let (escape, back) = match picker.step {
+                    PickerStep::Providers => ("Esc close", ""),
+                    PickerStep::Models { .. } => ("Esc back", "Backspace back · "),
+                };
                 return vec![
-                    "Type to filter  Enter choose  Backspace back  Ctrl+R refresh  Esc cancel"
-                        .to_owned(),
+                    format!("↑↓ move · Enter choose · {escape}"),
+                    format!("Type to filter · {back}Ctrl+R refresh"),
                 ];
             }
             Mode::Applying | Mode::Browse => {}
@@ -385,10 +390,8 @@ impl ModelRolesState {
                 },
             })
             .collect();
-        let mut scroll = 0;
-        fit(&mut scroll, picker.cursor, items.len());
         let title = match &picker.step {
-            PickerStep::Providers => "Choose a provider".to_owned(),
+            PickerStep::Providers => text::PROVIDER_STEP.to_owned(),
             PickerStep::Models { provider } => {
                 let name = match &self.catalog {
                     CatalogState::Ready(catalog) => catalog
@@ -397,7 +400,7 @@ impl ModelRolesState {
                         .to_owned(),
                     _ => provider.clone(),
                 };
-                format!("Choose a model - {name}")
+                format!("{}{name}", text::MODEL_STEP)
             }
         };
         let status = if picker.refreshing {
@@ -420,7 +423,7 @@ impl ModelRolesState {
         Some(RoutePickerView {
             title,
             filter: picker.filter.clone(),
-            rows: window(&items, picker.cursor, scroll, true),
+            rows: every_row(&items, picker.cursor),
             status,
         })
     }

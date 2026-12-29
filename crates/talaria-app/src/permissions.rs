@@ -20,6 +20,8 @@ use talaria_core::permissions::{ApprovalMode, CallFailure, PermissionsEffect, Pe
 use talaria_core::settings::FailReason;
 use tokio::sync::OnceCell;
 
+use crate::appearance::gateway_line;
+use crate::local_hermes::LocalHermes;
 use crate::settings::SettingsService;
 
 /// How long one permissions call waits for Hermes.
@@ -34,7 +36,7 @@ const BYPASS_KEY: &str = "yolo";
 /// Runs the permissions reducer's read and write effects.
 pub struct PermissionsService {
     client: Arc<Client>,
-    home: Option<std::path::PathBuf>,
+    local: Option<LocalHermes>,
     settings: OnceCell<Arc<SettingsService>>,
 }
 
@@ -43,13 +45,14 @@ impl PermissionsService {
     pub fn new(client: Arc<Client>) -> PermissionsService {
         PermissionsService {
             client,
-            home: None,
+            local: None,
             settings: OnceCell::new(),
         }
     }
 
-    pub(crate) fn with_home(mut self, home: std::path::PathBuf) -> Self {
-        self.home = Some(home);
+    /// The saved rules are read and written through `local`.
+    pub(crate) fn with_local(mut self, local: LocalHermes) -> Self {
+        self.local = Some(local);
         self
     }
 
@@ -110,8 +113,8 @@ impl PermissionsService {
         let settings = self
             .settings
             .get_or_try_init(|| async {
-                let home = self.home.clone().ok_or(())?;
-                crate::settings::discover_service(home).await.ok_or(())
+                let local = self.local.as_ref().ok_or(())?;
+                crate::settings::discover_service(local).await.ok_or(())
             })
             .await;
         let Ok(settings) = settings else {
@@ -152,11 +155,22 @@ impl PermissionsService {
             CallError::NotConnected | CallError::Encode | CallError::InvalidTimeout => {
                 CallFailure::NotSent
             }
-            CallError::Rpc(rpc) => CallFailure::Refused {
-                reason: rpc.reason.clone().unwrap_or_default(),
-                rpc_code: rpc.code,
-                message: rpc.message.clone(),
-            },
+            CallError::Rpc(rpc) => {
+                let detail = (rpc.reason.as_deref() == Some("permission_denied"))
+                    .then(|| gateway_line(rpc, "detail"))
+                    .flatten();
+                match detail {
+                    Some(detail) => CallFailure::RefusedBecause {
+                        field: gateway_line(rpc, "field"),
+                        detail,
+                    },
+                    None => CallFailure::Refused {
+                        reason: rpc.reason.clone().unwrap_or_default(),
+                        rpc_code: rpc.code,
+                        message: rpc.message.clone(),
+                    },
+                }
+            }
             CallError::BadResult { .. } => CallFailure::Unreadable,
             CallError::TimedOut { .. } | CallError::Unknown { .. } => CallFailure::Unknown,
         }

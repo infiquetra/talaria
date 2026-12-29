@@ -1,17 +1,18 @@
 //! The dashboard's stored child session contains its resolved reasoning setting.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::time::Duration;
 
 use hermes_client::{
-    DiscoverOptions, EnsurePolicy,
     cron_api::encode_component,
     remote::{self, RemoteConfig, RemoteError, TokenStore},
-    rest::{Method, NativeHttpMinter, RequestOpts, RestClient, RestError, RestOptions},
+    rest::{Method, RequestOpts, RestError},
 };
 use serde_json::Value;
 
+use crate::local_hermes::LocalHermes;
+
 pub(crate) enum EffortSource {
-    Local(PathBuf),
+    Local(LocalHermes),
     Remote {
         config: RemoteConfig,
         store: TokenStore,
@@ -32,25 +33,10 @@ pub(super) async fn read_effort(
         return None;
     }
     let local = match source {
-        EffortSource::Local(home) => {
-            let options = DiscoverOptions {
-                ensure: EnsurePolicy::Never,
-                ..Default::default()
-            };
-            let endpoint = Arc::new(hermes_client::discover_with(home, &options).await.ok()?);
-            let profile_id = endpoint.resolve_profile(profile).ok()?;
-            Some(
-                RestClient::new(
-                    endpoint.api_origin(),
-                    Arc::new(NativeHttpMinter::new(
-                        home.clone(),
-                        endpoint.clone(),
-                        profile_id,
-                    )),
-                    RestOptions::default(),
-                )
-                .ok()?,
-            )
+        EffortSource::Local(local) => {
+            let gateway = local.discover().await.ok()?;
+            let profile_id = gateway.endpoint().resolve_profile(profile).ok()?;
+            Some(gateway.rest(profile_id).ok()?)
         }
         EffortSource::Remote { .. } => None,
     };

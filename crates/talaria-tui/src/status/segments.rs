@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use talaria_core::review::{LabelTone, PrLabel};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::document::DocumentFigures;
 use super::{Connection, RunMode, StatusPalette, Tone, TurnState};
 use crate::history::sanitize;
 use crate::live::LiveSection;
@@ -126,6 +127,8 @@ pub struct StatusInputs {
     pub subagents_terminal: u32,
     /// The token counts, when they have been observed.
     pub usage_tokens: Option<TokenUsage>,
+    /// What the status command gets beside the line's own values.
+    pub figures: DocumentFigures,
     /// The approvals segment, when the permissions state shows one (#237).
     pub approvals: Option<ApprovalsSegment>,
     /// The foreground folder's pull-request label, when its branch has one (#245).

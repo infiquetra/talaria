@@ -177,7 +177,7 @@ async fn after_it_was_taken_back_a_swarm_asks_and_a_start_goes_on() {
     for effect in effects {
         match effect {
             AppEffect::SwarmCharter(job) => {
-                let done = job.run(None, PathBuf::new(), no_start).await;
+                let done = job.run(None, LocalHermes::closed(), no_start).await;
                 later.extend(update(&mut desk.state, AppMessage::SwarmCharter(done)));
             }
             other => later.push(other),

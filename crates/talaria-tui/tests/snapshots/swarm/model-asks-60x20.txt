@@ -1,0 +1,20 @@
+┌ Swarm run · one-model ───────────────────────────────────┐
+│◐ Round 1 · 5m00s  0/2 done · 1 working         10.0k/2.0M│
+│[Swarm] Map  Team  Board                   Round ◂ 0 [1] ▸│
+│Look at both.                                             │
+│┌ Swarm ─────────────────────────────────────────────────┐│
+││                                                        ││
+││                    ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                    ││
+││   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱                ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁   ││
+││  ╱    > ✗ wren    ╲▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁╱    ◐ heron     ╲  ││
+│┌ Add a model ───────────────────────────────────────────┐│
+││ Let the workers use qwen4-coder on nous, effort        ││
+││ medium?                                                ││
+││ It gets work only while no model before it is open:    ││
+││ minimax-m3.1-flash on ollama-cloud, effort medium (no  ││
+││ price is listed).                                      ││
+││ It costs $0.40 in and $1.60 out for a million tokens.  ││
+││ The limits stay: 60 turns, with 3 agents at once.      ││
+││ Revision 0123456789ab                                  ││
+│└ y Add it · Esc Back ───────────────────────────────────┘│
+└──────────────────────────────────────────────────────────┘

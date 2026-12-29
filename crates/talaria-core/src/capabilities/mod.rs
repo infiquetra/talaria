@@ -717,6 +717,8 @@ pub enum CapText {
     LookFailed,
     NewerCommit,
     RightsMoveOn,
+    /// The same on a remote, where Talaria can't read them again.
+    RightsMoveOnThere,
     NoSources,
 }
 #[derive(Clone, Debug, Default)]

@@ -5,12 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::SinkExt;
-use hermes_client::gateway_api::{gateway_status, restart_gateway};
-use hermes_client::rest::{NativeHttpMinter, RestClient, RestError, RestOptions};
+use hermes_client::gateway_api::restart_gateway;
+use hermes_client::rest::RestError;
 use hermes_client::{
     CallError, CallOptions, Client, DiscoverOptions, DiscoveryError, Endpoint, EnsurePolicy,
-    GatewayState, ProfileId, Purpose, ReadVerb, Scope, ServerRequestPolicy, connect, control_query,
-    handshake, mint_ticket,
+    GatewayState, ProfileId, ReadVerb, ServerRequestPolicy, connect, handshake,
 };
 use hermes_contract::{methods::legacy, pinned, schemas};
 use serde_json::Value;
@@ -21,16 +20,26 @@ use talaria_core::doctor::{
     WorkSummary, scrub_text,
 };
 
+use crate::local_hermes::LocalHermes;
+
 pub struct DoctorService {
     pub home: PathBuf,
+    local: LocalHermes,
     pub options: DiscoverOptions,
     user_home: Option<PathBuf>,
 }
 
 impl DoctorService {
+    /// The health check of `talaria doctor` in the shell.
     pub fn new(home: PathBuf) -> Self {
+        Self::through(LocalHermes::of_this_computer(home))
+    }
+
+    /// The health check of the interface: `local` is asked again at every step.
+    pub(crate) fn through(local: LocalHermes) -> Self {
         Self {
-            home,
+            home: local.home().to_owned(),
+            local,
             user_home: std::env::var_os("HOME").map(PathBuf::from),
             options: DiscoverOptions {
                 ensure: EnsurePolicy::Never,
@@ -126,7 +135,7 @@ impl DoctorService {
             local_config,
             flight,
         };
-        let result = match control_query(&self.home, ReadVerb::Identify, &self.options).await {
+        let result = match self.local.ask(ReadVerb::Identify, &self.options).await {
             Ok(result) => result,
             Err(error) => {
                 facts.gateway = self.unreachable(&error);
@@ -189,7 +198,7 @@ impl DoctorService {
         if endpoint.resolve_profile(profile).is_err() {
             return ConfigFacts::NotTried;
         }
-        let service = crate::settings::service_for(self.home.clone(), endpoint);
+        let service = crate::settings::service_for(&self.local.gateway(endpoint));
         match crate::settings::config_facts(&service, profile).await {
             ConfigFacts::Unknown { reason } => ConfigFacts::Unknown {
                 reason: self.scrub(&reason),
@@ -254,7 +263,7 @@ impl DoctorService {
 
     async fn attach(
         &self,
-        endpoint: &Endpoint,
+        endpoint: &Arc<Endpoint>,
         profile: &str,
         identify_ms: u64,
     ) -> (AttachFacts, ModelFacts, McpFacts) {
@@ -263,15 +272,8 @@ impl DoctorService {
             return skipped(AttachFacts::NotTried);
         };
         let started = Instant::now();
-        let ticket = match mint_ticket(
-            &self.home,
-            endpoint,
-            &profile_id,
-            Purpose::Interactive,
-            Scope::profile(),
-        )
-        .await
-        {
+        let gateway = self.local.gateway(Arc::clone(endpoint));
+        let ticket = match gateway.ticket(&profile_id).await {
             Ok(ticket) => ticket,
             Err(error) => {
                 return skipped(AttachFacts::Failed {
@@ -369,20 +371,10 @@ impl DoctorService {
         (model, mcp)
     }
 
-    fn rest(&self, endpoint: Arc<Endpoint>, selected: &str) -> Result<RestClient, RestError> {
-        let profile = root_profile(&endpoint, selected).ok_or(RestError::NotLoopback)?;
-        let minter = Arc::new(NativeHttpMinter::new(
-            self.home.clone(),
-            endpoint.clone(),
-            profile,
-        ));
-        RestClient::new(endpoint.api_origin(), minter, RestOptions::default())
-    }
-
     async fn status(&self, endpoint: Arc<Endpoint>, profile: &str) -> StatusFacts {
-        let result = match self.rest(endpoint, profile) {
-            Ok(rest) => gateway_status(&rest).await,
-            Err(error) => Err(error),
+        let result = match root_profile(&endpoint, profile) {
+            Some(root) => self.local.gateway(endpoint).status(root).await,
+            None => Err(RestError::NotLoopback),
         };
         match result {
             Ok(value) if value.is_object() => StatusFacts::Read(self.status_page(&value)),
@@ -423,7 +415,9 @@ impl DoctorService {
             control_timeout: Duration::from_secs(8),
             ensure: EnsurePolicy::Never,
         };
-        let result = control_query(&self.home, ReadVerb::ActiveWork, &options)
+        let result = self
+            .local
+            .ask(ReadVerb::ActiveWork, &options)
             .await
             .map_err(|_| ())?;
         work_summary(&result)
@@ -431,7 +425,9 @@ impl DoctorService {
 
     /// Re-check identity before requesting the already-confirmed restart.
     pub async fn post_restart(&self, old_instance: &str, selected_profile: &str) -> PostResult {
-        let endpoint = match control_query(&self.home, ReadVerb::Identify, &self.options)
+        let endpoint = match self
+            .local
+            .ask(ReadVerb::Identify, &self.options)
             .await
             .and_then(|result| Endpoint::from_identify(&result, &self.home))
         {
@@ -443,7 +439,10 @@ impl DoctorService {
             }
             _ => return PostResult::Changed,
         };
-        let result = match self.rest(endpoint, selected_profile) {
+        let rest = root_profile(&endpoint, selected_profile)
+            .ok_or(RestError::NotLoopback)
+            .and_then(|root| self.local.gateway(endpoint).rest(root));
+        let result = match rest {
             Ok(rest) => restart_gateway(&rest).await,
             Err(error) => Err(error),
         };
@@ -479,7 +478,9 @@ impl DoctorService {
             control_timeout: Duration::from_secs(2),
             ensure: EnsurePolicy::Never,
         };
-        match control_query(&self.home, ReadVerb::Identify, &options)
+        match self
+            .local
+            .ask(ReadVerb::Identify, &options)
             .await
             .and_then(|result| Endpoint::from_identify(&result, &self.home))
         {

@@ -33,7 +33,7 @@ pub struct Raise {
 }
 
 /// `n` with a comma after every three digits.
-fn grouped(n: u64) -> String {
+pub(super) fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let first = digits.len() % 3;
     let mut text = digits[..first].to_owned();

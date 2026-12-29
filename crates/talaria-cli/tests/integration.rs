@@ -10,6 +10,8 @@ mod swarm_story;
 
 #[path = "integration/acp_cmd.rs"]
 mod acp_cmd;
+#[path = "integration/approval_truth.rs"]
+mod approval_truth;
 #[path = "integration/attach_cli.rs"]
 mod attach_cli;
 #[path = "integration/bench_replay.rs"]
@@ -122,6 +124,8 @@ mod usage_cmd;
 mod voice_recording;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
+#[path = "integration/workflow_add_model.rs"]
+mod workflow_add_model;
 #[path = "integration/workflow_authoring.rs"]
 mod workflow_authoring;
 #[path = "integration/workflow_builtins_live.rs"]
@@ -148,6 +152,8 @@ mod workflow_join_search;
 mod workflow_lessons_cli;
 #[path = "integration/workflow_live.rs"]
 mod workflow_live;
+#[path = "integration/workflow_questions.rs"]
+mod workflow_questions;
 #[path = "integration/workflow_skill_cli.rs"]
 mod workflow_skill_cli;
 #[path = "integration/workflow_swarm_resume.rs"]

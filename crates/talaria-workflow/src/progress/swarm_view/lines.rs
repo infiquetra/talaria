@@ -40,6 +40,8 @@ pub enum Kind {
     Raise,
     /// The person moved a piece to another step.
     Shift,
+    /// The person let a role use one more model.
+    Model,
     End,
     /// Something that a later version writes.
     Unknown,
@@ -64,6 +66,7 @@ impl Kind {
             Post::Share { .. } => Self::Share,
             Post::Raise { .. } => Self::Raise,
             Post::Shift { .. } => Self::Shift,
+            Post::Addition { .. } => Self::Model,
             Post::Closed { .. } => Self::End,
             Post::Unknown => Self::Unknown,
         }

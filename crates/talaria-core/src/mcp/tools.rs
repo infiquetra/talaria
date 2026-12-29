@@ -508,7 +508,18 @@ impl Page {
         }
         vec![]
     }
+    /// Whether the switches are out of reach, which the notice then says.
+    fn only_here(state: &mut McpState) -> bool {
+        let Some(remote) = &state.remote else {
+            return false;
+        };
+        state.notice = Some(OnlyHere::ToolSwitches.sentence(remote));
+        true
+    }
     fn switch(&mut self, state: &mut McpState) {
+        if Self::only_here(state) {
+            return;
+        }
         if self.busy() {
             state.notice = Some(self.wait(state));
             return;
@@ -559,6 +570,9 @@ impl Page {
     }
     /// All tools that are shown: off when all of them are on, otherwise on.
     fn switch_all(&mut self, state: &mut McpState) {
+        if Self::only_here(state) {
+            return;
+        }
         if self.busy() {
             state.notice = Some(self.wait(state));
             return;
@@ -598,6 +612,9 @@ impl Page {
     }
 
     fn save(&mut self, state: &mut McpState) -> Vec<McpEffect> {
+        if Self::only_here(state) {
+            return vec![];
+        }
         let reads = matches!(self.step, Step::Confirming { reading: false, .. });
         let refusal = if !state.connected {
             format!("Not connected to Hermes. {STILL_HERE}")
@@ -901,6 +918,13 @@ impl Page {
             ));
         }
         facts.push(filter);
+        if let Some(remote) = &state.remote {
+            let why = OnlyHere::ToolSwitches.sentence(remote);
+            // After a press the notice says it, and once is enough.
+            if state.notice.as_ref() != Some(&why) {
+                facts.push(why);
+            }
+        }
         let oauth = row.summary.auth.as_deref() == Some("oauth");
         let signed_in = row.summary.oauth_tokens_present == Some(true);
         if copies_login_of(state, &self.server) || (oauth && !signed_in) {
@@ -957,7 +981,8 @@ impl Page {
             Step::Checking { .. } => return "Esc cancel".into(),
             _ => {}
         }
-        let free = !self.busy();
+        // The switches are not offered for a remote; the facts say why.
+        let free = !self.busy() && state.remote.is_none();
         let rows = self.rows(state);
         let switches = matches!(rows.get(self.selected), Some(Row::Tool(tool)) if self.base.decider(&tool.name) == Decider::Name);
         if free && switches {
@@ -970,7 +995,7 @@ impl Page {
         }
         if free && state.connected && !self.changes.is_empty() {
             hints.push((k.save.as_deref(), "save"));
-        } else if free && state.connected && state.pending {
+        } else if !self.busy() && state.connected && state.pending {
             hints.push((k.apply.as_deref(), "apply"));
         }
         if free && known && rows.iter().any(|row| matches!(row, Row::Tool(_))) {

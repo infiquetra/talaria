@@ -495,22 +495,22 @@ fn retired_stored_theme_schema_is_gone_and_unlinked() {
 }
 
 #[test]
-fn status_line_page_names_version_3_as_the_next_bump() {
+fn status_line_page_names_version_4_as_the_next_bump() {
     let page = read(&root(), STATUS_LINE);
     assert!(
-        page.lines().any(|line| line == "Version: 2"),
-        "{STATUS_LINE} stays at version 2"
+        page.lines().any(|line| line == "Version: 3"),
+        "{STATUS_LINE} is at version 3"
     );
     let text = unwrapped(&page);
     for sentence in [
-        "do not change without a `version: 3` bump",
+        "do not change without a `version: 4` bump",
         "Accept `version` 2 or higher and ignore fields you do not know",
     ] {
         assert!(text.contains(sentence), "{STATUS_LINE}: {sentence}");
     }
     assert!(
-        !text.contains("without a `version: 2` bump"),
-        "{STATUS_LINE} is at version 2 already"
+        !text.contains("without a `version: 3` bump"),
+        "{STATUS_LINE} is at version 3 already"
     );
 }
 
@@ -607,11 +607,11 @@ fn configuration_guide_counts_the_key_actions_it_lists_and_leaves_out() {
     }
     assert_eq!(
         (total, inline.len(), active.len(), commented.len()),
-        (401, 367, 366, 1)
+        (402, 367, 366, 1)
     );
     assert_eq!(
         (model.len(), elsewhere.len(), single_screen, actions.len()),
-        (9, 25, 147, 245)
+        (9, 26, 147, 246)
     );
 }
 
@@ -1824,7 +1824,7 @@ fn required_statements_are_present() {
         "git show v0.6.5:docs/examples/status_bar_starter.py",
         "TALARIA_STATUS_INTERVAL_SECONDS",
         "formats/status-line.md",
-        "receives a version 2 JSON document",
+        "receives a version 3 JSON document",
         "2 second",
     ] {
         assert!(

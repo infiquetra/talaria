@@ -74,8 +74,8 @@ fg = "$palette.accent"
 bold = true
 ```
 
-Run `/theme use quiet-amber` to try it. Edit the file and run `/theme reload` to see
-changes while the session is open. Set `file = "quiet-amber"` under `[theme]` in
+Run `/theme use quiet-amber` to try it. Save a change to the file, and
+[your next key press shows it](#when-the-file-changes). Set `file = "quiet-amber"` under `[theme]` in
 `~/.talaria/config.toml` to select it at launch. A
 `[theme.profiles."fixture"]` table with `file = "quiet-amber"` selects it for that profile.
 Talaria first tries the profile's saved choice, then its configured theme, then the global
@@ -188,10 +188,29 @@ dark background and uses reverse video for selection. A non-empty `NO_COLOR` or
 `[theme] colors = "none"` removes all
 foreground, background and underline colours while retaining attributes.
 
-An invalid startup file gives one notice and uses the existing appearance. `/theme reload`
-rereads the selected file manually; an invalid reload retains the last good theme. There is no
-file watcher. New cells and chrome use a successful change. Streaming cells finish in their
+New cells and chrome use a successful change. Streaming cells finish in their
 starting theme, and finished native scrollback keeps its colours.
+
+### When the file changes
+
+Save the selected theme file, and Talaria shows the change after your next key press. This also
+works when you come back from an editor or a suspended Talaria. There is no timer and no
+file watcher: Talaria looks at the file only after a key press, reads it only when it is another
+version, and draws only when its text is another one. No key waits for that look.
+
+- A file that Talaria cannot use changes nothing: the last good theme stays, and one notice says what
+  is wrong with this version of the file.
+- When the file is gone, the theme stays too, with one notice. Talaria reads the file again when it is back.
+- A built-in theme has no file, so there is nothing to look at.
+- While the `/theme` selector shows a preview, the preview stays.
+
+`/theme reload` reads the selected file at once and always answers, also about a version that a
+notice has named before. Use it as well after you create a file with the name of a built-in theme
+that is selected.
+
+An invalid file at the start gives one notice, and Talaria uses the look it has without that file. If the
+disk does not answer within two seconds, Talaria starts with its default look and says so. It uses the
+theme as soon as the disk answers.
 
 ## Where the skin comes from
 
@@ -257,7 +276,7 @@ the terminal's background.
   the composer the key or the text; a selector whose list arrives after you have started typing
   stays closed.
 - `/theme use <id>` saves the file choice for this profile. `/theme use` returns to the configured
-  selection. `/theme reload` rereads the active file. When a file is selected, `/theme report` also
+  selection. `/theme reload` rereads the active file at once. When a file is selected, `/theme report` also
   reports its identifier, base, skin participation, per-field sources and warnings. Without a
   selected file, the report keeps its existing five lines.
 

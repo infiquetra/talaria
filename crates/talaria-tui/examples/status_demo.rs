@@ -83,6 +83,7 @@ fn full() -> StatusInputs {
         approvals: None,
         pull_request: None,
         voice: None,
+        figures: Default::default(),
     }
 }
 

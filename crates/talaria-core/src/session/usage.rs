@@ -16,6 +16,13 @@
 //! The prompt cache's end comes from nested `cache_warm_until` or top-level
 //! `prompt_cache_warm_until`, and Hermes's cold-cache frame carries only the latter.
 //!
+//! The average length of a model call comes from top-level `avg_latency_s` of a whole reading, and
+//! from the nested view when the top level has none: Hermes rounds the nested one to a tenth of a
+//! second. A whole reading without one clears it. `message.complete` has only the rounded one, so
+//! there it fills the field only while it is empty.
+//!
+//! Which provider the figures belong to is decided in [`super::usage_owner`], after the merge.
+//!
 //! A create or resume snapshot carries the nested view already decoded, so [`hydrate_usage`]
 //! copies its fields instead of reading JSON.
 
@@ -65,6 +72,7 @@ pub(crate) fn hydrate_usage(usage: &mut Usage, view: &UsageView) {
     keep(&mut usage.context_estimated, view.context_estimated);
     keep(&mut usage.plan_gauge, view.plan_gauge.clone());
     keep(&mut usage.cache_warm_until, view.cache_warm_until);
+    keep(&mut usage.avg_latency_s, view.avg_latency_s);
 }
 
 /// Merge one `session.usage` or `message.complete` payload into `usage`.
@@ -134,6 +142,7 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     }
     merge_cache(usage, payload, include_top_level);
     merge_plan_gauge(usage, payload, include_top_level);
+    merge_latency(usage, payload, include_top_level);
     if let Some(value) = nested["cache_warm_until"].as_f64().or_else(|| {
         include_top_level
             .then(|| payload["prompt_cache_warm_until"].as_f64())
@@ -168,6 +177,21 @@ fn merge_cache(usage: &mut Usage, payload: &Value, include_top_level: bool) {
     let percent = nested["cache_hit_pct"].as_f64();
     if whole || percent.is_some() {
         usage.cache_hit_pct = percent;
+    }
+}
+
+/// The more exact top-level figure first. A whole reading with none clears the stored one, a turn's
+/// end only fills an empty field, and a partial frame changes nothing.
+fn merge_latency(usage: &mut Usage, payload: &Value, include_top_level: bool) {
+    let nested = &payload["usage"];
+    if !nested.is_object() {
+        return;
+    }
+    let rounded = nested["avg_latency_s"].as_f64();
+    if include_top_level {
+        usage.avg_latency_s = payload["avg_latency_s"].as_f64().or(rounded);
+    } else if usage.avg_latency_s.is_none() {
+        usage.avg_latency_s = rounded;
     }
 }
 
@@ -444,6 +468,61 @@ mod tests {
             true,
         );
         assert_eq!(usage.plan_gauge, None);
+    }
+
+    #[test]
+    fn the_latency_is_the_exact_one_and_a_whole_reading_without_one_clears_it() {
+        let mut usage = Usage::default();
+        let mut merge = |payload: serde_json::Value, top: bool| {
+            merge_usage(&mut usage, &payload, top);
+            usage.avg_latency_s
+        };
+        assert_eq!(
+            merge(
+                json!({"usage": {"model": "m", "avg_latency_s": 2.4}}),
+                false
+            ),
+            Some(2.4),
+            "a turn's end is better than nothing"
+        );
+        assert_eq!(
+            merge(
+                json!({"usage": {"model": "m", "avg_latency_s": 2.4}, "avg_latency_s": 2.37}),
+                true
+            ),
+            Some(2.37)
+        );
+        for (payload, top) in [
+            (
+                json!({"usage": {"model": "m", "avg_latency_s": 2.4}}),
+                false,
+            ),
+            (json!({"usage": {"model": "m"}}), false),
+            (json!({"prompt_cache_warm_until": 0.0}), true),
+            (json!({"avg_latency_s": 9.9}), true),
+        ] {
+            assert_eq!(merge(payload.clone(), top), Some(2.37), "{payload} {top}");
+        }
+        assert_eq!(
+            merge(
+                json!({"usage": {"avg_latency_s": 0.0}, "avg_latency_s": 0.0}),
+                true
+            ),
+            Some(0.0),
+            "zero is a reading"
+        );
+        assert_eq!(
+            merge(json!({"usage": {"avg_latency_s": 1.5}}), true),
+            Some(1.5),
+            "a gateway without the top level"
+        );
+        assert_eq!(
+            merge(
+                json!({"usage": {"model": "m"}, "avg_latency_s": null}),
+                true
+            ),
+            None
+        );
     }
 
     #[test]

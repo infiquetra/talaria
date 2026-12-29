@@ -262,6 +262,7 @@ fn limits(facts: &Facts<'_>, text: &mut Text<'_>) {
     text.field("Tokens", &tokens);
     let cost = money(spend, run.money_budget);
     text.field("Cost", cost.strip_prefix("cost ").unwrap_or(&cost));
+    sections::additions(facts, text);
 }
 
 fn earlier_rounds(facts: &Facts<'_>, text: &mut Text<'_>) {
@@ -351,6 +352,7 @@ fn result(facts: &Facts<'_>, piece: &Piece, text: &mut Text<'_>) {
     match &piece.report {
         Some(report) => {
             sections::gave(report.outcome, &report.summary, text);
+            sections::needs_a_model(facts, &piece.id, text);
         }
         None => text.quiet(not_written(facts)),
     }

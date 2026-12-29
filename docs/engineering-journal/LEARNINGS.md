@@ -30,6 +30,103 @@ height and the drawing give the same lines.
 **Generalizable rule.** What a block draws into its own height has to be the whole block. Test that for many contents: draw into exactly
 the height that it asked for, and look for blank rows.
 
+## 2026-12-28 — A value that is known earlier changes what is said about work that began before it
+
+**Evidence.** A stock Hermes v1.1.1 in the lab, a card for `rm -rf build` open, and `hermes config set approvals.mode off` in another
+terminal. The status line said `off` two seconds later, as it should. After the command was denied, its receipt said "You denied this
+command" and below it "Approvals off (profile)", and `/permissions log` listed it as run with approvals off. The case is now
+`a_command_that_began_before_approvals_went_off_does_not_name_them` in `crates/talaria-core/tests/integration/safety_log.rs`.
+
+**Mechanism.** The [reducer](../../crates/talaria-core/src/session/reducer.rs) makes that note when a command ends, from the mode that
+is confirmed at that moment. The mode was only read at the end of a turn before, so it was nearly always the one the command had
+begun with, and nobody had to say so.
+
+**Fix.** A command that began while approvals were confirmed to be on keeps that, and gets no such note at its end.
+
+**Generalizable rule.** When a value starts to change in the middle of something, look at everything that reads it at the end and
+means the beginning.
+
+## 2026-12-28 — The cost in a turn's receipt is the cost of all turns so far
+
+**Evidence.** Three turns against stock Hermes v1.1.1 with a scripted model of a known price. They cost 0.106, 0.318 and 0.105 US dollars.
+The receipts said 0.106, 0.424 and 0.529, and `talaria -p` with a stream of two equal turns prints 0.212 for the second.
+`each_finished_turn_shows_its_own_cost` in `crates/talaria-app/tests/integration/turn_receipts.rs` has three such turns.
+
+**Mechanism.** A receipt has two counts side by side. `usage` belongs to the turn. The tokens and the cost in `result` are read from the agent,
+which adds up since it was built. Both are right in the first turn, so a test with one turn can't tell them apart. After a model
+change or a restart the total starts again, and a difference of two totals is then as wrong as the total.
+
+**Generalizable rule.** Test a figure that a service gives "for this turn" with three turns of different size. Two equal ones can hide a
+total, and one always does.
+
+## 2026-12-28 — A new message draws the screen even when it changed nothing
+
+**Evidence.** A look at the theme file after a key press found the same text and changed nothing. The screen was drawn once more
+all the same: 11 draws where `a_changed_file_shows_after_the_next_key_and_not_before` in
+[`theme_file_watch.rs`](../../crates/talaria-app/tests/integration/theme_file_watch.rs) allows 10. The state was right, so only
+the count of the draws showed it.
+
+**Mechanism.** `update_message` in [`app.rs`](../../crates/talaria-app/src/app.rs) begins with a list of the messages that do not
+draw. Every message that is not in it draws, whatever its handler returns.
+
+**Generalizable rule.** Put a message that can end without a change into that list, return `Redraw` where something did change, and
+count the draws in its test.
+
+## 2026-12-28 — What works on a remote may work only because it asks this computer
+
+**Evidence.** Two stock Hermes v1.1.1 in one room, the second as a saved remote, and a listener before the first. Opening every page
+on the remote sent the first one 50 requests, among them `PUT /api/skills/toggle`, `PUT …/enabled` for a tool server that
+only the second one has, and `POST /api/providers/validate` with a key typed for the second. Closing that way showed what had
+leaned on it: `/providers` could no longer replace the key of a provider that is ready. Hermes names `auth_type` and `key_env`
+only for a provider that is not ready, and the page had taken both from the key list of this computer.
+`a_key_for_the_remote_is_never_checked_here` in
+[`remote_pages.rs`](../../crates/talaria-core/tests/integration/remote_pages.rs) holds it with rows of the real shape. With
+`auth_type` and `key_env` in every row, as a mock would have them, it passes without the repair.
+
+**Mechanism.** The two halves of a page used two connections, and only one followed the person's choice of a host.
+
+**Generalizable rule.** Before you close a wrong way, list what came through it, and test the rest with answers copied from the
+real peer.
+
+## 2026-12-28 — A mark at the end of a row is the first thing that a fixed width cuts
+
+**Evidence.** With a remote chosen, "Gateway health check" was off and gave its reason, but its row in the menu read
+"Gateway health check (disa" at 120 columns and "Ga" at 60. "Next waiting request" and "Talaria settings" had lost the end
+of the mark too, while "Fleet" and the voice entries were whole. `every_entry_that_is_off_carries_its_whole_mark_at_every_width` in
+[`menu_actions.rs`](../../crates/talaria-tui/tests/integration/menu_actions.rs) fails without the fix.
+
+**Mechanism.** A dropdown was 30 columns wide, or less at the right edge of the window. The tests asked for `enabled` and for the
+reason in the data of an entry, and never looked at the row that is drawn.
+
+**Generalizable rule.** Test a mark in the drawn row of every entry and at every width, and let the name give way before the mark.
+
+## 2026-12-28 — Hermes does two things over its web address that it can't do over the connection
+
+**Evidence.** Stock Hermes v1.1.1 over the session socket. `skills.manage` with `search` answers `5024`,
+"'SkillMeta' object has no attribute 'describe'", as soon as it finds a skill, and an empty list when it finds none.
+`model.disconnect` for `openrouter` answers `4005 no credentials found` while the key is in the profile's `.env`, and
+`model.save_key` answers `4002 unknown provider`.
+
+**Mechanism.** The search formats its results with a method that belongs to another class. OpenRouter is not in the table of
+providers that both key methods read. The web routes have their own code for both.
+
+**Generalizable rule.** Two routes to one feature are two features. Try each one in the lab before you offer it.
+
+## 2026-12-28 — A list of suggestions shows a command before it is typed
+
+**Evidence.** `memory_secret_editor_paste_records_character_count_without_text` failed once on a macOS runner: the page of
+`/memory-settings` never opened. On a busy computer 12 of 122 runs failed in the same way, and none of 122 with the fix. The
+screen had the whole command in the draft, an empty line below it, and "Enter added a line (fast input)".
+
+**Mechanism.** The test wrote the command, waited until the screen had its text, and pressed Enter. After `/me` the list of
+suggestions already shows `/memory-settings`, so the wait can end while most letters are still on their way. The Enter then
+arrives behind fast letters, and the [paste detector](../../crates/talaria-tui/src/composer/paste_burst.rs) makes it a line.
+
+**Fix.** `Terminal::type_line` in the [test support](../../crates/talaria-cli/tests/support/mod.rs) waits until the draft itself
+shows the line, which it never does before its last letter was taken, and then for longer than the detector's 120 ms.
+
+**Generalizable rule.** Wait for a text at the one place where only your own input can put it, not anywhere on the screen.
+
 ## 2026-12-28 — Two memories about one subject read more alike than two versions of one
 
 **Evidence.** `a_thousand_edits_against_a_restless_review_touch_only_their_own_entry` in
@@ -58,6 +155,34 @@ column too wide lost its last letter instead of standing out.
 
 **Generalizable rule.** Test a text that wraps by joining its rows again and comparing the letters. A test that only asks whether
 each row fits passes when a cut hides the fault.
+
+## 2026-12-28 — A question without a line break is not on the screen before its answer
+
+**Evidence.** `talaria workflow raise` in a pseudo-terminal: after 20 seconds the terminal had the limits and the revision, and
+not the question. `talaria workflow step` had printed nothing at all. Both appeared once an answer was typed.
+`the_question_of_a_raise_is_there_before_its_answer` in
+[`workflow_questions.rs`](../../crates/talaria-cli/tests/integration/workflow_questions.rs) and the test beside it fail without
+the fix. The older tests read the output after the program had ended, and by then it was complete.
+
+**Mechanism.** Standard output is passed on at each line break. What follows the last one stays in the buffer of the program,
+and reading an answer does not empty it.
+
+**Generalizable rule.** Flush a question before you wait for its answer, and test it in a terminal by what is there before
+the answer.
+
+## 2026-12-28 — A view can have state that nothing in the program fills
+
+**Evidence.** The line "The only model of the workers is closed" was to stand on the screen of a swarm while its provider is
+paused. Its test sent `ProgressInput::SchedulerEvent` and passed. In a real run, with a model that answers 429, the line was
+missing for the whole minute of the pause. Nothing in the program sends that message: the runner prints the events of its
+scheduler, and the screen reads the files of the run, which do not have them.
+
+**Fix.** The journal does have the failed try and the one that waits after it, so the view takes the line from there.
+`a_role_that_waits_for_its_only_model_says_which_key_helps` in
+[`swarm_model.rs`](../../crates/talaria-tui/tests/integration/swarm_model.rs) now builds such a journal.
+
+**Generalizable rule.** Before you build on the state of a view, find who fills it. Let the test start from what the program
+really reads.
 
 ## 2026-12-28 — The list of tool servers hides the person's filter under a pinned one
 

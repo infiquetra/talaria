@@ -45,6 +45,7 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow note | N | Write a note to the swarm. It is read in the next turn of the selected member. | `workflow_note` |
 | Workflow raise | B | Raise the tokens, the money or the turns that the swarm may use. It asks first. | `workflow_raise` |
 | Workflow step | M | Move the selected piece to a stronger or weaker model, from its next turn. It asks first. | `workflow_step` |
+| Workflow model | U | Let the workers, the coordinator or the verifier use one more model. It asks first. | `workflow_model` |
 | Workflow stop agent | X | Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (`talaria workflow resolve`). | `workflow_stop_agent` |
 | Workflow restart | R | Restart the selected item. | `workflow_restart` |
 | Workflow pause | P | Pause or resume the run. | `workflow_pause` |

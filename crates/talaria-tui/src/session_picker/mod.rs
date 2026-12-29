@@ -2,6 +2,7 @@
 
 pub mod draw;
 mod foreign;
+mod window;
 
 use ratatui::layout::Rect;
 use talaria_core::directory::state::PickerState;

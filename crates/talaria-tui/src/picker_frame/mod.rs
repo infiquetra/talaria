@@ -57,6 +57,27 @@ pub struct FrameLabels<'a> {
     pub count: &'a str,
 }
 
+/// What the labels of a frame name, and what its filter can be widened with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LabelKind {
+    /// Views of one list, which Tab changes.
+    Views,
+    /// Steps of one choice.
+    Steps,
+}
+
+/// Draw the shared regions for a choice of several steps. `labels.scope` is the step in front.
+pub fn draw_picker_frame_for_steps(
+    view: &PickerView<'_>,
+    labels: FrameLabels<'_>,
+    area: Rect,
+    buffer: &mut Buffer,
+    views: &ViewStyles,
+) {
+    let labels = Some((labels, LabelKind::Steps));
+    draw_frame(view, labels, area, buffer, Some(views), t::PICKER_TITLE);
+}
+
 /// Draw the shared regions with caller-provided scope and count labels.
 pub fn draw_picker_frame_with_labels(
     view: &PickerView<'_>,
@@ -64,7 +85,8 @@ pub fn draw_picker_frame_with_labels(
     area: Rect,
     buffer: &mut Buffer,
 ) {
-    draw_frame(view, Some(labels), area, buffer, None, t::PICKER_TITLE);
+    let labels = Some((labels, LabelKind::Views));
+    draw_frame(view, labels, area, buffer, None, t::PICKER_TITLE);
 }
 
 /// Draw shared picker regions with caller labels and a provider title.
@@ -75,24 +97,20 @@ pub fn draw_picker_frame_with_labels_and_theme(
     buffer: &mut Buffer,
     views: &ViewStyles,
 ) {
-    draw_frame(
-        view,
-        Some(labels),
-        area,
-        buffer,
-        Some(views),
-        t::PROVIDERS_TITLE,
-    );
+    let labels = Some((labels, LabelKind::Views));
+    draw_frame(view, labels, area, buffer, Some(views), t::PROVIDERS_TITLE);
 }
 
 fn draw_frame(
     view: &PickerView<'_>,
-    labels: Option<FrameLabels<'_>>,
+    labels: Option<(FrameLabels<'_>, LabelKind)>,
     area: Rect,
     buffer: &mut Buffer,
     views: Option<&ViewStyles>,
     title_token: Token,
 ) {
+    let kind = labels.as_ref().map(|(_, kind)| *kind);
+    let labels = labels.map(|(labels, _)| labels);
     let area = area.intersection(buffer.area);
     if area.is_empty() {
         return;
@@ -205,7 +223,11 @@ fn draw_frame(
             "Needs setup",
         ]);
         let mut chips = vec![Span::styled(
-            "View   ",
+            if kind == Some(LabelKind::Steps) {
+                "Step   "
+            } else {
+                "View   "
+            },
             style(views, t::PICKER_ROW_DESCRIPTION, Style::default().dim()),
         )];
         for (index, &label) in scopes.iter().enumerate() {
@@ -264,10 +286,14 @@ fn draw_frame(
         && !view.filter.is_empty()
         && let Some(banner) = view.banner
     {
-        let message = format!(
-            "{banner}\nView: {} · Ctrl+U clears · Tab changes view · Esc clears/closes",
-            labels.scope
-        );
+        let message = if kind == Some(LabelKind::Steps) {
+            banner.to_owned()
+        } else {
+            format!(
+                "{banner}\nView: {} · Ctrl+U clears · Tab changes view · Esc clears/closes",
+                labels.scope
+            )
+        };
         let mut list_view = *view;
         list_view.filter = "";
         list_view.banner = Some(&message);
