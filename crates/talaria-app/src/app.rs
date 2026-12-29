@@ -17139,9 +17139,11 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                     .is_some_and(|fence| fence.is_fenced(&gap.session_id))
             {
                 let owner = session_owner_row(state, &gap.session_id);
+                let mut effects = approval_news::lost(state, &owner.profile);
                 let ticket = state.issue_ticket(owner.clone(), OpKind::Recover { explicit: false });
                 state.recoveries.insert(owner, ticket);
-                vec![AppEffect::Recover(gap)]
+                effects.push(AppEffect::Recover(gap));
+                effects
             } else {
                 Vec::new()
             }
