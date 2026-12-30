@@ -598,9 +598,10 @@ lost sight of the other: a new size stayed unseen, or a key waited for the next 
 1. The program is built with the library's other reader, the feature `use-dev-tty`. It asks again for what it has not read, so neither
    waits. It reads the same terminal, and brings in one small crate that the tests had already.
 2. Each time the reader of keys wakes, it asks the system for the size, which is one call. If that is not the size it saw last, it sends the
-   change itself, and drops the report of the library that can follow, so a change is handled once. This is for a change that brings no
-   signal, such as one while a shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the
-   first look afterwards finds the new size. A size that can't be read changes nothing.
+   change itself. The library can report the same change a moment later. For one second as many of its reports are dropped as there were
+   changes, so each is handled once, also when two come close together. This is for a change that brings no signal, such as one while a
+   shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the first look afterwards finds
+   the new size. A size that can't be read changes nothing.
 3. The wait of 25 milliseconds is ours, on standard input. The library is asked only when something is there to read, for a few looks after
    each of its events, because it can hold more of them, and four times a second for a signal without a new size, with which a terminal asks
    to be drawn again. Left to wait itself, that reader goes round without sleeping for the last part of a millisecond of every wait,

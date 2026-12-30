@@ -39,6 +39,16 @@ find the key, and this later step does not know it.
 **Generalizable rule.** When a program gives back a value that it shortened, look at the file after a rename. The step that restores a value and
 the step that restores how it was written can look for it by different names.
 
+## 2026-12-30 — Two late signals make one size come twice
+
+A test failed once on a busy Linux machine: the reader of keys sent the same new size twice. It sends a new size as soon as it sees it, and
+drops the report of the library that comes after. It remembered only one such report. When the size changed again before the first report was
+read, both reports were still to come, and the second one went through as a wish of the terminal to be drawn again.
+
+**Proof.** 24 copies of the test at once, 6,000 runs: 239 failed before the change, none after it. On one processor none failed in 1,500.
+
+**Rule.** Count what is still to come, and let the count run out. And try a race on several processors: on one it can hide.
+
 ## 2026-12-29 — Hermes allows the text of a hook and lists what it became
 
 **Evidence.** Stock Hermes v1.1.1, its routes called directly with a profile of the lab. `POST /api/ops/hooks` with
