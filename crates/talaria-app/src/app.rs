@@ -13,6 +13,8 @@ pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
 mod folders;
 mod instructions;
+mod meanwhile;
+pub use meanwhile::last_closed_file;
 mod message_times;
 pub(crate) use message_times::latest_stored_ms;
 mod old_conversation;
@@ -926,6 +928,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn seat_reporting(&self) -> bool {
         true
     }
+    /// Where it is kept when Talaria was last closed, to say at the start what finished since.
+    fn last_closed_file(&self) -> Option<PathBuf> {
+        None
+    }
     /// Whether a command of the person's own runs for the status line. The cost of a finished
     /// turn is asked for it alone.
     fn status_command(&self) -> bool {
@@ -1637,6 +1643,8 @@ pub struct AppState {
     fleet_fg_reply: Option<(String, RowKey)>,
     /// The reads of costs for the overlay.
     fleet_costs: Box<fleet_costs::FleetCosts>,
+    /// What finished while Talaria was closed.
+    meanwhile: Box<meanwhile::Meanwhile>,
     /// What the overlay's steer key learned, across openings.
     fleet_steer: Box<fleet_steer::FleetSteer>,
     /// The foreground row whose stop the overlay sent.
@@ -2034,6 +2042,7 @@ impl AppState {
             peek_subagent_key: None,
             fleet_fg_reply: None,
             fleet_costs: Box::default(),
+            meanwhile: Box::default(),
             fleet_steer: Box::default(),
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
@@ -3034,6 +3043,8 @@ pub enum AppMessage {
     },
     /// Costs for the overlay, or the end of the wait before they are read.
     FleetCosts(Option<Vec<ProfileCosts>>),
+    /// A step of the question what finished while Talaria was closed.
+    Meanwhile(Box<meanwhile::Step>),
     /// The answer to words that the overlay handed to the turn in front.
     FleetSteered {
         key: RowKey,
@@ -3492,6 +3503,8 @@ pub enum AppEffect {
     FleetForeground(ForegroundJob),
     /// Read the costs of these profiles for the overlay, or wait a moment for more of them.
     FleetCosts(Option<BTreeSet<String>>),
+    /// Find out what finished while Talaria was closed.
+    Meanwhile(Box<meanwhile::Work>),
     /// Hand words of the overlay to the running turn of the session in front.
     FleetSteer {
         key: RowKey,
@@ -6079,6 +6092,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
                     effects.extend(fleet_costs::look(state));
                 }
+                effects.extend(meanwhile::fleet_changed(state));
             }
             // The hub reads the same notice for the counters, the alerts and the quiet
             // window, whether or not the overlay is open.
@@ -6498,6 +6512,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             },
             Some(ErrorKind::SubmitNotSent),
         ),
+        AppMessage::Meanwhile(step) => meanwhile::arrived(state, *step),
         AppMessage::FleetCosts(None) => fleet_costs::waited(state),
         AppMessage::FleetCosts(Some(answers)) => fleet_costs::answered(state, answers),
         AppMessage::FleetSteered { key, answer } => fleet_steer::answered(state, key, *answer),
@@ -7168,6 +7183,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 })
                 .unwrap_or_else(|| "(untitled)".to_owned());
             if matches!(outcome, PaneOutcome::Opened { .. }) {
+                meanwhile::forget(state, &key);
                 if let Some(sink) = &state.pane_sink {
                     sink.acknowledge(key);
                 } else if let Some(fleet) = &state.fleet_service {
@@ -7237,6 +7253,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.session_id.clone());
     if previous_session.as_ref().map(|(id, _)| id) != foreground.as_ref() {
+        meanwhile::opened(state);
         effects.extend(work_ends::leave(state));
         effects.extend(mcp_input(
             state,
@@ -12901,6 +12918,7 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
         state.home.as_deref(),
     ));
     state.picker = Some(picker);
+    meanwhile::show_in_picker(state);
     old_conversation::picker_opened(state);
     picker_input(
         state,
@@ -13129,6 +13147,7 @@ fn of_host(host: u64, message: AppMessage) -> AppMessage {
 /// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
 fn forget_host_sessions(state: &mut AppState) {
     waiting::leave_host(state);
+    meanwhile::leave_host(state);
     forget_profile_views(state);
     // Another machine's profile of the same name has an approval mode of its own.
     replace_permissions_for_profile(state, state.profile.clone());
@@ -23658,6 +23677,7 @@ fn apply<S: Screen>(
                 let fence = active_reclaim_fence(state);
                 executor.queue_call(client, fence, ticket, effect);
             }
+            AppEffect::Meanwhile(work) => meanwhile::spawn(executor, *work),
             AppEffect::FleetCosts(profiles) => fleet_costs::spawn(executor, state, profiles),
             AppEffect::FleetSteer { key, effect } => {
                 let call = fleet_steer::call(state, &key, effect);
@@ -25616,6 +25636,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         view.take_frame();
     }
     refresh_fleet_warning_count(state);
+    meanwhile::show_in_fleet(state);
     effects.extend(fleet_costs::look(state));
     effects.push(AppEffect::Redraw);
     effects
@@ -26141,6 +26162,7 @@ pub(crate) fn fleet_effect(
             })]
         }
         FleetViewEffect::Acknowledge(key) => {
+            meanwhile::forget(state, &key);
             if is_external_row(state, &key)
                 && let Some(manager) = &state.acp_manager
             {
@@ -27462,6 +27484,7 @@ async fn run_inner<S: Screen>(
                             screen.appearance_changed(&state.appearance.view());
                         }
                         redraw |= apply(&mut state, message, screen, &executor);
+                        meanwhile::begin(&state, screen.last_closed_file(), &executor);
                     }
                     Ok(Err(failure)) => break Ending::Failed(failure),
                     Err(_) => break Ending::Failed(failure::link_failure("the start-up task stopped")),
@@ -27589,6 +27612,8 @@ async fn run_inner<S: Screen>(
         }
     };
 
+    // The time of the end is now. Leaving can still take a while.
+    meanwhile::close(&mut state).await;
     drop(presence);
     state.handoff = None;
     state.hosts.close();

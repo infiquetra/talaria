@@ -1506,6 +1506,43 @@ then. A gateway without this search gets one line, "Messages not searched", and 
 before. A [remote gateway](remote-gateways.md) searches its own conversations in the same way.
 [Privacy](privacy.md#what-you-search-for) says where your words go.
 
+## What finished while Talaria was closed
+
+A session goes on in Hermes when you close Talaria. The next start says in one line what finished
+since:
+
+```text
+· 3 sessions finished while Talaria was closed, 1 of them in this folder
+```
+
+`/resume` marks these sessions with `✓` in front of the title and "finished" after it. In `/fleet`,
+the ones that are still open in Hermes say Done or Failed, with the time from Hermes. A mark goes
+when you open the session, also with a look into it from `/fleet`, when you end or archive it, and
+when Talaria closes. The line comes once and is not repeated at the next start. It never rings.
+
+- **What counts.** A session that was active after you closed Talaria and rests now, in any folder of
+  the profile. On this computer that is every profile that Hermes serves, on a remote gateway the one
+  that you opened.
+- **What does not count.** A session that still works or waits for you, the session that opens now,
+  scheduled jobs, subagents, messaging chats, single questions with `talaria -p`, archived sessions,
+  and sessions that a person ended. A turn that ended in front of you before you closed Talaria does
+  not count either.
+- **"At least 100 sessions".** Talaria reads the newest 100 of each profile, with one question.
+- **Several windows.** Talaria counts as closed when no window is open on that gateway any more. A
+  second window beside the first one says nothing.
+- **All times are from Hermes**, so a wrong clock on your computer changes nothing. The first start
+  only writes the time down. If the [file for it](privacy.md#what-stays-on-disk) is missing, broken or
+  can't be written, Talaria says nothing and marks nothing.
+- **If Talaria is killed**, the time of its start stays. The next start then also counts what
+  finished while it was open.
+- **A session that Hermes has closed meanwhile** is not in `/fleet`, and `/resume` says "finished"
+  for it whether its last turn went well or not.
+- **Without the fleet** (`[fleet] enabled = false`, or a remote gateway), a session that began another
+  turn less than a minute after the one before can count as finished although it works. Hermes says
+  what a session does at most once a minute.
+- **After a change of gateway** inside Talaria the marks go. The time is kept for the gateway that
+  Talaria started with.
+
 ## End or archive a session
 
 A session stays open in Hermes when you leave it, so that it can go on working. Two things take it

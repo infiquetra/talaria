@@ -151,6 +151,17 @@ under `drafts/` and `runs/`. Skip these features to avoid those files.
 [Workflow run folders](workflows/runner.md) and drafts remain after a flight
 purge. Treat them as private.
 
+**When Talaria was last closed.** `last-closed.json` in `~/.talaria/`, or in
+`TALARIA_CONFIG_DIR` if you set it, has, for each
+gateway and profile, the time at which you last closed Talaria, and the ids of the
+session that was in front then. Talaria uses it to
+[say what finished since](terminal-ui.md#what-finished-while-talaria-was-closed).
+It has no titles, texts, paths or addresses: a gateway is a short hash. The empty
+files `last-closed.json.lock` and `last-closed.json.<hash>.open` beside it tell
+several windows apart. Commands such as `talaria -p` don't touch them. Close
+Talaria and remove the files to start anew. To keep Talaria from writing them, make
+`last-closed.json` read-only.
+
 **Remote access.** Hyper and remote files use `~/.talaria/` unless you set
 `TALARIA_CONFIG_DIR`. The file `remotes.toml` stores names, gateway addresses
 and sign-in references. Each `remote-credentials/<name>.<id>/` directory holds

@@ -7097,6 +7097,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     fn status_command(&self) -> bool {
         self.status.is_some()
     }
+    fn last_closed_file(&self) -> Option<std::path::PathBuf> {
+        talaria_app::app::last_closed_file()
+    }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
     }

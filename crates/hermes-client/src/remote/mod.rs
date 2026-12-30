@@ -412,6 +412,27 @@ pub async fn archived_sessions(
     .await
 }
 
+/// The conversations of a profile that were active last, and when the gateway said so.
+pub async fn recent_sessions(
+    cfg: &RemoteConfig,
+    store: &TokenStore,
+    profile: &str,
+) -> Result<(Value, Option<f64>), RemoteError> {
+    let limits = http::Limits {
+        max_body: crate::archived_api::MAX_BODY,
+        deadline: crate::archived_api::DEADLINE,
+        profile: Some(profile),
+    };
+    let (answer, _) =
+        exchange_authenticated(cfg, store, "GET", &crate::recent_api::path(), None, limits).await?;
+    if answer.status == 200 {
+        let date = crate::recent_api::answered_at(&answer.headers);
+        Ok((answer.body, date))
+    } else {
+        Err(RemoteError::Http(answer.status))
+    }
+}
+
 /// The conversations of a profile with these words in their messages, titles or ids.
 pub async fn search_sessions(
     cfg: &RemoteConfig,
@@ -442,12 +463,11 @@ pub(crate) async fn request_authenticated(
     body: Option<Value>,
     limits: http::Limits<'_>,
 ) -> Result<Value, RemoteError> {
-    let (status, result, _) =
-        exchange_authenticated(cfg, store, method, path, body, limits).await?;
-    if status == 200 {
-        Ok(result)
+    let (answer, _) = exchange_authenticated(cfg, store, method, path, body, limits).await?;
+    if answer.status == 200 {
+        Ok(answer.body)
     } else {
-        Err(RemoteError::Http(status))
+        Err(RemoteError::Http(answer.status))
     }
 }
 
@@ -457,7 +477,7 @@ pub async fn patch_profile_display_name(
     store: &TokenStore,
     new_name: &str,
 ) -> Result<String, RegistryError> {
-    let (status, reply, bearer) = exchange_authenticated(
+    let (answer, bearer) = exchange_authenticated(
         config,
         store,
         "PATCH",
@@ -471,6 +491,7 @@ pub async fn patch_profile_display_name(
     )
     .await
     .map_err(RegistryError::Remote)?;
+    let (status, reply) = (answer.status, answer.body);
     if !(200..=299).contains(&status) {
         return Err(profiles_api::registry_refusal(
             status,
@@ -490,21 +511,21 @@ async fn exchange_authenticated(
     path: &str,
     body: Option<Value>,
     limits: http::Limits<'_>,
-) -> Result<(u16, Value, Secret), RemoteError> {
+) -> Result<(http::Answer, Secret), RemoteError> {
     let mut tokens = native_auth::fresh(cfg, store, None).await?;
     for attempt in 0..2 {
-        let (status, result) = http::request_limited(
+        let answer = http::exchange(
             &cfg.base_url,
             path,
             method,
-            Some(&tokens.access),
+            Some(http::Credential::Bearer(&tokens.access)),
             body.clone(),
             None,
             limits,
         )
         .await?;
-        if status != 401 {
-            return Ok((status, result, tokens.access));
+        if answer.status != 401 {
+            return Ok((answer, tokens.access));
         }
         if attempt == 0 {
             tokens = native_auth::refresh_cached(cfg, store, &tokens, None)

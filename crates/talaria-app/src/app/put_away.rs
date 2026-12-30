@@ -54,6 +54,9 @@ pub(super) fn answered(state: &mut AppState, done: Done) -> Vec<AppEffect> {
     let Done { op, order, outcome } = done;
     state.put_away.ops.remove(&op);
     let mut effects = Vec::new();
+    if change(&outcome, order.key.clone()).is_some() {
+        super::meanwhile::forget(state, &order.key);
+    }
     if let Some(fleet) = &state.fleet_service {
         match change(&outcome, order.key.clone()) {
             Some(Change::Ended(key)) => fleet.put_away(key, false),

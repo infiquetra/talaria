@@ -33,6 +33,7 @@ pub mod messaging_api;
 pub mod model_roles_api;
 pub mod profiles_api;
 pub mod providers_api;
+pub mod recent_api;
 pub mod record;
 pub mod redact;
 pub mod remote;

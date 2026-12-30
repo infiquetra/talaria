@@ -12,8 +12,14 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
 [the older part of a session](DECISIONS.md#older-history-is-put-in-only-where-both-parts-are-known-to-meet), for
-[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names) and for
+[words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
+[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### I-036. Mark what finished while Talaria was closed
+
+One line at the start [says how many sessions finished](../terminal-ui.md#what-finished-while-talaria-was-closed), and `/resume` and the
+fleet view mark them until they are opened. The time of the last end is kept for each gateway and profile, by the clock of Hermes.
 
 ### I-088. Choose the provider of a toolset and enter its key
 

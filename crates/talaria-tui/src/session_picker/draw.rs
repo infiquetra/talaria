@@ -78,6 +78,7 @@ pub struct PickerTheme {
     pub(super) row: Style,
     divider: Style,
     running: Style,
+    finished: Style,
     /// A word of the search in a message.
     pub(super) found: Style,
 }
@@ -96,6 +97,7 @@ impl PickerTheme {
             row: Style::new(),
             divider: Style::new().dim(),
             running: Style::new().bold(),
+            finished: Style::new().bold(),
             found: Style::new().bold(),
         }
     }
@@ -119,6 +121,7 @@ impl PickerTheme {
             row: views.style(t::LIST_ROW, base.row),
             divider: views.style(t::LIST_DIVIDER, base.divider),
             running: views.style(t::LIST_RUNNING, base.running),
+            finished: views.style(t::LIST_SUCCESS, base.finished),
             found: views.style(t::PICKER_ROW_MATCH, base.found),
         }
     }
@@ -316,8 +319,10 @@ impl SessionPickerView {
             if chosen && active_views.is_none() {
                 buf.set_style(row, theme.chosen);
             }
+            let has_finished = matches!(line, BodyLine::Row { row, .. } if state.has_finished(row));
             let line = draw_body_line(
                 line,
+                has_finished,
                 &columns,
                 selected_key,
                 foreground.as_ref(),
@@ -335,6 +340,7 @@ impl SessionPickerView {
             draw_details(
                 row,
                 is_found,
+                state.has_finished(row),
                 foreground.as_ref(),
                 now,
                 details,
@@ -694,6 +700,7 @@ fn body_lines<'a>(
 /// The drawn text of one body line.
 fn draw_body_line(
     line: &BodyLine<'_>,
+    has_finished: bool,
     columns: &RowColumns,
     selected: Option<&RowKey>,
     foreground: Option<&RowKey>,
@@ -721,8 +728,17 @@ fn draw_body_line(
         BodyLine::Row { row, is_found } => {
             let is_selected = selected == Some(&row.key);
             let is_foreground = foreground == Some(&row.key);
-            let mark = title_mark(row, *is_found, columns.title);
-            row_line(row, &mark, columns, is_selected, is_foreground, now, theme)
+            let mark = title_mark(row, *is_found, has_finished, columns.title);
+            let glyph = if is_foreground {
+                ("\u{25cf} ", theme.running)
+            } else if row.running {
+                ("\u{25d0} ", theme.running)
+            } else if has_finished {
+                ("\u{2713} ", theme.finished)
+            } else {
+                ("  ", Style::new())
+            };
+            row_line(row, glyph, &mark, columns, is_selected, now, theme)
         }
     }
 }
@@ -730,10 +746,10 @@ fn draw_body_line(
 /// The line of one session row.
 fn row_line(
     row: &DirectoryRow,
+    (glyph, glyph_style): (&'static str, Style),
     mark: &str,
     columns: &RowColumns,
     is_selected: bool,
-    is_foreground: bool,
     now: f64,
     theme: &PickerTheme,
 ) -> Line<'static> {
@@ -747,18 +763,11 @@ fn row_line(
         },
     ));
     spans.push(Span::styled(
-        if is_foreground {
-            "\u{25cf} "
-        } else if row.running {
-            "\u{25d0} "
-        } else {
-            "  "
-        }
-        .to_owned(),
-        if !is_selected && (is_foreground || row.running) {
-            theme.running
-        } else {
+        glyph,
+        if is_selected {
             Style::new()
+        } else {
+            glyph_style
         },
     ));
 
@@ -823,9 +832,9 @@ fn imported_from(row: &DirectoryRow) -> Option<ForeignSource> {
     ForeignSource::of_import(row.source.as_deref()?)
 }
 
-/// What the title does not say: that a conversation is archived, or an import. A copy has the same
-/// title with an addition.
-fn title_mark(row: &DirectoryRow, is_found: bool, width: usize) -> String {
+/// What the title does not say: that a conversation finished while Talaria was closed, is
+/// archived, or an import. A copy has the same title with an addition.
+fn title_mark(row: &DirectoryRow, is_found: bool, has_finished: bool, width: usize) -> String {
     let mut marks = Vec::new();
     if let Some(source) = imported_from(row) {
         marks.extend([
@@ -840,6 +849,9 @@ fn title_mark(row: &DirectoryRow, is_found: bool, width: usize) -> String {
             mark.insert_str(0, archived);
         }
         marks.push(archived.to_owned());
+    }
+    if has_finished {
+        marks.push(" · finished".to_owned());
     }
     marks
         .into_iter()
@@ -869,6 +881,7 @@ fn session_title(row: &DirectoryRow) -> &str {
 fn draw_details(
     row: &DirectoryRow,
     is_found: bool,
+    has_finished: bool,
     foreground: Option<&RowKey>,
     now: f64,
     mut area: Rect,
@@ -933,6 +946,8 @@ fn draw_details(
         "Current session"
     } else if row.running {
         "Running"
+    } else if has_finished {
+        "Finished while Talaria was closed"
     } else {
         match row.origin {
             RowOrigin::Archived => "Archived",
