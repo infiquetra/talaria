@@ -15,7 +15,6 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
-[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
