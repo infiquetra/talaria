@@ -21,6 +21,7 @@ pub fn server_state(row: &ServerRow, _test: Option<&TestOutcome>) -> StateLabel 
         McpRuntimeStatus::Configured | McpRuntimeStatus::Disabled => {
             StateLabel::ConfiguredNotReported
         }
+        McpRuntimeStatus::NotInContract(word) => StateLabel::Said(word),
     }
 }
 pub(super) fn label(state: &McpState, row: &ServerRow, now: Instant) -> String {
@@ -36,6 +37,7 @@ pub(super) fn label(state: &McpState, row: &ServerRow, now: Instant) -> String {
             format!("failed to connect{why}")
         }
         StateLabel::ConfiguredNotReported => "configured · not reported running".into(),
+        StateLabel::Said(word) => word.to_string(),
         StateLabel::Unknown => "status unknown".into(),
     };
     if row.summary.source == hermes_contract::schemas::McpServerSource::Plugin {

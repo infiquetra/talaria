@@ -384,9 +384,12 @@ fn row_line(
     } else {
         String::new()
     };
-    let age = age
-        .filter(|_| row.status == RowStatus::Queued && !row.steering)
-        .map_or_else(String::new, age_text);
+    let age = match &row.status {
+        RowStatus::Queued if !row.steering => age.map_or_else(String::new, age_text),
+        // A state this client does not know, in the word of Hermes.
+        RowStatus::Other(word) => format!(" · {word}"),
+        _ => String::new(),
+    };
     let text = first_line(row);
     let fixed = text_width(prefix) + text_width(&more);
     let room = columns.saturating_sub(fixed + text_width(&text) + text_width(&age));

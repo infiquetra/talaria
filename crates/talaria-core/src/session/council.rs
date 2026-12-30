@@ -217,7 +217,7 @@ impl Council {
         let short = |round: &Round| count(round.answers.values()) < round.asked();
         let partial = self.partial || (self.joined && rounds.iter().any(short));
         let ending = match ended {
-            None => Ending::Unknown,
+            None | Some(super::TurnOutcome::Unknown) => Ending::Unknown,
             Some(super::TurnOutcome::Completed) if self.answered => match self.writer {
                 Writer::Named(name) => Ending::WrittenBy(name),
                 Writer::Another => Ending::WrittenByAnother,

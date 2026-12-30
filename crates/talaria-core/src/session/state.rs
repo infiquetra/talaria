@@ -60,8 +60,10 @@ pub enum TurnState {
 pub enum TurnOutcome {
     /// `complete`, or a missing or null status.
     Completed,
-    /// `error`, or any status string other than the three Hermes sends.
+    /// `error`.
     Failed,
+    /// Hermes said how it ended in a word this client does not know: neither done nor failed.
+    Unknown,
     /// `interrupted`, or a completion while the interrupt latch is set.
     Interrupted,
 }

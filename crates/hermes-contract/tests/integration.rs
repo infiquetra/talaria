@@ -8,6 +8,8 @@ mod hygiene;
 mod methods;
 #[path = "integration/native.rs"]
 mod native;
+#[path = "integration/new_words.rs"]
+mod new_words;
 #[path = "integration/overrides.rs"]
 mod overrides;
 #[path = "integration/pinned.rs"]

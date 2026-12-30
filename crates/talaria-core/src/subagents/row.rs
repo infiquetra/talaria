@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 
+use hermes_contract::word::Word;
+
 /// How a row failed: the `failed`, `error` and `timeout` status words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailKind {
@@ -83,6 +85,9 @@ pub struct SubagentRow {
     pub task_index: i64,
     pub task_count: i64,
     pub state: RowState,
+    /// The status in the word of Hermes, when this client does not know it. `state` then says only
+    /// whether Hermes still lists the child or has ended it.
+    pub said: Option<Word>,
     pub stop_requested: bool,
     pub started_at: Option<f64>,
     pub first_seen_ms: u64,
@@ -139,7 +144,17 @@ pub(super) fn terminal(status: Option<hermes_contract::schemas::SubagentStatus>)
         Some(S::Interrupted) => RowState::Interrupted,
         Some(S::Error) => RowState::Failed(FailKind::Error),
         Some(S::Timeout) => RowState::Failed(FailKind::Timeout),
-        _ => RowState::Failed(FailKind::Failed),
+        // It is over, and nothing says how.
+        Some(S::NotInContract(_)) => RowState::Gone,
+        Some(S::Failed | S::Queued | S::Running) | None => RowState::Failed(FailKind::Failed),
+    }
+}
+
+/// The status, when it is a word this client does not know.
+pub(super) fn said(status: Option<hermes_contract::schemas::SubagentStatus>) -> Option<Word> {
+    match status {
+        Some(hermes_contract::schemas::SubagentStatus::NotInContract(word)) => Some(word),
+        _ => None,
     }
 }
 
@@ -165,6 +180,7 @@ impl SubagentRow {
             task_index: 0,
             task_count: 1,
             state,
+            said: None,
             stop_requested: false,
             started_at: None,
             first_seen_ms: now.mono_ms,

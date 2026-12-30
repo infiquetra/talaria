@@ -220,6 +220,8 @@ pub fn kill_outcome(
             ProcessKillStatus::Error => KillOutcome::Error {
                 text: result.error.unwrap_or_default(),
             },
+            // Whether the process still runs is not known, so the list is read again.
+            ProcessKillStatus::NotInContract(_) => KillOutcome::Failed(CallFailure::Unknown),
         },
         Err(error) => KillOutcome::Failed(call_failure(&error)),
     }

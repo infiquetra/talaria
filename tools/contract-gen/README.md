@@ -44,8 +44,8 @@ are reported separately. The source workspace is never modified.
 Schema preprocessing removes closed-object markers and the keyword exceptions
 listed in `SCHEMA_REMOVALS`. It adds the fields of `SCHEMA_ADDITIONS`, which stock Hermes
 sends but does not declare, and stops when Hermes starts to declare one. The 13 discriminator constants
-become singleton enums without titles. The existing WaitBarrierTarget enum and
-unrelated constants stay intact. Remaining inline string enums with the same
+become singleton enums. No discriminator keeps its title, so each has a type of its own.
+Unrelated constants stay intact. Remaining inline string enums with the same
 title must have the same values. At MessageCompletePayload.text only, a union
 that includes an empty schema is normalized to the equivalent unrestricted
 schema, avoiding typify's flattened scalar representation.
@@ -57,6 +57,15 @@ references include every definition. No method summaries enter generated code.
 `postprocess_schemas_rs` lets the `timestamp` of a stored message (`LENIENT_TIME_STRUCTS`) read as absent
 when it is not a number, through `crate::overrides::deserialize_timestamp`. One bad row would otherwise
 keep the whole session from opening. A missing or reshaped field fails generation.
+
+`read_new_words` lets Talaria read words that the contract does not have. Every word list that Hermes
+sends gains a last variant `NotInContract(Word)` with the word as Hermes sent it. A union whose members a word
+tells apart gains `NotInContract` with the whole value. The compiler then asks for an answer in
+every `match` that names the words. What Talaria sends stays closed. A list that goes both ways has two types: the open
+one keeps the name, the closed one has `Sent` before it. Which way a type goes is read from the parameters and results of
+the contract, so a new list needs no hand-written line.
+`crates/hermes-contract/tests/integration/new_words.rs` puts a new word in every such place of the contract; it finds
+the types through the generated `each_method!`.
 
 `postprocess_schemas_rs` also applies `DEFAULT_KEY_OMISSIONS` to generated
 request parameter structs so unset defaults stay off the wire for older gateways

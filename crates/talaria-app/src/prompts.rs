@@ -456,7 +456,7 @@ impl PromptService {
                 result,
             } => {
                 use hermes_contract::schemas::{
-                    ConnectionRespondParams, Owner, SessionOwner, SessionOwnerType,
+                    ConnectionRespondParams, SentOwner, SessionOwner, SessionOwnerType,
                 };
                 let failed = || Executed {
                     events: Vec::new(),
@@ -471,7 +471,7 @@ impl PromptService {
                 let reply = client
                     .call::<connection_respond::Marker>(ConnectionRespondParams {
                         op_id,
-                        owner: Owner::SessionOwner(SessionOwner {
+                        owner: SentOwner::SessionOwner(SessionOwner {
                             session_id: owner_id,
                             type_: SessionOwnerType::Session,
                         }),
@@ -540,7 +540,19 @@ impl PromptService {
                     notices: Vec::new(),
                 }
             }
-            Ok(_) => {
+            // Whether Hermes took the answer is not known. The question stays open: when Hermes did
+            // take it, it says so on its own, and a second answer changes nothing.
+            Ok(PromptResponseResult {
+                status: PromptResponseResultStatus::NotInContract(word),
+                ..
+            }) => Executed {
+                notices: vec![prompt_notice(&key, with_note(unconfirmed(word), note))],
+                events: vec![Event::AnswerFailed { key }],
+            },
+            Ok(PromptResponseResult {
+                status: PromptResponseResultStatus::AlreadyResolved,
+                ..
+            }) => {
                 self.answered_prompts.insert(key.clone());
                 Executed {
                     notices: vec![prompt_notice(
@@ -598,7 +610,9 @@ impl PromptService {
                 client
                     .call::<approval_respond::Marker>(params)
                     .await
-                    .is_ok()
+                    .is_ok_and(|reply| {
+                        !matches!(reply.status, PromptResponseResultStatus::NotInContract(_))
+                    })
             });
         }
         let confirmed = tokio::time::timeout(wait.min(Duration::from_secs(2)), async {
@@ -618,6 +632,11 @@ impl PromptService {
             }]
         }
     }
+}
+
+/// Said when Hermes answers an answer with a word this client does not know.
+pub(crate) fn unconfirmed(word: hermes_contract::word::Word) -> String {
+    format!("Hermes did not confirm the answer. It said: {word}")
 }
 
 fn approval_params(

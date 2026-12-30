@@ -15,7 +15,7 @@ use hermes_client::{
 };
 use hermes_contract::methods::canonical::{runtime_describe, session_info, session_list};
 use hermes_contract::schemas::{
-    CanonicalListParams, CanonicalSessionInfoParams, RuntimeDescribeParams, Scope as ListScope,
+    CanonicalListParams, CanonicalSessionInfoParams, RuntimeDescribeParams, SentScope as ListScope,
 };
 use serde_json::json;
 

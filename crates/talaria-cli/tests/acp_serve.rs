@@ -3279,6 +3279,43 @@ fn an_editor_is_told_where_a_command_runs_and_why_hermes_asks() {
     }
 }
 
+/// A kind of approval that the contract does not list goes to the person at the editor with its
+/// word and the text of Hermes, and only their choice answers it.
+#[test]
+fn an_editor_is_asked_about_an_approval_of_a_new_kind() {
+    let card = || {
+        json!({
+            "kind": "approval", "approval_kind": "spend", "prompt_id": "paid",
+            "execution_generation": 1, "command": "<video_generate> (start a paid video)",
+            "description": "$1.20 for 8 seconds of video.", "choices": ["once", "deny"],
+            "timeout_s": 60,
+        })
+    };
+    for waiting in [false, true] {
+        let rig = Rig::new();
+        let mut editor = rig.editor(false);
+        let prompts = if waiting { json!([card()]) } else { json!([]) };
+        rig.gateway
+            .push_method_result("session.resume", snapshot_with_waiting(prompts));
+        load(&mut editor, 2);
+        if !waiting {
+            rig.gateway
+                .block_on(rig.gateway.approval_request_with(card()));
+        }
+        let asked = editor.server_request("session/request_permission");
+        let call = &asked["params"]["toolCall"];
+        assert_eq!(call["title"], "$1.20 for 8 seconds of video.");
+        assert_eq!(
+            call["content"][0]["content"]["text"],
+            "Kind of approval: spend"
+        );
+        assert!(rig.gateway.requests("approval.respond").is_empty());
+        select_permission(&mut editor, &asked, "allow_once");
+        rig.assert_decision(0, "paid", "once");
+        editor.disconnect();
+    }
+}
+
 /// Hermes 1.1 asks about several scheduled jobs on one card and refuses an allow that does not
 /// name them. The editor is told the number first, whichever way the card reaches it.
 #[test]

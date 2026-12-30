@@ -284,6 +284,23 @@ async fn note_becomes_submit_event_only_after_resolved() {
     assert!(mock.requests("prompt.submit").is_empty());
 }
 
+/// An answer that Hermes did not confirm is not taken for one: the card opens again.
+#[tokio::test]
+async fn an_answer_with_a_new_status_is_not_taken_for_a_yes() {
+    let (mock, client, _inbound) = MockGateway::start().await;
+    let mut service = PromptService::new(submission_ids());
+    mock.queue_respond_reply(Reply::Status("parked"));
+    let card = key("parked", 1);
+    let executed = service
+        .execute(&client, respond_approval(&card, "once"))
+        .await;
+    assert_eq!(executed.events, vec![Event::AnswerFailed { key: card }]);
+    assert_eq!(
+        only_notice(&executed),
+        "Hermes did not confirm the answer. It said: parked"
+    );
+}
+
 #[tokio::test]
 async fn respond_failures_and_already_resolved() {
     let (mock, client, _inbound) = MockGateway::start().await;

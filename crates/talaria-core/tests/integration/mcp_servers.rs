@@ -167,9 +167,11 @@ fn state_label_precedence() {
     assert!(matches!(server_state(&row, None), StateLabel::Unknown));
     let mut unknown = status["servers"][0].clone();
     unknown["status"] = serde_json::json!("starting_up");
-    row.runtime = serde_json::from_value(unknown).ok();
-    assert!(row.runtime.is_none());
-    assert!(matches!(server_state(&row, None), StateLabel::Unknown));
+    row.runtime = Some(serde_json::from_value(unknown).unwrap());
+    assert!(matches!(
+        server_state(&row, None),
+        StateLabel::Said(word) if word.as_str() == "starting_up"
+    ));
 }
 
 mod additional {

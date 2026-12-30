@@ -217,16 +217,25 @@ fn withdraw_approval(state: &mut SessionState, key: &super::PromptKey) {
     note_left_open(state, key);
 }
 
-pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
-    let key = payload["prompt_id"]
+fn key_of(state: &SessionState, payload: &Value) -> Option<PromptKey> {
+    let (id, generation) = payload["prompt_id"]
         .as_str()
-        .zip(payload["execution_generation"].as_i64())
-        .map(|(id, generation)| PromptKey {
-            session_id: state.session_id.clone(),
-            prompt_id: id.to_owned(),
-            execution_generation: generation,
-        });
-    let Some(key) = key else {
+        .zip(payload["execution_generation"].as_i64())?;
+    Some(PromptKey {
+        session_id: state.session_id.clone(),
+        prompt_id: id.to_owned(),
+        execution_generation: generation,
+    })
+}
+
+/// Whether the event ends a question that is on the screen, whatever kind Hermes gives it.
+pub(crate) fn settles(state: &SessionState, name: &str, payload: &Value) -> bool {
+    name.ends_with(".settled")
+        && key_of(state, payload).is_some_and(|key| state.prompts.contains_key(&key))
+}
+
+pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
+    let Some(key) = key_of(state, payload) else {
         if name.ends_with(".request") {
             state.notice(
                 NoticeKind::Diagnostic,
@@ -274,6 +283,7 @@ pub(crate) fn session(state: &mut SessionState, name: &str, payload: &Value) {
                 description: string(payload, "description"),
                 question: string(payload, "question"),
                 context: super::ApprovalContext::read(
+                    payload.get("approval_kind"),
                     payload.get("why"),
                     payload.get("runs_on"),
                     payload.get("boundary"),

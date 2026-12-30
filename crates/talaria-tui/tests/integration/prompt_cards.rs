@@ -530,6 +530,7 @@ fn approval_on(runs_on: &str, availability: &str) -> PromptCell {
     let device = runs_on == "device";
     PromptCell {
         context: talaria_core::session::ApprovalContext::read(
+            None,
             Some(&serde_json::json!(WHY)),
             Some(&serde_json::json!(runs_on)),
             Some(&serde_json::json!({
@@ -568,6 +569,94 @@ Hermes denies this after 300 s without an answer.
 1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
         "approval with its place and reason",
     );
+}
+
+/// A kind of question that a newer Hermes added after this version of Talaria.
+fn spend() -> PromptCell {
+    PromptCell {
+        context: talaria_core::session::ApprovalContext::read(
+            Some(&serde_json::json!("spend")),
+            Some(&serde_json::json!("Every paid video is asked about.")),
+            None,
+            None,
+        ),
+        command: Some("<video_generate> (start a paid video)".to_owned()),
+        description: Some(
+            "This video costs $1.20 for 8 seconds. You have $4.10 left on your account.".to_owned(),
+        ),
+        choices: owned(&["once", "deny"]),
+        timeout_s: Some(300.0),
+        ..standard_approval()
+    }
+}
+
+#[test]
+fn an_approval_of_a_new_kind_shows_its_word_and_what_it_costs() {
+    let rig = Rig::approval(&spend());
+    assert_snapshot(
+        &rig.stack,
+        60,
+        24,
+        "\
+Approval needed: spend
+  <video_generate> (start a paid video)
+This video costs $1.20 for 8 seconds. You have $4.10 left on
+ your account.
+Hermes: Every paid video is asked about.
+Hermes denies this after 300 s without an answer.
+› 1. Allow once
+  2. Deny
+1-2 answer at once · Enter confirm · Esc deny · Tab note
+Ctrl+C deny and stop",
+        "approval of a new kind",
+    );
+}
+
+/// On a card without room for the price nobody can say yes by accident.
+#[test]
+fn a_new_kind_is_not_allowed_before_its_text_was_on_the_screen() {
+    let full = draw(&Rig::approval(&spend()).stack, 60, 24).len() as u16;
+    let mut seen = [false, false];
+    for rows in 3..=full {
+        let mut rig = Rig::approval(&spend());
+        let screen = draw(&rig.stack, 60, rows).join(" ");
+        let screen = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        let priced =
+            screen.contains("costs $1.20") && screen.contains("$4.10 left on your account");
+        let outcome = rig.press(named(KeyCode::Enter));
+        assert_eq!(
+            matches!(outcome.intent, Some(PromptIntent::Approve { .. })),
+            priced,
+            "{rows} rows: {screen}"
+        );
+        seen[usize::from(priced)] = true;
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+/// A question that is no approval and has no call to answer it still says all that Hermes said.
+#[test]
+fn a_waiting_question_of_a_new_kind_shows_what_hermes_says() {
+    let cell = PromptCell {
+        kind: PromptKind::ServerRequest,
+        command: Some("ballot.request".to_owned()),
+        question: Some("Which colour wins?".to_owned()),
+        description: Some("Everyone votes once.".to_owned()),
+        choices: owned(&["red", "blue"]),
+        ..standard_approval()
+    };
+    let mut rig = Rig::approval(&cell);
+    let rows = rig.rows();
+    for text in [
+        "ballot.request",
+        "Which colour wins?",
+        "Everyone votes once.",
+        "red",
+        "blue",
+    ] {
+        assert!(has_row_containing(&rows, text), "{text}: {rows:#?}");
+    }
+    assert!(rig.press(named(KeyCode::Enter)).intent.is_none());
 }
 
 /// The computer Hermes runs on is the ordinary case and goes without saying, but not for a person

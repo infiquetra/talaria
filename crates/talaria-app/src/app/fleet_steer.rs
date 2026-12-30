@@ -59,7 +59,7 @@ pub(super) fn call(
     state: &AppState,
     key: &RowKey,
     effect: Effect,
-) -> Result<SteerCall, SteerAnswer> {
+) -> Result<SteerCall, Box<SteerAnswer>> {
     let client = state
         .service
         .as_ref()
@@ -72,7 +72,7 @@ pub(super) fn call(
             effect,
             state.peek_timeouts.call,
         )),
-        None => Err(SteerAnswer::not_connected()),
+        None => Err(Box::new(SteerAnswer::not_connected())),
     }
 }
 

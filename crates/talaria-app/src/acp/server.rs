@@ -2126,6 +2126,10 @@ impl Bridge {
                     all_or_none(prompt.description, &prompt.jobs).map(Value::from),
                 ),
                 ("question", prompt.question.map(Value::from)),
+                (
+                    "approval_kind",
+                    prompt.context.kind.map(|kind| Value::from(kind.as_str())),
+                ),
                 ("why", prompt.context.why.map(Value::from)),
                 ("runs_on", prompt.context.runs_on.map(Value::from)),
                 (
@@ -4108,15 +4112,22 @@ fn bridge_meta(hermes_session_id: &str, flight_id: Option<&str>) -> Value {
     })
 }
 
-/// Where the command would run and why Hermes asks, for the body of the editor's question.
+/// What the editor's question says besides the command: the kind, when this client does not know it,
+/// where the command would run and why Hermes asks.
 fn permission_context(payload: &Value) -> Option<String> {
     let context = ApprovalContext::read(
+        payload.get("approval_kind"),
         payload.get("why"),
         payload.get("runs_on"),
         payload.get("boundary"),
     );
     let place = context.place(false).map(|place| place.text);
-    let lines: Vec<String> = place.into_iter().chain(context.reason()).collect();
+    let kind = context.kind.map(|kind| format!("Kind of approval: {kind}"));
+    let lines: Vec<String> = kind
+        .into_iter()
+        .chain(place)
+        .chain(context.reason())
+        .collect();
     (!lines.is_empty()).then(|| lines.join("\n\n"))
 }
 

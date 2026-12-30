@@ -79,6 +79,8 @@ pub enum AuthoringEnd {
     Completed,
     Interrupted,
     Failed,
+    /// Hermes said it in a word this client does not know.
+    Unknown,
 }
 
 /// The run the turn started, when Talaria found it.

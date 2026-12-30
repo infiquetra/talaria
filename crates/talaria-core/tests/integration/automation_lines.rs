@@ -226,6 +226,14 @@ fn goal_rows() {
         "a pid barrier names its target"
     );
 
+    // What a newer Hermes waits for is named with its own word.
+    let mut other = goal("active");
+    other["wait_barrier"] = json!({"type": "webhook", "target": "deploy", "reason": "release"});
+    let state = state_with_view(snapshot(other, Value::Null, Value::Null));
+    let rows = automation_rows(&state, NOW);
+    assert_eq!(rows[0].label, "⏳ goal parked");
+    assert!(rows[0].detail.starts_with("on webhook"), "{:?}", rows[0]);
+
     let state = state_with_view(snapshot(goal("done"), Value::Null, Value::Null));
     assert!(
         automation_rows(&state, NOW).is_empty(),

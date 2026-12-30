@@ -96,6 +96,7 @@ pub(crate) fn with_page(
     super::cell::mark_unanswered_reasoning(&mut state.cells[..finished]);
     state.turn_start = state.cells.len();
     for prompt in snapshot.prompts {
+        let (mut command, mut question) = (prompt.command, prompt.question);
         let cell = PromptCell {
             id: state.next_id(),
             key: PromptKey {
@@ -106,11 +107,21 @@ pub(crate) fn with_page(
             kind: match prompt.kind {
                 CanonicalPendingPromptKind::Approval => PromptKind::Approval,
                 CanonicalPendingPromptKind::Clarify => PromptKind::Clarify,
+                // Hermes takes an answer only through the call of the kind, and this client has none.
+                CanonicalPendingPromptKind::NotInContract(word) => {
+                    let about = command.replace(format!("{word}.request"));
+                    question = question.or(about);
+                    PromptKind::ServerRequest
+                }
             },
-            command: prompt.command,
+            command,
             description: prompt.description,
-            question: prompt.question,
+            question,
             context: super::ApprovalContext::read(
+                prompt
+                    .approval_kind
+                    .map(|kind| Value::from(kind.to_string()))
+                    .as_ref(),
                 prompt.why.map(Value::from).as_ref(),
                 prompt.runs_on.map(Value::from).as_ref(),
                 prompt.boundary.map(Value::Object).as_ref(),

@@ -104,6 +104,8 @@ pub enum StateLabel {
     Connecting,
     Failed,
     ConfiguredNotReported,
+    /// A state this client does not know, in the word of Hermes.
+    Said(hermes_contract::word::Word),
     Unknown,
 }
 #[derive(Debug)]
@@ -1202,11 +1204,18 @@ fn reloaded(state: &mut McpState, result: Result<ReloadMcpResult, Failure>) -> V
         Ok(reply) => {
             state.write = None;
             state.card = None;
-            state.pending = false;
+            // Only a known word says that they were reloaded.
+            let other = match reply.status {
+                hermes_contract::schemas::ReloadMcpStatus::NotInContract(word) => Some(word),
+                _ => None,
+            };
+            state.pending &= other.is_some();
             let mut text = match reply.session {
+                _ if let Some(word) = other => format!("Hermes answered the reload with: {word}."),
                 Some(hermes_contract::schemas::ReloadMcpSession::Applied) => "MCP servers reloaded. This session's tools change from its next turn.".into(),
                 Some(hermes_contract::schemas::ReloadMcpSession::Unchanged) => "MCP servers reloaded. This session's tools are unchanged.".into(),
                 Some(hermes_contract::schemas::ReloadMcpSession::Busy) => "MCP servers reloaded. This session is busy: its new tools apply after you apply again once the turn ends, or when it is reopened.".into(),
+                Some(hermes_contract::schemas::ReloadMcpSession::NotInContract(word)) => format!("MCP servers reloaded. For this session Hermes says: {word}."),
                 None => format!("MCP servers reloaded for profile {}.",short(&state.profile)),
             };
             if let Some(names) = reply.unavailable.filter(|n| !n.is_empty()) {

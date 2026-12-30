@@ -69,6 +69,19 @@ fn lines_text(lines: &[Line<'_>]) -> String {
         .join("\n")
 }
 
+/// The word stands where a waiting prompt has its age, so the row does not look like one that waits.
+#[test]
+fn a_prompt_in_a_state_that_is_not_known_has_the_word_of_hermes() {
+    let mut held = row("a", "alpha", 1);
+    held.status = RowStatus::Other(serde_json::from_str("\"on_hold\"").expect("a word"));
+    let shown = lines_text(&render_preview(
+        &view(vec![held], None, false, true),
+        60,
+        true,
+    ));
+    assert!(shown.contains("alpha · on_hold"), "{shown}");
+}
+
 fn draw(lines: &[Line<'_>], cols: u16) -> vt100::Parser<TitleGrab> {
     let mut parser = vt100::Parser::new_with_callbacks(30, cols, 0, TitleGrab(String::new()));
     let mut bytes = Vec::new();

@@ -19,6 +19,7 @@ use hermes_contract::canonical_events::SessionInfoFrame;
 use hermes_contract::schemas::{
     CanonicalPendingAdmission, CanonicalPendingAdmissionControlsItem, Status,
 };
+use hermes_contract::word::Word;
 
 use crate::session::{Effect, SessionState};
 
@@ -33,7 +34,7 @@ pub struct AdmissionId(pub String);
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SubmissionId(pub String);
 
-/// Status of one pending row. `terminal` is [`RowStatus::Other`].
+/// Status of one pending row.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RowStatus {
     /// Waiting to run.
@@ -42,8 +43,21 @@ pub enum RowStatus {
     Started,
     /// Lost across a gateway restart.
     Unknown,
-    /// Any other status word, including `terminal`.
-    Other(String),
+    /// Over. It is no longer in the queue.
+    Terminal,
+    /// A word this client does not know. The row stays in sight with the word.
+    Other(Word),
+}
+
+impl RowStatus {
+    /// Whether the row waits, as far as this client can tell. A word it does not know says nothing
+    /// about an end, so such a row counts until Hermes takes it from the list.
+    fn waits(&self) -> bool {
+        match self {
+            Self::Queued | Self::Unknown | Self::Other(_) => true,
+            Self::Started | Self::Terminal => false,
+        }
+    }
 }
 
 /// Which actions the gateway offers for a row. Absent, null, or empty means neither.
@@ -379,8 +393,7 @@ impl QueueState {
             }
         }
         for old in &previous {
-            let counted =
-                !old.steering && matches!(old.status, RowStatus::Queued | RowStatus::Unknown);
+            let counted = !old.steering && old.status.waits();
             if (counted || old.steering)
                 && !self
                     .rows
@@ -536,11 +549,10 @@ impl QueueState {
         self.ledger
             .values()
             .any(|entry| !entry.cell_drawn && carries(&entry.text))
-            || self.rows.iter().any(|row| {
-                !row.steering
-                    && matches!(row.status, RowStatus::Queued | RowStatus::Unknown)
-                    && carries(&row.text)
-            })
+            || self
+                .rows
+                .iter()
+                .any(|row| !row.steering && row.status.waits() && carries(&row.text))
     }
 
     /// True while a routed prompt that named the session model waits to start: it may still be
@@ -551,18 +563,17 @@ impl QueueState {
         self.ledger
             .values()
             .any(|entry| !entry.cell_drawn && names(&entry.text))
-            || self.rows.iter().any(|row| {
-                !row.steering
-                    && matches!(row.status, RowStatus::Queued | RowStatus::Unknown)
-                    && names(&row.text)
-            })
+            || self
+                .rows
+                .iter()
+                .any(|row| !row.steering && row.status.waits() && names(&row.text))
     }
 
     /// Rows that count toward the indicator, in sequence order.
     pub(crate) fn counted(&self) -> impl Iterator<Item = &QueuedRow> {
-        self.rows.iter().filter(|row| {
-            !row.steering && matches!(row.status, RowStatus::Queued | RowStatus::Unknown)
-        })
+        self.rows
+            .iter()
+            .filter(|row| !row.steering && row.status.waits())
     }
 
     pub(crate) fn counted_ids(&self) -> Vec<AdmissionId> {
@@ -689,7 +700,8 @@ impl QueuedRow {
                 Status::Queued => RowStatus::Queued,
                 Status::Started => RowStatus::Started,
                 Status::Unknown => RowStatus::Unknown,
-                Status::Terminal => RowStatus::Other("terminal".to_string()),
+                Status::Terminal => RowStatus::Terminal,
+                Status::NotInContract(word) => RowStatus::Other(word),
             },
             outcome: wire.outcome.clone(),
             controls: Controls {

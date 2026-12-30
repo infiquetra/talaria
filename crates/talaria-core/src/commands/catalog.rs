@@ -145,7 +145,8 @@ fn argument_mode(mode: Option<&hermes_contract::schemas::ArgumentMode>) -> Optio
     mode.map(|mode| match mode {
         Wire::Options => ArgumentMode::Options,
         Wire::Text => ArgumentMode::Text,
-        Wire::Mixed => ArgumentMode::Mixed,
+        // The command takes something, and nothing says that a list has it all.
+        Wire::Mixed | Wire::NotInContract(_) => ArgumentMode::Mixed,
     })
 }
 

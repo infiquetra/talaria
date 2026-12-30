@@ -8,6 +8,7 @@ pub mod generated;
 pub mod method;
 pub mod overrides;
 pub mod pinned;
+pub mod word;
 
 pub use canonical_events::{
     ApprovalRequest, ApprovalSettled, ClarifyRequest, ClarifySettled, SessionReplayGap,

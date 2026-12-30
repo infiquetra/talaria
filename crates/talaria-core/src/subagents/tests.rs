@@ -51,6 +51,22 @@ fn reconciliation_resets_misses_and_replaces_steering_with_unknown() {
     assert_eq!(tree.get("child").unwrap().state, RowState::Gone);
 }
 
+/// The status of a newer Hermes is kept as its word. An end is not taken for a success or a failure.
+#[test]
+fn a_status_that_is_not_known_keeps_its_word() {
+    let mut tree = SubagentTree::new();
+    let listed = |status| list(json!([{"subagent_id": "child", "status": status}]));
+    let word = |tree: &SubagentTree| tree.get("child").unwrap().said.map(|word| word.to_string());
+    tree.reconcile(&listed("on_hold"), clock(0));
+    assert_eq!(word(&tree).as_deref(), Some("on_hold"));
+    assert!(tree.get("child").unwrap().state.is_live());
+    tree.reconcile(&listed("running"), clock(1));
+    assert_eq!(word(&tree), None);
+
+    let status = serde_json::from_value(json!("handed_off")).unwrap();
+    assert_eq!(super::row::terminal(Some(status)), RowState::Gone);
+}
+
 #[test]
 fn list_state_and_tool_changes_refresh_activity_without_idle_poll_resets() {
     let mut tree = SubagentTree::new();
