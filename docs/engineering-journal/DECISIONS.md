@@ -28,6 +28,43 @@ only labels.
 **Limits.** The test knows that a letter does something on the page, not that it does what the words say. A letter that a text names does not
 follow a key that a person has bound anew; `/changes` and `/models` still have such texts.
 
+### A room is followed by its numbers, and every request has a cause
+
+**Decision.** `/rooms` asks Hermes when it opens, when a key asks for something, when a row comes onto the screen, when Hermes says
+`groups.changed`, and when a connection is back. There is no timer that repeats. While the page is closed, or `/fleet` stands over it, a change
+costs nothing; on the way back from `/fleet` the page reads once if something changed. A request that gets no answer is tried again at most five
+times with growing pauses, and then the page says so.
+
+**No message is missing or doubled because the numbers decide.** The events of a room are numbered 1, 2, 3 without a hole. A page of the
+log is taken only if it goes on at the last number that is here; what is here already is passed over. Older messages are read forward in parts and put in
+when they reach the oldest one that is here. A room is another one when its `authority_epoch` or the time it was made is another, or
+when its newest number is lower than the last one here. Then it is read from its start, because nothing that is here belongs to it.
+
+**One read at a time.** A change of an open room reads the state of it, and a page of the log only if the state names a newer number. A change
+that comes during that is kept and read once afterwards. In the list, a change reads the state of the rooms that it names: one small answer,
+also when a room says it every second while an approval waits. The marks of the other rows are read when they are on the screen, three at a time.
+
+**An answer counts only for the request that waits for it.** Each request has a number of its own. A lost connection, another room or a closed page
+takes the number back, so a late answer can't put anything old onto the screen.
+
+**A room is gone only when Hermes says so twice.** `invalid_params` and `permission_denied` are the answers for a disbanded and an unknown room, and
+also for other errors. After one of them Talaria asks for the state once more, disbanded rooms included, and only that answer ends the room.
+
+**The reader's place is a message and a row in it.** Nothing that is put in above or below moves it, and another width keeps the message.
+
+**An approval is not answered in the room.** The session of the member is in the fleet, and Alt+A finds it. A second way to say yes would
+be a second place for the same mistake. The room says who asks and what, and names the way.
+
+**Left out:** which turns began, which tools a turn used, and that a discussion came to rest. They are in the log, and the lines above the messages say the
+same while it matters. An event that Talaria doesn't know is left out too, never shown as it came.
+
+**Rejected.** Reading all rooms for their marks: with a hundred rooms, that is a hundred reads for a screen of twenty. Asking the log
+alone: it says nothing about a turn that runs, waits or was lost.
+
+**Revisit when** `groups.list_all` says what waits in a room, or `groups.changed` says what changed.
+
+## 2026-12-29
+
 ### The page of webhooks says when an address does not answer, and never that it does
 
 **Decision.** The page in `/messaging` shows what `GET /api/webhooks` lists and puts one line above it: whether the webhook part of Hermes

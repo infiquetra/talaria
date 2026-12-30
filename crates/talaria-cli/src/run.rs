@@ -205,6 +205,8 @@ pub enum ScreenInput {
     ComfortNotice(String),
     /// The transcript view goes up where older history is missing.
     OlderHistory,
+    /// The page of group chats was drawn and lacks something.
+    Rooms(talaria_core::rooms::RoomsInput),
 }
 
 /// The overlay the terminal shows, if any. The model picker and the session picker share
@@ -236,6 +238,8 @@ enum Overlay {
     Instructions,
     /// The shell hooks of the profile.
     Hooks,
+    /// The group chats of Hermes.
+    Rooms,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -280,6 +284,7 @@ impl Overlay {
             Self::PermissionRules => "permission_rules",
             Self::Instructions => "instructions",
             Self::Hooks => "hooks",
+            Self::Rooms => "rooms",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -585,6 +590,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     opinion_drawn: Option<u64>,
     start_guard: StartGuard,
     hooks_watch: talaria_tui::hooks_view::Watch,
+    rooms_sheet: Box<talaria_tui::rooms_view::Sheet>,
     webhooks_watch: crate::webhooks_wiring::WebhooksWatch,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
@@ -3131,6 +3137,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.permission_rules.is_some()
             || view.instructions.is_some()
             || view.hooks.is_some()
+            || view.rooms.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3242,6 +3249,7 @@ impl<W: io::Write> TuiScreen<W> {
         view.permission_rules.is_none()
             && view.instructions.is_none()
             && view.hooks.is_none()
+            && view.rooms.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -4501,6 +4509,7 @@ impl<W: io::Write> TuiScreen<W> {
                     if view.permission_rules.is_some()
                         || view.instructions.is_some()
                         || view.hooks.is_some()
+                        || view.rooms.is_some()
                         || view.flight_why.is_some() =>
                 {
                     None
@@ -4551,6 +4560,7 @@ impl<W: io::Write> TuiScreen<W> {
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
             _ if view.hooks.is_some() => Overlay::Hooks.flight_name(),
+            _ if view.rooms.is_some() => Overlay::Rooms.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -5100,6 +5110,12 @@ impl<W: io::Write> TuiScreen<W> {
                 _ => None,
             };
             return action.into_iter().collect();
+        }
+        if let Some(page) = view.rooms
+            && !matches!(event, Event::Resize(..))
+        {
+            let sheet = &mut self.rooms_sheet;
+            return crate::rooms_wiring::actions(page, event, &self.keymap, sheet);
         }
         if let Some(opinion) = view.second_opinion
             && self.opinion_takes_keys(view)
@@ -8012,6 +8028,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             ScreenInput::ComfortNotice(text) => vec![UserAction::Notice(text)],
             ScreenInput::OlderHistory => vec![UserAction::OlderHistory],
+            ScreenInput::Rooms(input) => vec![UserAction::Rooms(Box::new(input))],
         };
         if yield_scale {
             actions.insert(
@@ -8132,6 +8149,24 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.hooks_watch
             .drawn(None, ratatui::layout::Rect::default(), Instant::now());
         self.close_overlay(Overlay::Hooks);
+        if let Some(page) = view.rooms {
+            if self.overlay != Overlay::Rooms {
+                let zone = talaria_app::local_zone::read();
+                *self.rooms_sheet = talaria_tui::rooms_view::Sheet::new(zone);
+            }
+            self.open_overlay(Overlay::Rooms);
+            let sheet = &mut self.rooms_sheet;
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                let views = &self.theme.views;
+                talaria_tui::rooms_view::render(page, area, buf, views, &self.keymap, sheet);
+            });
+            // The view only draws. The application asks Hermes.
+            if let Some(input) = talaria_tui::rooms_view::wish(page, sheet) {
+                let _ = self.sender.send(ScreenInput::Rooms(input));
+            }
+            return;
+        }
+        self.close_overlay(Overlay::Rooms);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -10903,6 +10938,7 @@ fn session(
         opinion_drawn: None,
         start_guard: Default::default(),
         hooks_watch: Default::default(),
+        rooms_sheet: Default::default(),
         webhooks_watch: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
@@ -11180,6 +11216,7 @@ mod tests {
 
     mod older;
     mod put_away;
+    mod rooms;
 
     mod fleet_input {
         use super::*;
@@ -17519,6 +17556,7 @@ mod tests {
             opinion_drawn: None,
             start_guard: Default::default(),
             hooks_watch: Default::default(),
+            rooms_sheet: Default::default(),
             webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
@@ -19263,6 +19301,7 @@ mod tests {
             opinion_drawn: None,
             start_guard: Default::default(),
             hooks_watch: Default::default(),
+            rooms_sheet: Default::default(),
             webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,

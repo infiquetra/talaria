@@ -1367,6 +1367,44 @@ If the list changed while you were reading the question, nothing is sent, and yo
 
 The [keys](keybindings.md#shell-hooks) can be changed. The page works with the Hermes on this computer only.
 
+## Group chats
+
+In a group chat, which Hermes also calls a room, several profiles answer the same messages. `/rooms` shows the ones of all
+profiles, reads them and follows them live. It only reads. You make a room and write in it with Hermes Desktop.
+
+The list has the room with the newest change first, with its profile, its members, when it changed, and what goes on now:
+
+- **needs your approval**: a member wants to run a command and waits for a yes.
+- **stuck**: Hermes doesn't know how a turn ended, or could not get the room ready. Nobody goes on until that is settled.
+- **is answering**, **is waiting**: a turn runs, or has not begun yet. Neither needs you.
+- **was put aside**: a turn was given up. It holds nobody up.
+- **not running right now**: Hermes doesn't drive this room at the moment, so nobody answers.
+
+If a profile could not be read, a line names it. Hermes says what goes on only room by room, so Talaria asks for the rooms
+on the screen, and that column fills in a moment later.
+
+### Read a room
+
+Enter opens a room at its newest messages. Each has its writer, its time and its text, drawn as a reply is. Go up, and
+the older ones are loaded, up to the first. What else happened stands there as one line: a member had nothing to add, an answer
+failed or was stopped, the members paused, or somebody changed the room.
+
+New messages come in by themselves. If you have gone up, the text under your eyes stays where it is, and a line below says how
+many are new. End goes to the last one.
+
+Above the messages you see who is answering since when, and what needs somebody:
+
+- **An approval** has the member, the first line of the command and until when Hermes waits. F2 shows the command in full. Alt+A goes
+  to it, or open the session of the member in [`/fleet`](keybindings.md#fleet-keys); its name begins with "Group:". You answer there, not in the room.
+- **A stuck turn** can only be ended in Hermes Desktop. Without that, Hermes puts it aside by itself after a minute or two.
+
+If the connection is lost, the page says so, and goes on where it was when Hermes is back. A room that was made anew
+meanwhile is read from its start. If a room is disbanded or deleted while you read it, a sentence says so, what you
+have read stays, and Esc goes back to the list.
+
+The page asks Hermes only when Hermes says that a room has changed, and never while it is closed. The
+[keys](keybindings.md#group-chats) can be changed. It needs a Hermes with group chats, and says so where it finds an older one.
+
 ## MCP servers
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to

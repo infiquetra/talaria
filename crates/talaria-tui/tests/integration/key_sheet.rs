@@ -1153,6 +1153,7 @@ fn a_key_another_layer_may_take_comes_last_and_says_so_under_the_list() {
             "providers_details: Ctrl+E, F2",
             "mcp_save: Ctrl+S",
             "cron_save: Ctrl+S",
+            "rooms_details: Ctrl+E, F2",
             "connectors_save: Ctrl+S",
             "model_roles_review: Ctrl+S",
             "memory_save: Ctrl+S",

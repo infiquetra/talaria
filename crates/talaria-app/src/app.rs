@@ -22,6 +22,7 @@ mod old_conversation;
 pub(crate) mod older;
 mod prompt_skills;
 mod put_away;
+mod rooms;
 mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
@@ -320,6 +321,8 @@ pub enum UserAction {
     Instructions(talaria_core::instructions::InstructionsInput),
     /// A key of the shell hooks page, or an answer for it.
     Hooks(Box<talaria_core::hooks::HooksInput>),
+    /// A key of the page of group chats, or what the screen says about it.
+    Rooms(Box<talaria_core::rooms::RoomsInput>),
     /// The transcript view goes up where older history is missing.
     OlderHistory,
     /// A key for the doctor overlay.
@@ -582,6 +585,7 @@ pub struct View<'a> {
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub hooks: Option<&'a talaria_core::hooks::HooksState>,
+    pub rooms: Option<&'a talaria_core::rooms::RoomsState>,
     /// What the transcript view loaded of the older part of the session.
     pub older: Option<&'a talaria_core::session::OlderHistory>,
     pub doctor: Option<&'a DoctorView>,
@@ -1579,6 +1583,10 @@ pub struct AppState {
     instructions: Box<instructions::Page>,
     /// The page of the shell hooks. A draft in it outlives the page.
     hooks: Box<talaria_core::hooks::HooksState>,
+    /// The page of the group chats.
+    rooms: Box<talaria_core::rooms::RoomsState>,
+    /// The host whose rooms the page shows.
+    rooms_host: u64,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -2003,6 +2011,8 @@ impl AppState {
             permission_rules: RulesState::default(),
             instructions: Box::default(),
             hooks: Box::default(),
+            rooms: Box::default(),
+            rooms_host: 0,
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2157,6 +2167,7 @@ impl AppState {
             permission_rules: self.permission_rules.view(),
             instructions: self.instructions.view(),
             hooks: hooks::view(self),
+            rooms: rooms::view(self),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -2773,6 +2784,8 @@ pub enum AppMessage {
         text: String,
     },
     Handoff(Box<crate::handoff::Reply>),
+    /// An answer of Hermes for the page of group chats.
+    Rooms(Box<talaria_core::rooms::RoomsInput>),
     Kanban {
         board: String,
         input: talaria_core::kanban::KanbanInput,
@@ -3701,6 +3714,8 @@ pub enum AppEffect {
     Instructions(talaria_core::instructions::InstructionsEffect),
     /// A request of the shell hooks page.
     Hooks(Box<talaria_core::hooks::HooksEffect>),
+    /// A request of the page of group chats.
+    Rooms(talaria_core::rooms::RoomsEffect),
     /// Ask Hermes for older history of the session.
     Older(older::OlderRequest),
     /// Open one text of a swarm charter in the external editor.
@@ -5468,6 +5483,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
+    effects.extend(rooms::follow(state));
     let effects = choice::yield_to_card(state, cards.as_deref(), effects);
     choice::before_switch(state, effects)
 }
@@ -5554,6 +5570,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::ThemeFileLooked(_)
         | AppMessage::SavedModelsRead(..)
         | AppMessage::Handoff(_)
+        | AppMessage::Rooms(_)
+        | AppMessage::User(UserAction::Rooms(_))
         | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
@@ -5583,6 +5601,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     let mut effects = match message {
         AppMessage::FlightWhy { request, text } => state.flight_why.reply(request, text),
         AppMessage::Handoff(reply) => crate::handoff::reply(state, &reply),
+        AppMessage::Rooms(input) => rooms::input(state, *input),
         AppMessage::Configure {
             generation,
             service,
@@ -6384,6 +6403,9 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 if event.frame.type_name() == Some("cron.changed"))
             {
                 return cron_input(state, CronInput::Changed);
+            }
+            if let Some(changed) = rooms::changed(state, &event) {
+                return changed;
             }
             let mut effects = voice_link(state, &event);
             if matches!(&event, LinkEvent::Inbound { item: Inbound::Event(event), .. }
@@ -9798,6 +9820,9 @@ fn local_effect(
     if action == LocalAction::Hooks {
         return hooks::open(state);
     }
+    if action == LocalAction::Rooms {
+        return rooms::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -10967,6 +10992,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Hooks(input) => hooks::input(state, *input),
+        UserAction::Rooms(input) => rooms::input(state, *input),
         UserAction::OlderHistory => older::step(state),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
@@ -11656,6 +11682,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             ToggleContext::Completion | ToggleContext::Card => Vec::new(),
         },
         UserAction::Picker(input) => picker_input(state, input),
+        UserAction::AttentionNext if rooms::view(state).is_some() => rooms::attention(state),
         UserAction::AttentionNext => attention_next(state),
     }
 }
@@ -24225,6 +24252,7 @@ fn apply<S: Screen>(
                 instructions::run(effect, state, executor, screen);
             }
             AppEffect::Hooks(effect) => hooks::run(*effect, state, executor),
+            AppEffect::Rooms(effect) => rooms::run(effect, state, executor),
             AppEffect::Older(request) => older::run(request, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {

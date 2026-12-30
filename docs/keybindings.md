@@ -552,7 +552,7 @@ While your answer is on its way to Hermes, the card shows `sending once…` and 
 
 ## Per-screen bindings
 
-The key sheet also lists the keys of capabilities, scheduled jobs, shell hooks, connectors, settings,
+The key sheet also lists the keys of capabilities, scheduled jobs, shell hooks, group chats, connectors, settings,
 model roles, the route picker, memory, configure and the model picker, each with what it
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
@@ -630,6 +630,19 @@ In the form of a new hook, every character goes into the field with the cursor. 
 the last one to the question, `Up`, `Down` and `Tab` move between the fields, and `Ctrl+U` clears one. In a question,
 `Left`, `Right` and `Tab` choose the answer, `Up`, `Down`, `PgUp` and `PgDn` scroll, and `Enter` confirms. `Esc` goes back
 one step, and `Ctrl+C` closes the page. These are fixed.
+
+### Group chats
+
+These keys work in [`/rooms`](terminal-ui.md#group-chats).
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Rooms reload | Ctrl+R | Read the list or the room again. | `rooms_reload` |
+| Rooms details | F2, Ctrl+E | In a room, show a waiting command in full, and the facts about the room. | `rooms_details` |
+
+In the list, `Up` and `Down` choose and `Enter` opens. Among the messages, `Up`, `Down`, `PgUp`, `PgDn` and the mouse wheel
+scroll, `Home` goes to the oldest message that is loaded and `End` to the newest one. `Esc` goes back one step, and
+`Ctrl+C` closes the page. These are fixed. The key of `attention_next`, `Alt+A` by default, goes to the approval that waits.
 
 ## Keys that do not reach Talaria
 
