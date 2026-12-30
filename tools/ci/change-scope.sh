@@ -35,10 +35,13 @@ fi
 base=${1:-}
 tab=$(printf '\t')
 answer=false
-if [ -n "$base" ] && git rev-parse -q --verify "$base^{commit}" > /dev/null 2>&1; then
+# The remote base can advance while the candidate waits for a runner. Only its original
+# first parent describes the merge we checked out. A shared ancestor is not enough.
+if [ -n "$base" ] && base_sha=$(git rev-parse -q --verify "$base^{commit}") &&
+  parent=$(git rev-parse -q --verify HEAD^1) && [ "$base_sha" = "$parent" ]; then
   # --no-renames lists both sides of a move, so a file that moves in or out of the documents
   # still shows its other place. Git puts an unusual name in quotes, and then no pattern fits.
-  if changes=$(git diff --raw --no-renames "$base...HEAD" 2> /dev/null) && [ -n "$changes" ]; then
+  if changes=$(git diff --raw --no-renames "$base_sha" HEAD 2> /dev/null) && [ -n "$changes" ]; then
     answer=true
     while IFS=$tab read -r modes path; do
       case $modes in

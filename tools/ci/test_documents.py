@@ -59,6 +59,25 @@ class ScopeTests(Repository):
         (self.root / "README.md").unlink()
         self.assertEqual(self.scope(), "documents_only=true\n")
 
+    def test_only_the_checked_out_merges_first_parent_can_select_documents(self) -> None:
+        self.git("checkout", "-q", "-b", "proposal")
+        self.write(PAGE, "edited\n")
+        self.git("commit", "-qam", "edit page")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "candidate", "proposal")
+        candidate = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "-b", "advanced", "base")
+        self.write("src/lib.rs", "new base\n")
+        self.git("commit", "-qam", "advance base")
+        self.git("checkout", "-q", "--detach", candidate)
+        for base, expected in (("base", "true"), ("advanced", "false")):
+            with self.subTest(base=base):
+                result = subprocess.run(
+                    ["sh", str(SCOPE), base], cwd=self.root, check=True,
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.stdout, f"documents_only={expected}\n")
+
     def test_any_other_path_beside_a_document_runs_everything(self) -> None:
         for path in (
             "src/lib.rs",

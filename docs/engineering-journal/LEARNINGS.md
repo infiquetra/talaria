@@ -13495,3 +13495,15 @@ valid setting from undoing the other setting's protection.
 
 **Generalizable rule.** Decide error handling by what a setting permits, then test the
 combined result after all related settings have been read.
+
+## 2026-12-30 — A moving base can select document tests for an outdated merge
+
+**Evidence.** In `tools/ci/test_documents.py`, a candidate edits a page and the base
+then changes Rust. The old classifier returned `documents_only=true` for both bases.
+The same fixture now selects document tests only for the candidate's original base.
+
+**Mechanism.** A three-dot diff starts at the common ancestor, so the new Rust change
+on the base did not appear. The classifier now checks the candidate's first parent and
+compares its tree directly with the checkout. A different parent runs the full suite.
+
+**Generalizable rule.** Verify the exact base of the checkout before narrowing tests.
