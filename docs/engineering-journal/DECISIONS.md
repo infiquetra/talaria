@@ -45,7 +45,7 @@ known. It never says fewer members than can answer in the first round. Later rou
 ### `/fleet` calls the session of a member by the name of its room
 
 **Decision.** Hermes titles such a session `Group: ` and the id of the room. Talaria puts the names of the room and the member in when it knows them. It learns them from every list that `/rooms` reads. When
-`/fleet` shows an id that is not known, it asks for the list once for each connection. The name is only shown: nothing is renamed in Hermes, and an id that isn't found stays as it is.
+a session has an id that is not known, it asks for the list once for each connection, also with no page open, because an alert names the session too. The name is only shown: nothing is renamed in Hermes, and an id that isn't found stays as it is.
 
 **Revisit when** Hermes puts the name of the room into the title.
 

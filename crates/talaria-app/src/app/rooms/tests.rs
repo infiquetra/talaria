@@ -278,10 +278,10 @@ fn titles(state: &AppState) -> Vec<&str> {
 #[test]
 fn the_fleet_calls_the_session_of_a_member_by_the_name_of_its_room() {
     let mut state = connected();
-    // Nobody looks, so nothing is read.
-    assert_eq!(sessions(&mut state, 1), []);
+    // No page is open, and an alert can come at any time.
+    let requests = sessions(&mut state, 1);
     state.fleet = Some(FleetViewState::new(None, 1.0));
-    let requests = sessions(&mut state, 2);
+    assert_eq!(sessions(&mut state, 2), []);
     let [RoomsEffect::List { serial }] = requests[..] else {
         panic!("{requests:?}");
     };

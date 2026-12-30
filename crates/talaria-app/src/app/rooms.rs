@@ -88,7 +88,7 @@ pub(super) fn name_sessions(state: &AppState, snapshot: Arc<FleetSnapshot>) -> A
     Arc::new(named)
 }
 
-/// Read the names of rooms that `/fleet` shows by their ids: once for each, on one connection.
+/// Read the names of rooms whose sessions are listed by their ids: once for each, on one connection.
 pub(super) fn ask_names(state: &mut AppState) -> Option<AppEffect> {
     let connection = connection(state)?;
     let snapshot = state.fleet_snapshot.clone()?;

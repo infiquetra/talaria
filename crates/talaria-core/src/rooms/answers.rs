@@ -16,7 +16,7 @@ pub enum Rule {
     Lead(String),
     /// Hermes picks them.
     Auto,
-    /// Hermes did not say. An older one has no other rule, but it can't be told apart.
+    /// Hermes did not say, or in a word this client does not know.
     Unknown,
 }
 
@@ -30,6 +30,8 @@ impl Rule {
             Routing::Everyone => Self::Everyone,
             Routing::Lead => Self::Lead(context.lead_member_id.clone()),
             Routing::Auto => Self::Auto,
+            // A rule of a newer Hermes.
+            Routing::NotInContract(_) => Self::Unknown,
         }
     }
 }

@@ -6144,9 +6144,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.fleet_snapshot = Some(Arc::clone(&snapshot));
                 if state.fleet.is_some() {
                     effects.extend(fleet_input(state, fleet_snapshot_input(&snapshot)));
-                    effects.extend(rooms::ask_names(state));
                     effects.extend(fleet_costs::look(state));
                 }
+                // An alert names the session too, so the names are read with no page open.
+                effects.extend(rooms::ask_names(state));
                 effects.extend(meanwhile::fleet_changed(state));
             }
             // The hub reads the same notice for the counters, the alerts and the quiet

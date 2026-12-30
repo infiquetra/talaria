@@ -1397,7 +1397,7 @@ Above the messages you see who is answering since when, and what needs somebody:
 
 - **An approval** has the member, the first line of the command and until when Hermes waits. F2 shows the command in full. Alt+A goes
   to it, or open the session of the member in [`/fleet`](keybindings.md#fleet-keys), where it has the name of the room and of the member, such as
-  `Group: Plans · ada`. You answer there, not in the room.
+  `Group: Plans · ada`. Alerts call it so too. You answer there, not in the room.
 - **A stuck turn** can only be ended in Hermes Desktop. Without that, Hermes puts it aside by itself after a minute or two.
 
 If the connection is lost, the page says so, and goes on where it was when Hermes is back. A room that was made anew
