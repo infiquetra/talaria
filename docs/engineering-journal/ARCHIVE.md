@@ -17,6 +17,15 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
+### The prompt of a turn that began in the moment of the attach
+
+A snapshot whose started row has no stored message now shows that prompt above the answer. A stored message says by the ids of its
+submissions which prompts it was made of. One without an id counts as the same prompt when it is the newest and has the same words.
+
+### The keys below the list of runs
+
+The list of all runs names the bound keys, as the view of one run does, and now also the key that opens the results.
+
 ### I-058. Open a session in a new Zellij pane
 
 [O in `/fleet` and `/agents`](../terminal-ui.md#zellij) opens it. The entry said "off unless chosen". It is on: Herdr and tmux still

@@ -92,6 +92,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- When you open a session just as a queued prompt starts to run, that prompt now stands above its answer. Before, the answer could stand there alone.
+- The list of all workflow runs names the keys that you bound, and the key that opens the results of a run.
 - After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.
 - When no pane could be opened, the notice shows the whole command to copy, also in a narrow window, and in tmux and Herdr too.
 - A pane that O opens starts in the folder of its session, not in the one that Talaria was started in. For a session on a remote gateway it goes to that gateway.

@@ -333,7 +333,7 @@ impl WorkflowView {
         picker: &talaria_workflow::runner::ProgressPicker,
         theme: &WorkflowTheme,
     ) {
-        Self::render_picker_inner(area, buf, picker, theme, None);
+        Self::render_picker_inner(area, buf, picker, theme, None, &KeyMap::defaults());
     }
     pub fn render_picker_themed(
         area: Rect,
@@ -341,8 +341,9 @@ impl WorkflowView {
         picker: &talaria_workflow::runner::ProgressPicker,
         theme: &WorkflowTheme,
         styles: &crate::theme::surfaces::ViewStyles,
+        keys: &KeyMap,
     ) {
-        Self::render_picker_inner(area, buf, picker, theme, Some(styles));
+        Self::render_picker_inner(area, buf, picker, theme, Some(styles), keys);
     }
     fn render_picker_inner(
         area: Rect,
@@ -350,6 +351,7 @@ impl WorkflowView {
         picker: &talaria_workflow::runner::ProgressPicker,
         theme: &WorkflowTheme,
         styles: Option<&crate::theme::surfaces::ViewStyles>,
+        keys: &KeyMap,
     ) {
         let block = workflow_block("Workflows", theme, styles);
         let inner = block.inner(area);
@@ -367,7 +369,7 @@ impl WorkflowView {
                     .render(Rect::new(inner.x, y, inner.width, 1), buf);
             }
             if inner.height > 0 {
-                Paragraph::new("esc close")
+                Paragraph::new(foot::list(keys, true))
                     .style(theme.muted)
                     .render(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1), buf);
             }
@@ -390,7 +392,7 @@ impl WorkflowView {
                 );
         }
         if inner.height > 0 {
-            Paragraph::new("↑↓ select · enter open · esc close")
+            Paragraph::new(foot::list(keys, false))
                 .style(theme.muted)
                 .render(Rect::new(inner.x, inner.bottom() - 1, inner.width, 1), buf);
         }
@@ -1619,9 +1621,9 @@ struct Keys<'a> {
 impl Keys<'_> {
     /// The key of the first of these actions that has one.
     fn of(self, actions: &[Action]) -> Option<String> {
-        let chords = |action: &Action| self.map.chords(*action).first();
-        let chord = actions.iter().find_map(chords)?;
-        Some(chord.short_label())
+        actions
+            .iter()
+            .find_map(|action| foot::first(self.map, *action))
     }
 
     /// The fixed key that does this, unless the person bound it to something else.
