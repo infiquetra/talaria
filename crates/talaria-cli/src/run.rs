@@ -4766,17 +4766,22 @@ impl<W: io::Write> TuiScreen<W> {
             _ => false,
         };
         flight.incognito |= empty_before && started_with_space;
+        let is_for_a_room = |action: &UserAction| {
+            matches!(action, UserAction::Rooms(input)
+                if matches!(**input, talaria_core::rooms::RoomsInput::Send(_)))
+        };
         let submit = actions.iter().any(|action| {
-            matches!(
-                action,
-                UserAction::Submit(_)
-                    | UserAction::SubmitLiteral(_)
-                    | UserAction::Queue(
-                        QueueIntent::SendDraftNow(_)
-                            | QueueIntent::SteerText(_)
-                            | QueueIntent::SaveEdit(_)
-                    )
-            )
+            is_for_a_room(action)
+                || matches!(
+                    action,
+                    UserAction::Submit(_)
+                        | UserAction::SubmitLiteral(_)
+                        | UserAction::Queue(
+                            QueueIntent::SendDraftNow(_)
+                                | QueueIntent::SteerText(_)
+                                | QueueIntent::SaveEdit(_)
+                        )
+                )
         });
         if submit {
             flight.milestone("submit");
@@ -5116,7 +5121,8 @@ impl<W: io::Write> TuiScreen<W> {
             && !matches!(event, Event::Resize(..))
         {
             let sheet = &mut self.rooms_sheet;
-            return crate::rooms_wiring::actions(page, event, &self.keymap, sheet);
+            let before = self.start_guard.before;
+            return crate::rooms_wiring::actions(page, event, &self.keymap, sheet, before, now);
         }
         if let Some(opinion) = view.second_opinion
             && self.opinion_takes_keys(view)
@@ -7069,6 +7075,11 @@ impl<W: io::Write> ComposerDeadline for TuiScreen<W> {
             dialog.tick(now);
         }
         let _ = self.composer.tick(now);
+        if self.rooms_sheet.tick(now) {
+            // It is drawn when the page is told.
+            let typed = talaria_core::rooms::RoomsInput::Typed;
+            let _ = self.sender.send(ScreenInput::Rooms(typed));
+        }
         // The loop reads the draft a flushed burst left right after this tick.
         let _ = reported_snapshot(&self.composer, &mut self.reported);
         self.sync_title();
@@ -7079,10 +7090,11 @@ impl<W: io::Write> ComposerDeadline for TuiScreen<W> {
             .launch_dialog
             .as_ref()
             .and_then(LaunchDialog::next_tick);
-        match (self.composer.next_tick(), dialog) {
-            (Some(composer), Some(dialog)) => Some(composer.min(dialog)),
-            (composer, dialog) => composer.or(dialog),
-        }
+        let of_rooms = self.rooms_sheet.next_tick();
+        [self.composer.next_tick(), dialog, of_rooms]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 
@@ -7197,6 +7209,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             flight.drawn_overlay = surface;
         }
         flight.incognito |= self.composer.text().starts_with(' ');
+        // A message to a room can be kept out of a recording in the same way.
+        let writes = view.rooms.and_then(|page| self.rooms_sheet.draft(page));
+        flight.incognito |= writes.is_some_and(|text| text.starts_with(' '));
         // Settings may deliberately reveal a stored credential in the visible inspector, and a
         // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
         // must never be captured into cast frames or screen snapshots.
@@ -7227,7 +7242,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             flight.frame_revision = revision;
             // Successive unfinished drafts expose text before there is a complete field to
             // redact. Cast playback keeps their timing without storing incremental text.
-            flight.withheld_frame = flight.private_frame || !self.composer.is_empty();
+            let writes = view.rooms.and_then(|page| self.rooms_sheet.draft(page));
+            let has_draft =
+                !self.composer.is_empty() || writes.is_some_and(|text| !text.is_empty());
+            flight.withheld_frame = flight.private_frame || has_draft;
             self.record_shown_screen();
         }
     }
@@ -8153,10 +8171,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if let Some(page) = view.rooms {
             if self.overlay != Overlay::Rooms {
                 let zone = talaria_app::local_zone::read();
-                *self.rooms_sheet = talaria_tui::rooms_view::Sheet::new(zone);
+                self.rooms_sheet.reopen(zone);
             }
             self.open_overlay(Overlay::Rooms);
             let sheet = &mut self.rooms_sheet;
+            sheet.ready(page, &self.keymap, &self.composer);
             let _ = self.terminal.draw_overlay(|area, buf| {
                 let views = &self.theme.views;
                 talaria_tui::rooms_view::render(page, area, buf, views, &self.keymap, sheet);

@@ -19,6 +19,10 @@ pub struct Member {
     pub id: String,
     /// Ready for the screen.
     pub name: String,
+    /// What stands after an `@` in a message for this member.
+    pub handle: String,
+    /// The profile, for a member of this Hermes. It can be named by it too.
+    pub alias: Option<String>,
 }
 
 /// A room without its messages.
@@ -63,6 +67,23 @@ fn member(member: &RoomMember) -> Member {
     Member {
         id: member.member_id.clone().unwrap_or_default(),
         name: first_word(names),
+        handle: member.handle.clone().unwrap_or_default(),
+        alias: member.profile.clone().filter(|_| is_here(member)),
+    }
+}
+
+/// Whether the profile of a member belongs to the Hermes that has the room.
+fn is_here(member: &RoomMember) -> bool {
+    let kind = member.target.as_ref().map(|target| target.get("kind"));
+    kind.is_none_or(|kind| kind.and_then(serde_json::Value::as_str) == Some("local"))
+}
+
+/// Names in a sentence.
+pub(super) fn joined(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [name] => name.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 
@@ -166,6 +187,49 @@ impl RoomList {
         self.rooms.extend(rooms);
     }
 }
+
+/// What Hermes says to a message, a stop or a continue that it did not take.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub failure: Failure,
+    /// The sentence that came with it.
+    pub words: String,
+    /// Hermes says itself that nothing of it was kept.
+    pub was_not_taken: bool,
+}
+
+impl Refusal {
+    /// The reason for a person.
+    pub(super) fn text(&self) -> String {
+        match &self.failure {
+            Failure::Refused { said } if said == NOT_RUNNING => NOT_RUN.to_owned(),
+            Failure::Refused { .. } => {
+                let words = short(&self.words);
+                format!("Hermes says: {}.", words.trim_end_matches('.'))
+            }
+            Failure::NoMethod => {
+                "This Hermes is too old to be written to from here. A newer one can.".to_owned()
+            }
+            other => other.text(),
+        }
+    }
+}
+
+/// The reason that Hermes gives while it does not drive its rooms.
+const NOT_RUNNING: &str = "runtime_coordination_required";
+pub(super) const NOT_RUN: &str = "Hermes is not running this room right now.";
+
+/// A message that Hermes took.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// Its number in the log.
+    pub seq: u64,
+}
+
+pub type SentAnswer = Result<Sent, Refusal>;
+/// How many turns were stopped.
+pub type StoppedAnswer = Result<u64, Refusal>;
+pub type ContinuedAnswer = Result<(), Refusal>;
 
 /// Why a request brought nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]

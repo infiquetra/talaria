@@ -220,10 +220,13 @@ writes the command of each hook into its own log.
 
 ### Group chats
 
-What `/rooms` shows is treated as a [conversation](#what-stays-on-disk) is. A full flight recording that runs
+What `/rooms` shows and what you write there is treated as a [conversation](#what-stays-on-disk) is. A full flight recording that runs
 while the page is open has what Hermes answered and what was on the screen: the names of rooms and members, their messages and
-the commands they want to run. A screen recording has what was on the screen. A recording with `mode = "metadata"` has none of it, only that a room was read. No name of a room and no message is in the
-log. Talaria keeps a room in memory while it is open, and writes it to no file.
+the commands they want to run. A screen recording has what was on the screen. A recording with `mode = "metadata"` has none of it, only that a room was read or something was sent to it. While the box of a room has a text, the screen is left out of a recording, and a
+message that begins with a space is recorded without its text, as in a session. Unlike your prompts, what you write in a room is not in
+`history.jsonl`. No name of a room and no message is in the
+log. Talaria keeps a room in memory while it is open, and your drafts until you close Talaria. It writes neither to a file.
+
 ### Webhooks
 
 Hermes keeps a secret with each [webhook](terminal-ui.md#webhooks), and a request with it is let in. Talaria never asks for it.

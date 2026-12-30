@@ -10,14 +10,10 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Hermes group chats
 
-#### Post in the group chats of Hermes (`#885`)
+#### Retry, discard and approvals in a group chat (the rest of `#885`)
 
-[`/rooms`](../terminal-ui.md#group-chats) lists, opens and follows the rooms, and only reads. A
-[study](../explorations/hermes-group-chats.md) with a live v1.1.1 gateway found that Talaria's connections can post as they are.
-
-1. Post, stop and continue. It says how many members a message wakes before it goes out, because each one is a turn on a model. M.
-
-Retry, discard and answering approvals in the room come after that. It is worth it only for people who use group chats.
+In [`/rooms`](../terminal-ui.md#group-chats) a person reads, writes, stops the members and lets a discussion go on. A turn whose end Hermes doesn't know can't be
+tried again or given up there, and an approval is answered in the session of the member. Worth it when people who use group chats ask for it. M.
 
 ## Waits for the owner
 

@@ -80,16 +80,20 @@ static HOOKS_BINDINGS: [(HooksAction, &str, &str); 3] = [
     (HooksAction::Reload, "hooks_reload", "ctrl+r"),
 ];
 
-/// What the page of the group chats can do besides moving.
+/// What the page of the group chats can do besides moving and writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomsAction {
     Reload,
     Details,
+    Stop,
+    Continue,
 }
 
-static ROOMS_BINDINGS: [(RoomsAction, &str, &[&str]); 2] = [
+static ROOMS_BINDINGS: [(RoomsAction, &str, &[&str]); 4] = [
     (RoomsAction::Reload, "rooms_reload", &["ctrl+r"]),
     (RoomsAction::Details, "rooms_details", &["f2", "ctrl+e"]),
+    (RoomsAction::Stop, "rooms_stop", &["ctrl+x"]),
+    (RoomsAction::Continue, "rooms_continue", &["ctrl+t"]),
 ];
 
 use crate::connectors::ConnectorsKey;
@@ -366,6 +370,8 @@ fn screen_description(name: &str) -> &'static str {
         "hooks_reload" => "Read the list of shell hooks again.",
         "rooms_reload" => "Read the group chats, or the open one, again.",
         "rooms_details" => "Show what goes on in the open group chat in full, or go back.",
+        "rooms_stop" => "Stop the members of the open group chat, after asking.",
+        "rooms_continue" => "Let a paused discussion of the open group chat go on.",
         "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
         "connectors_up" => "Move the selection up in the list, card or tools view.",
@@ -4889,7 +4895,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (415, 415));
+        assert_eq!((listed.len(), distinct.len()), (417, 417));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

@@ -24,7 +24,8 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
 [panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command), for
-[group chats](DECISIONS.md#a-room-is-followed-by-its-numbers-and-every-request-has-a-cause) and for
+[group chats](DECISIONS.md#a-room-is-followed-by-its-numbers-and-every-request-has-a-cause), for
+[messages to them](DECISIONS.md#a-message-to-a-room-keeps-its-id-until-the-room-says-where-it-is) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### The prompt of a turn that began in the moment of the attach
@@ -68,10 +69,16 @@ choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIO
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
 
+### Write in the group chats of Hermes (the second part of `#885`)
+
+In [`/rooms`](../terminal-ui.md#write-in-a-room) a line says who will answer before a message goes out, and a message is there exactly once, also after a lost answer or a
+killed gateway. The members can be stopped, and a paused discussion goes on. Retry, discard and approvals in the room are
+[still open](QUEUED.md#hermes-group-chats).
+
 ### Read the group chats of Hermes (the first part of `#885`)
 
 [`/rooms`](../terminal-ui.md#group-chats) lists the rooms of all profiles with what needs a person, opens one at its newest messages,
-loads the older ones and follows it live. It only reads; [posting](QUEUED.md#hermes-group-chats) is the next part.
+loads the older ones and follows it live. It only read; writing came with the second part.
 
 ### A screen for shell hooks (#217)
 

@@ -4,6 +4,51 @@
 
 ## 2026-12-30
 
+### A message to a room keeps its id until the room says where it is
+
+**Decision.** Each message gets one id when Enter is pressed. Hermes takes an id once, and the log carries `user:` with the SHA-256 of it. When the
+answer is lost, Talaria waits, reads the state and then the log from the number that was the newest before the send, and
+looks for that id. If it is there, the message is done. If the log was read to its end and it isn't, the same id is sent again. Two sends of one id can't make two messages, so
+a request that was still on its way does no harm.
+
+**It ends.** Some minutes after Enter nothing is sent again by itself: a person doesn't expect turns on a model for something they
+wrote long ago. The text goes back into the box, and if it is sent unchanged, it has the same id. A stop ends it too:
+a message that had not arrived would wake the members that a person has just stopped.
+
+**Only two answers mean "not sent":** Hermes says `admitted: false`, or the request never left. Every other error is looked into like a lost answer.
+
+**One message at a time.** While it is not known where the last one is, no second one goes out. Two of them could change places. The second Enter leaves its text in the box.
+
+**It belongs to a Hermes and a room, not to the page.** The search goes on while the page is closed, and never in another Hermes that has a room with the same id.
+
+**A stop has an id too** and is asked for again with it. Hermes keeps the place of the first one in the log, so a repeated one ends nothing that began later. **"Go on" has none**, so it is never
+repeated: the log shows whether it counted.
+
+**Rejected.** Sending again at once, without a look: right for Hermes, but the page could not say what is true meanwhile. A file for messages on their way: then
+Talaria would send something at its next start, without a key.
+
+**Revisit when** Hermes takes messages with a condition, or shows ids in the log as they were sent.
+
+### Who answers is computed as Hermes computes it, and only from what Hermes says
+
+**Decision.** The line above the box comes from the members, the names and the routing in `groups.state`, with the rules of `resolve_mentions` in Hermes v1.1.1. A
+handle and the name of a profile on this Hermes both count. A name that nobody has wakes everybody, and so does `@ada.` with its dot: the line says that before Enter. The
+tests have a list of 22 texts, and the function of Hermes gave the same members for each.
+
+**Where a model decides, no number is claimed.** With a lead or automatic routing the line says who decides, and the most that it can be. Without the routing it says that it isn't
+known. It never says fewer members than can answer in the first round. Later rounds depend on the answers, and the line says so where there is room.
+
+**Rejected.** A question before each message: people learn to press Enter twice. A price: Hermes doesn't tell the model of each member.
+
+**Revisit when** Hermes can say who would answer a text.
+
+### `/fleet` calls the session of a member by the name of its room
+
+**Decision.** Hermes titles such a session `Group: ` and the id of the room. Talaria puts the names of the room and the member in when it knows them. It learns them from every list that `/rooms` reads. When
+a session has an id that is not known, it asks for the list once for each connection, also with no page open, because an alert names the session too. The name is only shown: nothing is renamed in Hermes, and an id that isn't found stays as it is.
+
+**Revisit when** Hermes puts the name of the room into the title.
+
 ### A word that the contract does not have is read and kept, and never stands for one that it has
 
 Hermes adds words to its lists between two releases, and one new word made the whole answer unreadable

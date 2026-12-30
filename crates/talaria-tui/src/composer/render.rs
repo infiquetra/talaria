@@ -28,6 +28,8 @@ pub struct ComposerSection<'a> {
     focused: bool,
     running: Option<&'a QueueKeyLabels>,
     suggestion: Option<&'a str>,
+    /// The text goes into a room, where no command runs.
+    is_for_a_room: bool,
 }
 
 impl<'a> ComposerSection<'a> {
@@ -39,7 +41,14 @@ impl<'a> ComposerSection<'a> {
             focused: false,
             running: None,
             suggestion: None,
+            is_for_a_room: false,
         }
+    }
+
+    /// Name only the keys that count in a room.
+    pub fn for_a_room(mut self) -> Self {
+        self.is_for_a_room = true;
+        self
     }
 
     /// Select the frame glyph preset for this draw.
@@ -75,6 +84,7 @@ impl<'a> ComposerSection<'a> {
             focused: self.focused,
             running: self.running,
             suggestion: self.suggestion,
+            is_for_a_room: self.is_for_a_room,
             border_preset: if views.active() {
                 views.border_preset()
             } else {
@@ -483,6 +493,9 @@ impl<'a> ComposerSection<'a> {
                 .map(|key| key.label());
             add(submit.as_deref(), "send");
             add(newline.as_deref(), "newline");
+            if self.is_for_a_room {
+                return;
+            }
             add(Some("/"), "commands");
             add(keys.label(Action::TranscriptOpen).as_deref(), "transcript");
         }

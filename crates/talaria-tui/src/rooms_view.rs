@@ -1,6 +1,9 @@
 //! The page of the group chats: the list of all rooms, one open room, and its details.
 
 mod sheet;
+mod writing;
+
+use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -18,7 +21,9 @@ pub use sheet::Sheet;
 use crate::checklist::cut_to_width;
 use crate::chrome;
 use crate::history::{grapheme_width, word_wrapped};
-use crate::keys::{Action, Key, KeyCode, KeyKind, KeyMap, Mods, RoomsAction};
+use crate::hooks_view::Sight;
+use crate::keys::{Action, Key, KeyCode, KeyContext, KeyKind, KeyMap, Mods, RoomsAction};
+use crate::live::LiveSection;
 use crate::theme::surfaces::{Token, ViewStyles, tokens};
 
 /// Prose is not longer than this in a row.
@@ -30,6 +35,11 @@ const WIDE: u16 = 100;
 const BELOW: usize = 3;
 /// So many rows of messages stay, however much there is to say above them.
 const FEWEST: usize = 4;
+/// The most rows of the box, its frame included, and what part of the screen it can have.
+const BOX: u16 = 8;
+const PART: u16 = 3;
+/// The most rows that a message on its way has.
+const OUTGOING: usize = 3;
 
 const NO_ROOMS: &str = "There are no group chats yet: in a group chat you talk with several profiles of Hermes at once, and Hermes Desktop makes one.";
 const NO_LINK: &str =
@@ -132,6 +142,11 @@ fn key_names(keymap: &KeyMap) -> KeyNames {
     }
 }
 
+/// The first key of an action, as the texts name it.
+fn key_of(keymap: &KeyMap, action: RoomsAction) -> String {
+    first_label(&keymap.rooms_labels(action))
+}
+
 /// A day and a time, with the year for one of another year.
 fn moment(zone: &LocalZone, at_ms: i64, newest_ms: i64) -> String {
     let day = |at: i64| day_text(zone.day(at));
@@ -176,7 +191,10 @@ pub fn render(
     Clear.render(area, buf);
     let styles = Styles { views };
     let height = usize::from(area.height);
-    let room = height.saturating_sub(BELOW).max(1);
+    sheet.boxes.ready(state, keymap, None);
+    let foot = foot(state, area, &styles, sheet);
+    let below = foot.as_ref().map_or(BELOW, Foot::height);
+    let room = height.saturating_sub(below).max(1);
     sheet.shown.clear();
     let mut page = match (state.room(), state.details()) {
         (Some(open), Some(top)) => {
@@ -185,7 +203,7 @@ pub fn render(
         (Some(open), None) => messages(state, open, area.width, room, &styles, keymap, sheet),
         (None, _) => list(state, area.width, room, &styles, keymap, sheet),
     };
-    if let Some(note) = state.note() {
+    if let Some(note) = state.note().filter(|_| foot.is_none()) {
         page.note = Some(Line::styled(note.to_owned(), styles.warning()));
     }
     page.rows.truncate(room);
@@ -204,6 +222,9 @@ pub fn render(
     {
         buf.set_line(area.x, area.bottom() - 3, &note, area.width);
     }
+    if let Some(foot) = foot {
+        foot.draw(state, area, buf, views, sheet);
+    }
     if height >= 2 {
         let hints = chrome::hints(views, &page.footer, tokens::LIST_MUTED, styles.muted());
         buf.set_line(area.x, area.bottom() - 2, &hints, area.width);
@@ -214,6 +235,9 @@ pub fn render(
 /// What the page needs from Hermes for what is on the screen now. Each wish is told once.
 #[must_use]
 pub fn wish(state: &RoomsState, sheet: &mut Sheet) -> Option<RoomsInput> {
+    if let Some(input) = sheet.boxes.took_back(state) {
+        return Some(input);
+    }
     match state.room() {
         Some(open) => {
             let wants = sheet.wants_older(open, state.is_connected());
@@ -221,6 +245,11 @@ pub fn wish(state: &RoomsState, sheet: &mut Sheet) -> Option<RoomsInput> {
         }
         None => sheet.new_rows().map(RoomsInput::Shown),
     }
+}
+
+/// Whether the messages of a room are on the screen, with the box below them.
+fn is_writing(state: &RoomsState) -> bool {
+    state.room().is_some() && state.details().is_none()
 }
 
 /// What a key does here.
@@ -233,6 +262,10 @@ pub fn handle_key(
 ) -> Option<RoomsInput> {
     if key.kind == KeyKind::Release {
         return None;
+    }
+    if is_writing(state) {
+        sheet.boxes.ready(state, keymap, None);
+        return room_key(state, key, keymap, sheet, Instant::now());
     }
     let is_press = key.kind == KeyKind::Press;
     let ctrl = Mods {
@@ -247,20 +280,20 @@ pub fn handle_key(
         return once(match action {
             RoomsAction::Reload => RoomsKey::Reload,
             RoomsAction::Details => RoomsKey::Details,
+            // What they are about stands below the details.
+            RoomsAction::Stop | RoomsAction::Continue => return None,
         });
     }
     if key.mods != Mods::default() {
         return None;
     }
-    let is_reading = state.room().is_some() && state.details().is_none();
     let step = match key.code {
         KeyCode::Enter => return once(RoomsKey::Enter),
         KeyCode::Esc => return once(RoomsKey::Back),
         KeyCode::Up => RoomsKey::Up,
         KeyCode::Down => RoomsKey::Down,
-        // Among the messages a letter does nothing: it belongs to what a person writes there.
-        KeyCode::Char('k') if !is_reading => RoomsKey::Up,
-        KeyCode::Char('j') if !is_reading => RoomsKey::Down,
+        KeyCode::Char('k') => RoomsKey::Up,
+        KeyCode::Char('j') => RoomsKey::Down,
         KeyCode::PageUp => RoomsKey::PageUp,
         KeyCode::PageDown => RoomsKey::PageDown,
         KeyCode::Home => RoomsKey::First,
@@ -271,6 +304,275 @@ pub fn handle_key(
         (Some(open), None) => sheet.step(open, step),
         (Some(_), Some(_)) => Some(RoomsInput::DetailsFrom(sheet.details_step(step))),
         (None, _) => Some(RoomsInput::Key(step)),
+    }
+}
+
+/// Scroll the messages by one row, whatever stands in the box.
+#[must_use]
+pub fn scroll(state: &RoomsState, is_up: bool, sheet: &mut Sheet) -> Option<RoomsInput> {
+    let step = if is_up { RoomsKey::Up } else { RoomsKey::Down };
+    match (state.room(), state.details()) {
+        _ if state.question().is_some() => None,
+        (Some(open), None) => sheet.step(open, step),
+        (Some(_), Some(_)) => Some(RoomsInput::DetailsFrom(sheet.details_step(step))),
+        (None, _) => Some(RoomsInput::Key(step)),
+    }
+}
+
+/// Put a paste into the box of the open room. Anywhere else it does nothing.
+#[must_use]
+pub fn paste(state: &RoomsState, text: &str, sheet: &mut Sheet) -> Option<RoomsInput> {
+    if !is_writing(state) || state.question().is_some() {
+        return None;
+    }
+    sheet.boxes.paste(state, text)
+}
+
+/// What a key does among the messages. Every sign belongs to the box, and so does a key that
+/// moves or deletes there while it has a text.
+fn room_key(
+    state: &RoomsState,
+    key: Key,
+    keymap: &KeyMap,
+    sheet: &mut Sheet,
+    now: Instant,
+) -> Option<RoomsInput> {
+    let open = state.room()?;
+    let is_press = key.kind == KeyKind::Press;
+    let is_bare = key.mods == Mods::default();
+    let is_cancel = key.code == KeyCode::Char('c')
+        && key.mods
+            == Mods {
+                ctrl: true,
+                ..Mods::default()
+            };
+    if state.question().is_some() {
+        let answer = match key.code {
+            KeyCode::Enter | KeyCode::Char('y') if is_bare => true,
+            KeyCode::Esc | KeyCode::Char('n') if is_bare => false,
+            _ if is_cancel => false,
+            _ => return None,
+        };
+        return is_press.then_some(RoomsInput::Answer(answer));
+    }
+    let once = |does| is_press.then_some(RoomsInput::Key(does));
+    if is_cancel {
+        return once(RoomsKey::Close);
+    }
+    let text = sheet.boxes.open(state)?;
+    let has_text = !text.is_empty() || text.is_collecting_burst();
+    let is_sign = matches!(key.code, KeyCode::Char(_))
+        && !(key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other);
+    let edit = keymap
+        .resolve(&key, KeyContext::Composer)
+        .filter(|action| writing::edits(*action));
+    if !is_sign
+        && (edit.is_none() || !has_text)
+        && let Some(action) = keymap.resolve_rooms(&key)
+    {
+        return once(match action {
+            RoomsAction::Reload => RoomsKey::Reload,
+            RoomsAction::Details => RoomsKey::Details,
+            RoomsAction::Stop => RoomsKey::Stop,
+            RoomsAction::Continue => RoomsKey::Continue,
+        });
+    }
+    let step = match (key.code, edit) {
+        (KeyCode::Esc, _) if is_bare => return once(RoomsKey::Back),
+        (KeyCode::PageUp, _) if is_bare => Some(RoomsKey::PageUp),
+        (KeyCode::PageDown, _) if is_bare => Some(RoomsKey::PageDown),
+        (KeyCode::Home, _) if is_bare && !has_text => Some(RoomsKey::First),
+        (KeyCode::End, _) if is_bare && !has_text => Some(RoomsKey::Last),
+        // At the edge of the text these go on among the messages.
+        (_, Some(Action::MoveUp)) if !has_text || text.cursor_on_first_row() => Some(RoomsKey::Up),
+        (_, Some(Action::MoveDown)) if !has_text || text.cursor_on_last_row() => {
+            Some(RoomsKey::Down)
+        }
+        _ => None,
+    };
+    if let Some(step) = step {
+        return sheet.step(open, step);
+    }
+    let is_submit = keymap.resolve(&key, KeyContext::Composer) == Some(Action::Submit);
+    if is_sign || edit.is_some() || (is_submit && is_press) {
+        return sheet.boxes.key(state, key, now);
+    }
+    None
+}
+
+/// What stands below the messages of a room: a message on its way, one place for a word about
+/// what is written, and the box.
+struct Foot {
+    rows: Rows,
+    question: Option<Sight>,
+    of_box: u16,
+}
+
+impl Foot {
+    /// All rows below the messages, the one with the keys and the last one included.
+    fn height(&self) -> usize {
+        self.rows.len() + usize::from(self.of_box) + 2
+    }
+
+    fn draw(
+        self,
+        state: &RoomsState,
+        area: Rect,
+        buf: &mut Buffer,
+        views: &ViewStyles,
+        sheet: &mut Sheet,
+    ) {
+        let number = state.question().map(|question| question.number);
+        let sight = number.zip(self.question);
+        sheet.question.note(sight, area.width, Instant::now());
+        let end = area.bottom().saturating_sub(2);
+        let top = end.saturating_sub(self.of_box).max(area.top());
+        let first = top.saturating_sub(u16::try_from(self.rows.len()).unwrap_or(u16::MAX));
+        for (line, y) in self.rows.iter().zip(first.max(area.top())..top) {
+            buf.set_line(area.x, y, line, area.width);
+        }
+        let place = Rect::new(area.x, top, area.width, end.saturating_sub(top));
+        if let Some(text) = sheet.boxes.open_mut(state)
+            && !place.is_empty()
+            && self.of_box > 0
+        {
+            let section = text.section(area.width, place.height).for_a_room();
+            section
+                .in_conversation("", state.question().is_none())
+                .render_with_theme(place, buf, views);
+        }
+    }
+}
+
+fn foot(state: &RoomsState, area: Rect, styles: &Styles<'_>, sheet: &mut Sheet) -> Option<Foot> {
+    let open = state.room().filter(|_| is_writing(state))?;
+    let width = area.width;
+    // A line about the place, the keys, the voice row, and something of the room itself.
+    let spare = area.height.saturating_sub(5);
+    let most = (area.height / PART).clamp(1, BOX).min(spare);
+    let text = sheet.boxes.open_mut(state)?;
+    // Without a room there is nothing to write to. The words of a person stay there all the same.
+    let of_box = if most == 0 || (open.gone().is_some() && text.is_empty()) {
+        0
+    } else {
+        text.section(width, most).height(width).min(most)
+    };
+    let draft = text.text().to_owned();
+    let mut rows = Rows::new();
+    let mut question = None;
+    if let Some(asked) = state.question_text() {
+        rows = prose(&asked, width, styles.warning());
+        let total = rows.len();
+        rows.truncate(usize::from(spare.saturating_sub(of_box)) + 1);
+        question = Some(Sight {
+            top: 0,
+            room: rows.len(),
+            total,
+        });
+    } else {
+        let mut words = about_the_text(state, open, &draft, width, styles);
+        let room = usize::from(spare.saturating_sub(of_box)) + 1;
+        // The last ones are about the text that Enter sends.
+        words.drain(..words.len().saturating_sub(room));
+        let free = room - words.len();
+        rows.extend(outgoing(state, width, free, styles));
+        rows.extend(words);
+    }
+    Some(Foot {
+        rows,
+        question,
+        of_box,
+    })
+}
+
+/// The message whose answer is not here yet.
+fn outgoing(state: &RoomsState, width: u16, free: usize, styles: &Styles<'_>) -> Rows {
+    let Some(outgoing) = state.outgoing() else {
+        return Rows::new();
+    };
+    let style = if outgoing.is_unknown {
+        styles.warning()
+    } else {
+        styles.muted()
+    };
+    let said = prose(outgoing.said, width, style);
+    let said = said.into_iter().filter(|_| !outgoing.said.is_empty());
+    let mut text: Vec<String> = outgoing
+        .text
+        .lines()
+        .flat_map(|line| word_wrapped(line, width.saturating_sub(2).min(PROSE)))
+        .collect();
+    if text.len() > OUTGOING {
+        text.truncate(OUTGOING);
+        if let Some(last) = text.last_mut() {
+            *last = format!("{} …", cut_to_width(last, width.saturating_sub(4)));
+        }
+    }
+    let mut rows = vec![Line::default(), Line::styled("You", styles.title())];
+    let line = |text| Line::from(vec![Span::raw("  "), Span::styled(text, styles.row())]);
+    rows.extend(text.into_iter().map(line));
+    rows.extend(said);
+    // What is known about it stands last.
+    rows.drain(..rows.len().saturating_sub(free));
+    rows
+}
+
+/// Who answers what stands in the box, or why it can't be sent. One row at least, so that
+/// nothing moves when somebody begins to write.
+fn about_the_text(
+    state: &RoomsState,
+    open: &OpenRoom,
+    draft: &str,
+    width: u16,
+    styles: &Styles<'_>,
+) -> Rows {
+    let mut rows = Rows::new();
+    if let Some(note) = state.note() {
+        rows.extend(prose(note, width, styles.warning()));
+    }
+    if draft.trim().is_empty() {
+        if rows.is_empty() {
+            rows.push(news_below(open, styles).unwrap_or_default());
+        }
+        return rows;
+    }
+    if let Some(why) = state.why_back() {
+        rows.extend(prose(why, width, styles.warning()));
+    }
+    match state.obstacle() {
+        // The note says it already.
+        Some(why) if state.note() == Some(&why) => {}
+        Some(why) => {
+            let text = format!("Enter sends nothing now. {why}");
+            rows.extend(prose(&text, width, styles.muted()));
+        }
+        None => {
+            let texts = state.who_answers(draft);
+            let fits = |text: &&String| columns(text) <= usize::from(width);
+            let text = texts.iter().find(fits).or(texts.last());
+            let text = text.map(|text| cut_to_width(text, width));
+            rows.push(Line::styled(text.unwrap_or_default(), styles.row()));
+        }
+    }
+    rows
+}
+
+/// What came in below while the reader was further up.
+fn news_below(open: &OpenRoom, styles: &Styles<'_>) -> Option<Line<'static>> {
+    match open.new_below() {
+        _ if open.gone().is_some() => None,
+        0 if open.is_loading() && open.log().last() > open.log().base() => {
+            Some(Line::styled("Reading newer messages…", styles.muted()))
+        }
+        0 => None,
+        1 => Some(Line::styled(
+            "1 new message below. End goes to it.",
+            styles.warning(),
+        )),
+        count => {
+            let text = format!("{count} new messages below. End goes to the last one.");
+            Some(Line::styled(text, styles.warning()))
+        }
     }
 }
 
@@ -354,6 +656,10 @@ fn head(
         }
         None => {}
     }
+    if let Some(paused) = open.paused() {
+        let text = paused.text(&key_of(keymap, RoomsAction::Continue));
+        rows.extend(prose(&text, width, styles.row()));
+    }
     if rows.len() > most {
         rows.truncate(most.saturating_sub(1).max(1));
         let text = match keys.details.as_str() {
@@ -420,38 +726,49 @@ fn messages(
     }
     rows.extend(sheet.rows(open, height));
 
-    let note = match open.new_below() {
-        _ if open.gone().is_some() => None,
-        0 if open.is_loading() && open.log().last() > open.log().base() => {
-            Some(Line::styled("Reading newer messages…", styles.muted()))
-        }
-        0 => None,
-        1 => Some(Line::styled(
-            "1 new message below. End goes to it.",
-            styles.warning(),
-        )),
-        count => {
-            let text = format!("{count} new messages below. End goes to the last one.");
-            Some(Line::styled(text, styles.warning()))
-        }
-    };
+    Page {
+        rows,
+        footer: room_footer(state, open, width, keymap, sheet),
+        ..Page::default()
+    }
+}
+
+fn room_footer(
+    state: &RoomsState,
+    open: &OpenRoom,
+    width: u16,
+    keymap: &KeyMap,
+    sheet: &Sheet,
+) -> String {
+    if state.question().is_some() {
+        return hint(&[("Enter", "stop them"), ("Esc", "don't")], width);
+    }
     let keys = key_names(keymap);
-    let footer = hint(
+    let has_text = sheet.draft(state).is_some_and(|text| !text.is_empty());
+    let key = |action, is_there: bool| {
+        let key = key_of(keymap, action);
+        if is_there { key } else { String::new() }
+    };
+    let stop = key(RoomsAction::Stop, state.can_stop());
+    let is_paused = open.paused().is_some_and(|paused| paused.can_go_on());
+    let go_on = key(RoomsAction::Continue, is_paused);
+    let (scroll, newest) = if has_text {
+        ("PgUp/PgDn", "")
+    } else {
+        ("↑↓", "End")
+    };
+    hint(
         &[
-            ("↑↓", "scroll"),
-            ("End", "newest"),
+            (&stop, "stop"),
+            (&go_on, "go on"),
+            (scroll, "scroll"),
+            (newest, "newest"),
             (&keys.details, "details"),
             (&keys.reload, "read again"),
             ("Esc", "back"),
         ],
         width,
-    );
-    Page {
-        rows,
-        note,
-        footer,
-        ..Page::default()
-    }
+    )
 }
 
 #[expect(clippy::too_many_arguments, reason = "the page and where it is drawn")]

@@ -1,7 +1,9 @@
 //! One open room: its messages without a gap, and what goes on in it now.
 
+use super::answers::Rule;
 use super::facts::{About, Failure, LogAnswer, StateAnswer, number, short};
-use super::log::{Entry, Fit, Log, collect};
+use super::log::{Fit, Log, Part, collect};
+use super::paused::Paused;
 use super::status::Status;
 use super::{PAGE, RoomsEffect, Serials, Tries};
 
@@ -41,7 +43,7 @@ struct Older {
     /// The number before the first event of the page.
     base: u64,
     /// What is here of the page. A page can come in parts.
-    entries: Vec<Entry>,
+    part: Part,
     last: u64,
 }
 
@@ -56,6 +58,8 @@ pub struct OpenRoom {
     end: u64,
     has_begun: bool,
     status: Option<Status>,
+    /// Who gets a message that names nobody.
+    rule: Rule,
     anchor: Anchor,
     /// The last number that the reader has seen, or could have seen.
     seen: u64,
@@ -89,6 +93,7 @@ impl OpenRoom {
             end: 0,
             has_begun: false,
             status: None,
+            rule: Rule::Unknown,
             anchor: Anchor::Bottom,
             seen: 0,
             gone: None,
@@ -124,6 +129,17 @@ impl OpenRoom {
     #[must_use]
     pub fn status(&self) -> Option<&Status> {
         self.status.as_ref()
+    }
+
+    pub(super) fn rule(&self) -> &Rule {
+        &self.rule
+    }
+
+    /// The discussion that came to a limit last, and whether it can go on.
+    #[must_use]
+    pub fn paused(&self) -> Option<Paused> {
+        let most = self.status.as_ref()?.max_continues;
+        Paused::of(&self.log, most).filter(|_| self.gone.is_none())
     }
 
     #[must_use]
@@ -276,6 +292,7 @@ impl OpenRoom {
         self.end = about.latest.unwrap_or(self.log.last() + 1);
         self.about = about;
         self.status = Some(Status::new(answer.driver_status.as_ref(), &self.about));
+        self.rule = Rule::new(answer.context.as_ref());
         self.go_on(serials)
     }
 
@@ -408,21 +425,21 @@ impl OpenRoom {
         self.older_failed = None;
         self.wants_older = false;
         let base = self.log.base().saturating_sub(PAGE);
-        self.ask_older(base, base, Vec::new(), serials)
+        self.ask_older(base, base, Part::default(), serials)
     }
 
     fn ask_older(
         &mut self,
         base: u64,
         last: u64,
-        entries: Vec<Entry>,
+        part: Part,
         serials: &mut Serials,
     ) -> Vec<RoomsEffect> {
         let serial = serials.next();
         self.older = Some(Older {
             serial,
             base,
-            entries,
+            part,
             last,
         });
         vec![RoomsEffect::Log {
@@ -454,22 +471,16 @@ impl OpenRoom {
             return self.follow(serials);
         }
         let end = self.log.base();
-        let last = collect(
-            &page.events,
-            older.last,
-            end,
-            &self.about,
-            &mut older.entries,
-        );
+        let last = collect(&page.events, older.last, end, &self.about, &mut older.part);
         if last == older.last {
             self.older_failed = Some("Hermes sent none of them.".to_owned());
             return Vec::new();
         }
         if last < end {
-            return self.ask_older(older.base, last, older.entries, serials);
+            return self.ask_older(older.base, last, older.part, serials);
         }
-        let has_nothing_to_show = older.entries.is_empty();
-        self.log.prepend(older.entries, older.base);
+        let has_nothing_to_show = older.part.entries.is_empty();
+        self.log.prepend(older.part, older.base);
         if has_nothing_to_show {
             return self.load_older(true, serials);
         }

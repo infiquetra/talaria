@@ -703,6 +703,8 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("hooks_reload", &["ctrl+r"][..]),
         ("rooms_reload", &["ctrl+r"][..]),
         ("rooms_details", &["f2", "ctrl+e"][..]),
+        ("rooms_stop", &["ctrl+x"][..]),
+        ("rooms_continue", &["ctrl+t"][..]),
     ];
     rows.into_iter()
         .map(|(name, chords)| {

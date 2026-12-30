@@ -1371,7 +1371,7 @@ The [keys](keybindings.md#shell-hooks) can be changed. The page works with the H
 ## Group chats
 
 In a group chat, which Hermes also calls a room, several profiles answer the same messages. `/rooms` shows the ones of all
-profiles, reads them and follows them live. It only reads. You make a room and write in it with Hermes Desktop.
+profiles, follows them live, and lets you write in them. You make a room and choose its members with Hermes Desktop.
 
 The list has the room with the newest change first, with its profile, its members, when it changed, and what goes on now:
 
@@ -1396,14 +1396,53 @@ many are new. End goes to the last one.
 Above the messages you see who is answering since when, and what needs somebody:
 
 - **An approval** has the member, the first line of the command and until when Hermes waits. F2 shows the command in full. Alt+A goes
-  to it, or open the session of the member in [`/fleet`](keybindings.md#fleet-keys); its name begins with "Group:". You answer there, not in the room.
+  to it, or open the session of the member in [`/fleet`](keybindings.md#fleet-keys), where it has the name of the room and of the member, such as
+  `Group: Plans · ada`. Alerts call it so too. You answer there, not in the room.
 - **A stuck turn** can only be ended in Hermes Desktop. Without that, Hermes puts it aside by itself after a minute or two.
 
 If the connection is lost, the page says so, and goes on where it was when Hermes is back. A room that was made anew
 meanwhile is read from its start. If a room is disbanded or deleted while you read it, a sentence says so, what you
 have read stays, and Esc goes back to the list.
 
-The page asks Hermes only when Hermes says that a room has changed, and never while it is closed. The
+### Write in a room
+
+Type in the box below the messages and press Enter. Every member that a message wakes is a turn on a model, so the line above the
+box says who will answer while you write:
+
+| The line | When |
+|---|---|
+| `3 members answer: ada, bob and cleo.` | You name nobody, or write `@all`. |
+| `1 member answers: ada.` | You name one with `@ada`. Two names wake two. |
+| `Nobody here is called @zoe: 3 members answer: …` | The name is nobody's, and then everybody answers. `@ada.` and `@ada:` are such names too: Hermes counts the dot. |
+| `ada decides who answers: at most 3 members.` | The room has a lead. The turn in which the lead decides comes on top. |
+| `The room decides who answers: at most 3 members.` | A model chooses. |
+| `Talaria can't know how many answer: at most 3 members.` | Hermes doesn't say how the room chooses. |
+
+The number is that of the first round. A member that an answer names answers too.
+
+- **A message goes out once.** If the answer of Hermes is lost, the message stands above the box with the words that it is not known whether it
+  arrived. Talaria then looks for it in the room, and sends it again only if it is not there, as the same message, so that Hermes takes it once.
+  That also works when Hermes was stopped or killed meanwhile, and while the page is closed. Until it is known, no second message goes out.
+- **A message that can't go out comes back into the box**, with the reason. That is so for one that Hermes refuses, for one above 64 KiB, for one that did not
+  arrive within about five minutes, and for one that did not arrive before you stopped the members.
+- **Your draft stays** when you leave the room or the page, one for each room, until you close Talaria. Nothing but Enter sends it. A paste is one
+  text, and an Enter in it sends nothing.
+- **Without a connection, and while Hermes isn't running the room,** Enter sends nothing. The text stays, and the line says why.
+
+The box has no history: ↑ goes on among the messages, and what you write here is not in the history of your prompts. Slash commands,
+`@` for files and vim editing are for sessions, not for rooms.
+
+### Stop the members, and let a discussion go on
+
+Ctrl+X asks whether to stop everybody in the room. The question says how many turns that ends, and that messages which wait for an answer are
+dropped too: nobody will answer them. The number follows what happens while you read. Afterwards you see what Hermes says about the room.
+
+Members answer each other for some rounds, and then the discussion is paused. A line above the messages says so. Ctrl+T lets it go
+on, which is a new round of turns, and the line says how often that is still possible. When it isn't any more, the line says why: it was done as often as the room allows,
+the members were stopped, or they were changed. A new message begins a new discussion.
+
+The page asks Hermes only when Hermes says that a room has changed, and while it is closed only to find out about a message or a stop
+whose answer was lost. The
 [keys](keybindings.md#group-chats) can be changed. It needs a Hermes with group chats, and says so where it finds an older one.
 
 ## MCP servers

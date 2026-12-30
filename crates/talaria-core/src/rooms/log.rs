@@ -43,13 +43,50 @@ impl Entry {
     }
 }
 
+/// A fact about the order of things in a room that is not shown as such.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Mark {
+    pub(super) seq: u64,
+    pub(super) of: Of,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Of {
+    /// A person wrote something.
+    Written {
+        event: String,
+        thread: String,
+    },
+    /// How a discussion stands. `is_paused` when it came to a limit.
+    Outcome {
+        discussion: String,
+        thread: String,
+        is_paused: bool,
+    },
+    /// The members were told to go on, for the `grant`th time.
+    Continued {
+        discussion: String,
+        grant: u64,
+    },
+    Stopped,
+    /// The members were changed.
+    Reseated,
+}
+
+/// What was read of some events.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Part {
+    pub(super) entries: Vec<Entry>,
+    marks: Vec<Mark>,
+}
+
 /// The events above `base` up to `last`. Those that say nothing to a person are not kept, but
 /// they are counted: the two numbers say what is here.
 #[derive(Clone, Debug, Default)]
 pub struct Log {
     base: u64,
     last: u64,
-    entries: Vec<Entry>,
+    part: Part,
 }
 
 /// What a page of the log is, seen from the place where it has to go on.
@@ -71,13 +108,17 @@ impl Log {
         Self {
             base,
             last: base,
-            entries: Vec::new(),
+            part: Part::default(),
         }
     }
 
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
-        &self.entries
+        &self.part.entries
+    }
+
+    pub(super) fn marks(&self) -> &[Mark] {
+        &self.part.marks
     }
 
     /// Every event up to this number is not here yet.
@@ -102,13 +143,14 @@ impl Log {
 
     /// Put newer events below.
     pub(super) fn append(&mut self, events: &[RoomEvent], room: &About) {
-        self.last = collect(events, self.last, u64::MAX, room, &mut self.entries);
+        self.last = collect(events, self.last, u64::MAX, room, &mut self.part);
     }
 
     /// Put older ones above, `base` being the number before the first of them.
-    pub(super) fn prepend(&mut self, mut older: Vec<Entry>, base: u64) {
-        older.append(&mut self.entries);
-        self.entries = older;
+    pub(super) fn prepend(&mut self, mut older: Part, base: u64) {
+        older.entries.append(&mut self.part.entries);
+        older.marks.append(&mut self.part.marks);
+        self.part = older;
         self.base = base;
     }
 }
@@ -119,7 +161,7 @@ pub(super) fn collect(
     after: u64,
     end: u64,
     room: &About,
-    into: &mut Vec<Entry>,
+    into: &mut Part,
 ) -> u64 {
     let mut order: Vec<&RoomEvent> = events.iter().collect();
     order.sort_by_key(|event| event.seq);
@@ -131,7 +173,7 @@ pub(super) fn collect(
         }
         let at_ms = millis(event.created_at);
         if seq > last + 1 {
-            into.push(Entry {
+            into.entries.push(Entry {
                 seq: last + 1,
                 at_ms,
                 what: What::Note(HOLE.to_owned()),
@@ -139,10 +181,35 @@ pub(super) fn collect(
         }
         last = seq;
         if let Some(what) = what(event, room) {
-            into.push(Entry { seq, at_ms, what });
+            into.entries.push(Entry { seq, at_ms, what });
+        }
+        if let Some(of) = mark(event) {
+            into.marks.push(Mark { seq, of });
         }
     }
     last
+}
+
+fn mark(event: &RoomEvent) -> Option<Of> {
+    let own = |key| text(&event.payload, key).to_owned();
+    Some(match event.kind.as_str() {
+        "message.user" => Of::Written {
+            event: event.event_id.clone(),
+            thread: own("thread_id"),
+        },
+        "room.activity" => Of::Outcome {
+            discussion: own("discussion_event_id"),
+            thread: own("thread_id"),
+            is_paused: text(&event.payload, "status") == "bounded",
+        },
+        "room.continued" => Of::Continued {
+            discussion: own("discussion_event_id"),
+            grant: event.payload.get("grant").and_then(Value::as_u64)?,
+        },
+        "room.stop_requested" => Of::Stopped,
+        "room.members_changed" => Of::Reseated,
+        _ => return None,
+    })
 }
 
 /// What an event says to a person. Nothing for one that only Hermes needs.

@@ -29,6 +29,24 @@ struct Hermes {
     asked: Vec<RoomsEffect>,
     unread: Vec<String>,
     is_down: bool,
+    /// What happens to the next requests that change something.
+    faults: VecDeque<Fault>,
+    /// The numbers of the messages by the ids they were sent with.
+    taken: BTreeMap<String, u64>,
+    /// Every id of a stop.
+    stops: Vec<String>,
+    routing: Option<Value>,
+}
+
+/// What goes wrong with a request that changes something.
+enum Fault {
+    /// Hermes did it, and its answer was lost.
+    LostAfter,
+    /// It never came to Hermes.
+    LostBefore,
+    NoWay,
+    /// Hermes says no. With `true` it also says that it kept nothing.
+    Refused(&'static str, &'static str, bool),
 }
 
 fn key(profile: &str, id: &str) -> RoomKey {
@@ -168,6 +186,9 @@ impl Hermes {
                     }
                     Some(room) => {
                         let mut value = json!({"room": Self::wire(room, &key.room_id, true)});
+                        if let Some(context) = &self.routing {
+                            value["context"] = context.clone();
+                        }
                         if let Some(driver) = room.driver.as_ref().filter(|_| !room.disbanded) {
                             value["driver_status"] = driver.clone();
                         }
@@ -204,7 +225,96 @@ impl Hermes {
                 };
                 RoomsInput::Log { serial, result }
             }
+            RoomsEffect::Send {
+                serial,
+                key,
+                event_id,
+                text,
+            } => {
+                let result = self.change(|hermes| hermes.take_in(&key.room_id, &event_id, &text));
+                let result = result.map(|seq| Sent { seq });
+                RoomsInput::Sent { serial, result }
+            }
+            RoomsEffect::Stop {
+                serial,
+                key,
+                cancel_id,
+            } => {
+                let result = self.change(|hermes| {
+                    if !hermes.stops.contains(&cancel_id) {
+                        hermes.stops.push(cancel_id.clone());
+                        hermes.add(
+                            &key.room_id,
+                            "room.stop_requested",
+                            json!({"cancel_id": cancel_id}),
+                        );
+                        hermes.room(&key.room_id).driver = Some(driver(json!({})));
+                    }
+                    2
+                });
+                RoomsInput::Stopped { serial, result }
+            }
+            RoomsEffect::Continue {
+                serial,
+                key,
+                discussion,
+            } => {
+                let result = self.change(|hermes| {
+                    let events = &hermes.room(&key.room_id).events;
+                    let is_grant = |event: &&Value| event["kind"] == "room.continued";
+                    let grant = events.iter().filter(is_grant).count() + 1;
+                    let payload = json!({"discussion_event_id": discussion, "thread_id": "t",
+                        "grant": grant});
+                    hermes.add(&key.room_id, "room.continued", payload);
+                });
+                RoomsInput::Continued { serial, result }
+            }
+            RoomsEffect::Tell(text) => panic!("nobody asks Hermes this: {text}"),
         }
+    }
+
+    /// Do something, unless the next fault is about it.
+    fn change<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> Result<T, Refusal> {
+        let refused = |failure, words: &str, was_not_taken| {
+            Err(Refusal {
+                failure,
+                words: words.to_owned(),
+                was_not_taken,
+            })
+        };
+        if self.is_down {
+            return refused(Failure::NotConnected("no socket".to_owned()), "", false);
+        }
+        match self.faults.pop_front() {
+            None => Ok(act(self)),
+            Some(Fault::LostAfter) => {
+                act(self);
+                refused(Failure::Lost, "", false)
+            }
+            Some(Fault::LostBefore) => refused(Failure::Lost, "", false),
+            Some(Fault::NoWay) => refused(Failure::NotConnected("no socket".to_owned()), "", false),
+            Some(Fault::Refused(said, words, was_not_taken)) => {
+                let said = said.to_owned();
+                refused(Failure::Refused { said }, words, was_not_taken)
+            }
+        }
+    }
+
+    /// Hermes keeps one message for one id.
+    fn take_in(&mut self, room: &str, id: &str, text: &str) -> u64 {
+        if let Some(seq) = self.taken.get(id) {
+            return *seq;
+        }
+        let place = self.room(room);
+        let seq = place.events.len() + 1;
+        let mut said = user(seq, text);
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(id.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        said["event_id"] = json!(format!("user:{hex}"));
+        said["payload"]["thread_id"] = json!(id);
+        place.events.push(said);
+        self.taken.insert(id.to_owned(), seq as u64);
+        seq as u64
     }
 
     /// Answer everything until nothing is asked any more.
@@ -212,6 +322,10 @@ impl Hermes {
         let mut waiting = VecDeque::from(effects);
         let mut left = 10_000;
         while let Some(effect) = waiting.pop_front() {
+            if matches!(effect, RoomsEffect::Tell(_)) {
+                self.asked.push(effect);
+                continue;
+            }
             left -= 1;
             assert!(left > 0, "it asks for ever: {effect:?}");
             let answer = self.answer(&effect);
@@ -244,6 +358,8 @@ impl Hermes {
         state
     }
 }
+
+mod posting;
 
 /// The messages that are here, as the numbers in their texts.
 fn numbers(state: &RoomsState) -> Vec<usize> {
