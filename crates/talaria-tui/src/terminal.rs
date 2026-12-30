@@ -3159,8 +3159,9 @@ pub(crate) fn push_sgr(out: &mut String, params: &str) {
 
 #[cfg(test)]
 mod size_watch_tests {
-    use super::SizeWatch;
+    use super::{LATE_REPORT, SizeWatch};
     use crossterm::event::Event;
+    use std::time::Instant;
 
     const OLD: (u16, u16) = (80, 24);
     const NEW: (u16, u16) = (100, 30);
@@ -3172,32 +3173,67 @@ mod size_watch_tests {
     #[test]
     fn a_size_nobody_reported_is_told_once() {
         let mut watch = SizeWatch::new(Some(OLD));
-        assert_eq!(watch.changed(Some(OLD), || Some(OLD)), None);
-        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), Some(NEW));
-        assert_eq!(watch.changed(Some(NEW), || panic!("read again")), None);
+        let at = Instant::now();
+        assert_eq!(watch.changed(Some(OLD), || Some(OLD), at), None);
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), Some(NEW));
+        assert_eq!(watch.changed(Some(NEW), || panic!("read again"), at), None);
         // The library reports it late.
-        assert!(!watch.passes(&resize(NEW)));
+        assert!(!watch.passes(&resize(NEW), at));
         // The same size again is a wish of the terminal to be drawn again.
-        assert!(watch.passes(&resize(NEW)));
+        assert!(watch.passes(&resize(NEW), at));
     }
 
     #[test]
     fn a_size_the_library_reported_is_not_told_again() {
         let mut watch = SizeWatch::new(Some(OLD));
-        assert_eq!(watch.changed(Some(OLD), || Some(OLD)), None);
-        assert!(watch.passes(&resize(NEW)));
-        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), None);
+        let at = Instant::now();
+        assert_eq!(watch.changed(Some(OLD), || Some(OLD), at), None);
+        assert!(watch.passes(&resize(NEW), at));
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), None);
     }
 
     #[test]
     fn a_size_that_cannot_be_read_changes_nothing() {
         let mut watch = SizeWatch::new(Some(OLD));
-        assert_eq!(watch.changed(None, || Some(NEW)), None);
-        assert_eq!(watch.changed(Some((0, 0)), || Some(NEW)), None);
-        assert_eq!(watch.changed(Some(NEW), || None), None);
+        let at = Instant::now();
+        assert_eq!(watch.changed(None, || Some(NEW), at), None);
+        assert_eq!(watch.changed(Some((0, 0)), || Some(NEW), at), None);
+        assert_eq!(watch.changed(Some(NEW), || None, at), None);
         // It is asked for again the next time.
-        assert_eq!(watch.changed(Some(NEW), || Some(NEW)), Some(NEW));
-        assert!(watch.passes(&Event::FocusGained));
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), Some(NEW));
+        assert!(watch.passes(&Event::FocusGained, at));
+    }
+
+    #[test]
+    fn a_change_before_the_report_of_the_last_one_waits_for_both_reports() {
+        const NEXT: (u16, u16) = (101, 30);
+        let mut watch = SizeWatch::new(Some(OLD));
+        let at = Instant::now();
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), Some(NEW));
+        assert_eq!(watch.changed(Some(NEXT), || Some(NEXT), at), Some(NEXT));
+        // The library reads the size when it looks at the signal, so both say the last one.
+        assert!(!watch.passes(&resize(NEXT), at));
+        assert!(!watch.passes(&resize(NEXT), at));
+        assert!(watch.passes(&resize(NEXT), at));
+    }
+
+    #[test]
+    fn a_late_report_is_dropped_when_the_library_was_first_with_the_next_size() {
+        const NEXT: (u16, u16) = (101, 30);
+        let mut watch = SizeWatch::new(Some(OLD));
+        let at = Instant::now();
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), Some(NEW));
+        assert!(watch.passes(&resize(NEXT), at));
+        assert!(!watch.passes(&resize(NEXT), at));
+        assert_eq!(watch.changed(Some(NEXT), || Some(NEXT), at), None);
+    }
+
+    #[test]
+    fn a_wish_to_be_drawn_again_counts_when_the_report_never_came() {
+        let mut watch = SizeWatch::new(Some(OLD));
+        let at = Instant::now();
+        assert_eq!(watch.changed(Some(NEW), || Some(NEW), at), Some(NEW));
+        assert!(watch.passes(&resize(NEW), at + LATE_REPORT));
     }
 }
 
@@ -3269,9 +3305,22 @@ struct SizeWatch {
     seen: Option<(u16, u16)>,
     /// What the application was told last.
     told: Option<(u16, u16)>,
-    /// A size that the application was told before the library reported it.
-    ahead: Option<(u16, u16)>,
+    /// Set when the application was told a size before the library reported it.
+    ahead: Option<Ahead>,
 }
+
+/// Reports of the library that are still to come for sizes the application knows already.
+struct Ahead {
+    size: (u16, u16),
+    /// A second change can come before the report of the first one, and each brings its own.
+    reports: u32,
+    until: Instant,
+}
+
+/// How long after a change its report is still taken for a late one. The system can deliver the
+/// signal late on a busy machine. After that the same size again is a wish of the terminal to be
+/// drawn again.
+const LATE_REPORT: Duration = Duration::from_secs(1);
 
 impl SizeWatch {
     fn new(told: Option<(u16, u16)>) -> Self {
@@ -3288,6 +3337,7 @@ impl SizeWatch {
         &mut self,
         now: Option<(u16, u16)>,
         read: impl FnOnce() -> Option<(u16, u16)>,
+        at: Instant,
     ) -> Option<(u16, u16)> {
         let now = now.filter(|(cols, rows)| *cols > 0 && *rows > 0)?;
         if self.seen == Some(now) {
@@ -3298,18 +3348,37 @@ impl SizeWatch {
         if self.told.replace(size) == Some(size) {
             return None;
         }
-        self.ahead = Some(size);
+        let before = self
+            .ahead
+            .as_ref()
+            .filter(|ahead| at < ahead.until)
+            .map_or(0, |ahead| ahead.reports);
+        self.ahead = Some(Ahead {
+            size,
+            reports: before + 1,
+            until: at + LATE_REPORT,
+        });
         Some(size)
     }
 
     /// Whether an event of the library goes on. A new size does once.
-    fn passes(&mut self, event: &crossterm::event::Event) -> bool {
+    fn passes(&mut self, event: &crossterm::event::Event, at: Instant) -> bool {
         let crossterm::event::Event::Resize(cols, rows) = event else {
             return true;
         };
-        let size = Some((*cols, *rows));
-        self.told = size;
-        self.ahead.take() != size
+        let size = (*cols, *rows);
+        self.told = Some(size);
+        let Some(ahead) = self.ahead.as_mut().filter(|ahead| at < ahead.until) else {
+            return true;
+        };
+        if ahead.size != size {
+            // The library was first this time. What is still to come says this size too.
+            ahead.size = size;
+            return true;
+        }
+        let is_late = ahead.reports > 0;
+        ahead.reports = ahead.reports.saturating_sub(1);
+        !is_late
     }
 }
 
@@ -3387,7 +3456,8 @@ where
                 if stdin_hung_up() {
                     break;
                 }
-                if let Some((cols, rows)) = watch.changed(input_size(), || terminal_size().ok())
+                if let Some((cols, rows)) =
+                    watch.changed(input_size(), || terminal_size().ok(), Instant::now())
                     && !forward(crossterm::event::Event::Resize(cols, rows))
                 {
                     break;
@@ -3409,7 +3479,7 @@ where
                     Ok(true) => match crossterm::event::read() {
                         Ok(event) => {
                             quiet = 0;
-                            if watch.passes(&event) && !forward(event) {
+                            if watch.passes(&event, Instant::now()) && !forward(event) {
                                 break;
                             }
                         }
