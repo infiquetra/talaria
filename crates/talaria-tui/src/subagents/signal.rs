@@ -33,6 +33,13 @@ pub(crate) struct Signal {
 impl AgentClock {
     pub(crate) fn signal(self, row: &SubagentRow) -> Signal {
         let glyph = row.state.glyph();
+        if let Some(word) = row.said.filter(|_| !row.stop_requested) {
+            return Signal {
+                glyph,
+                label: word.to_string().into(),
+                wake_ms: None,
+            };
+        }
         let label = match row.state {
             _ if row.stop_requested => "stopping",
             RowState::Queued => "queued",

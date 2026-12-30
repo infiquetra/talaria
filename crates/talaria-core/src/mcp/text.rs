@@ -274,7 +274,11 @@ fn card_view(state: &McpState, c: &Card, now: Instant) -> CardView {
                     if left == 0 {
                         "Waiting for Hermes to give up…".into()
                     } else {
-                        format!("Waiting for approval… {}:{:02} left", left / 60, left % 60)
+                        let waits = signin.said.map_or_else(
+                            || "Waiting for approval…".to_owned(),
+                            |word| format!("Hermes says: {word} ·"),
+                        );
+                        format!("{waits} {}:{:02} left", left / 60, left % 60)
                     },
                 ]
             } else {
@@ -342,13 +346,15 @@ pub(super) fn server_facts(state: &McpState, row: &ServerRow, now: Instant) -> V
     let mut lines = vec![format!(
         "{} · {}",
         servers::kind(s),
-        if s.source == hermes_contract::schemas::McpServerSource::Plugin {
-            format!(
+        match s.source {
+            hermes_contract::schemas::McpServerSource::Plugin => format!(
                 "from plugin {}",
                 short(s.plugin.as_deref().unwrap_or("unknown"))
-            )
-        } else {
-            "from config".into()
+            ),
+            hermes_contract::schemas::McpServerSource::Config => "from config".into(),
+            hermes_contract::schemas::McpServerSource::NotInContract(word) => {
+                format!("from {word}")
+            }
         }
     )];
     if let Some(url) = &s.url {

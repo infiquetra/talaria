@@ -26,6 +26,88 @@ first one had not ended. The first version of the page then said "There was noth
 
 **Rule.** Don't read the number in the answer to a repeated request as what the request did.
 
+## 2026-12-30 — One new word kept a session from opening
+
+**Evidence.** Hermes at `95521a40` (after v1.1.1) has three places with a new word: `send_next` in `controls` of a waiting prompt, and `spend` in
+`ApprovalKind` and in `approval_kind` of a waiting question. The test puts a new word into every list of the v1.1.1 contract that Hermes sends:
+
+| | Places | Refused the whole answer |
+|---|---|---|
+| Before | 295 | 251 |
+| After | 295 | 0 |
+
+The other 44 are fixed words, which the generated types read as any text. `session.create` and `session.resume` were among the 251, with
+`unknown variant`, for one word in one waiting prompt. With the gateway of `95521a40` in the lab and a prompt waiting, `talaria --continue` ended with
+"the session reply did not decode", and the window that had the session open lost its queue. Now both show the queue, and steering and changing the
+waiting prompt work. A lab tool that calls Hermes's own `ask_spend` gave the `spend` card with its price, live and in a session that was opened later.
+
+**Mechanism.** serde refuses an unknown variant, and the error goes up to the outermost value. With an untagged union the message no longer even names
+the word: "data did not match any variant of untagged enum".
+
+**A trap.** `#[serde(untagged)]` on the last variant reads what is left, so the words that tell the members of a union apart must stay closed. Otherwise the
+first member takes every value. The union itself gets the variant instead.
+
+**Rule.** A list of words in an answer of another program is open. Decode it so, and test it with a word that nobody has yet.
+
+## 2026-12-30 — The result in a receipt tells a lost prompt from one that ran
+
+**Evidence.** Stock Hermes v1.1.1 in the lab with a scripted model. 22 stops with SIGTERM, each 15 to 70 ms after several prompts: 47 were
+answered with `queued`, 42 ran once and 5 were lost. 16 more stops, with prompts to 8 sessions each: 51 taken, 46 ran and 5 were lost.
+Every lost one had `terminal`, `completed` and this whole result: `_messages_are_turn_suffix`, an empty list of messages, and the final text
+"Gateway is shutting down and is not accepting new work right now". In the first series 121 prompts ran, and all 121 had `persisted_turn`
+in the result: plain, queued, merged, stopped, failed, with an empty answer, undone or compacted later, and after a restart. Commands have
+neither. [`prompt_receipts.jsonl`](../../crates/talaria-core/tests/data/prompt_receipts.jsonl) has recorded receipts of both sides, without
+the undone and the compacted ones.
+
+**Mechanism.** The session takes the prompt from its queue and publishes `message.start`. Then the stop begins. The handler looks at the
+stop once more and answers with the notice. An answer without a turn is stored as a completed one, so the next process does not take it
+up. Before the connection closes, the client usually still gets `message.start` and `message.complete` for it: in 9 of 9 losses with a
+connected Talaria, and in 5 of 5 with a small client. That end says `complete` and `completed`, with the notice as its text, so Talaria
+showed the notice as if the model had answered. It has no `usage` and no `persisted_turn`. All 23 recorded ends of turns that ran, two of
+them stopped, had both.
+
+**Validation.** Eight windows of Talaria, 38 stops, 304 prompts sent right before them: 299 are stored once and 5 were lost. Each of the 5
+came back once, three of them beside a draft that stayed, and no other prompt came back.
+
+**Generalizable rule.** An outcome says how the other side filed a request, not that it did the work, and so does an event that says
+"complete". Look for something that only the work leaves behind.
+
+## 2026-12-30 — One key for a web provider in Hermes is three, and the general one is the weakest
+
+**Evidence.** Stock Hermes v1.1.1 in the lab. "Use it for search" with Brave wrote `web.search_backend: brave-free`, and reading pages then
+went to Brave too, which can't read them. "Use it for search and reading pages" with Perplexity wrote `web.backend: perplexity`, and search
+stayed with Brave.
+
+**Mechanism.** `web.search_backend` and `web.extract_backend` win over `web.backend`. With none for reading, Hermes takes the first
+provider that has its key, whatever that one can do.
+
+**Fix.** A choice for both also writes the uses that have a choice of their own. The answer names a use that went to a provider that can't do it.
+
+**Generalizable rule.** After a write, compare what Hermes uses with every part of what the person chose, not only with the part that was sent.
+
+## 2026-12-30 — A capital from `to_uppercase` in a label names another key
+
+**Evidence.** `KeyChord::label` made `X` of the chord `x`, and `KeyChord::parse("X")` is Shift+X. About a hundred default keys had such a
+label. Three pages had each their own repair for it, and the others showed the wrong key.
+
+The search through the texts found one more: the planner showed `[C]` and `[P]` and took only `c` and `p`.
+
+**Generalizable rule.** A label and its parser are one thing: test that each reads back as itself.
+
+## 2026-12-30 — "+0 lines" counted what is drawn, not what is left out
+
+**Evidence.** The short form of the transcript view said "(+0 lines)" for each call without a body in that form, also when the full form had an
+output. For a call from before a reopen, Hermes v1.1.1 sends name and arguments only, so there is nothing to count.
+
+**Generalizable rule.** A count of what is hidden comes from the form that shows it. Zero and "not known" are two answers.
+
+## 2026-12-30 — A backoff for a server far away is wrong for one next door
+
+**Evidence.** The pause between two tries grew to 30 seconds for every gateway. A gateway that needed a minute to start was then found up to 30
+seconds after it was ready. A refused connection on the same computer costs nothing.
+
+**Generalizable rule.** Choose the longest pause by what a try costs. On this computer it is four seconds.
+
 ## 2026-12-30 — A room says that something changed about once a second, and one small read for each is enough
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, `/rooms` with two rooms, the calls counted in the flight recording. While a member waited for
@@ -452,6 +534,9 @@ those was stored or run.
 
 **Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
 together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Correction, 2026-12-30.** Not every one runs. 49 tries were too few, or their stops came at other moments:
+[about one in ten](#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran) of those sent in the last 50 ms is lost.
 
 **Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
 of it, and that can have another form.

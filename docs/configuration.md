@@ -538,8 +538,8 @@ gateway from a profile that the gateway does not serve.
 
 `[subagents]` polls this session's children every `poll_s` seconds (2 to 60) while children
 are live or the agents panel is open. The open transcript polls every `tail_poll_ms` milliseconds (1000 to 10000). `dock_rows` (0 to 10) limits rows above the composer; 0
-hides the dock. Invalid values use the defaults above with one notice. `/agents` and `/tasks`, or `agents_panel` (Alt+S), open the panel. Enter reads a transcript, D
-shows details, E steers, X stops one running child, and Shift+X twice within 3 seconds stops this session's running children. P asks before pausing new spawns for every
+hides the dock. Invalid values use the defaults above with one notice. `/agents` and `/tasks`, or `agents_panel` (Alt+S), open the panel. Enter reads a transcript, `d`
+shows details, `e` steers, `x` stops one running child, and Shift+X twice within 3 seconds stops this session's running children. `p` asks before pausing new spawns for every
 session on the gateway; running children continue. `/agents pause` opens that confirmation; `/agents resume` resumes immediately.
 
 A background session reaches the operator through the same channels as the foreground one: a background request that needs an answer, a finished turn and a failed turn
@@ -562,7 +562,7 @@ Talaria asks the terminal to report its focus only with this setting, and stops 
 come as with `"always"`; the same holds after Ctrl+Z or an editor. Many terminals report only the next change. In tmux the reports need `set -g focus-events on` in `tmux.conf`; without it nothing is reported and
 alerts always come. With it, the pane counts: in front means that Talaria's pane is the active one in the window in front.
 
-`[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
+`[panes]` controls `o` in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
 `zellij` or `off`. `auto` takes the first of Herdr, tmux and Zellij that Talaria runs inside. Talaria can't see
 which one is inside the other, so if you run Zellij inside tmux or Herdr, set `multiplexer = "zellij"`.
 `direction` is `auto`, `right`, or `down`; auto splits right
@@ -655,7 +655,7 @@ In a session, `/capabilities` also offers the skill hub. On a [remote gateway](r
 its Plugins and Skill hub tabs work; Skills and Toolsets show the Hermes on this computer only.
 The `capabilities_*` bindings above apply in that overlay. Tab switches tabs, Space
 toggles the selected item, and Enter opens its detail. The hub and plugins also offer
-installation; review the displayed information and confirm with Y. X removes and U updates
+installation; review the displayed information and confirm with `y`. `x` removes and `u` updates
 what you installed, after a question. While typing a filter,
 search or install input, printable keys enter text, Backspace deletes, Enter submits and
 Esc cancels. These input keys stay fixed even if overlay commands are rebound.
@@ -666,8 +666,8 @@ Esc cancels. These input keys stay fixed even if overlay commands are rebound.
 
 `/config` opens the current Hermes profile's settings. `/config <text>` opens a filter;
 each word must match the setting's key, description or category. Left and Right switch
-categories, Enter edits, Space toggles a boolean, D selects the default, and U undoes the
-selected field. Changes remain pending until A opens the review and Enter applies them.
+categories, Enter edits, Space toggles a boolean, `d` selects the default, and `u` undoes the
+selected field. Changes remain pending until `a` opens the review and Enter applies them.
 Talaria checks for outside changes first and reads every save back before reporting success.
 An outside change asks whether to keep yours or take theirs. A restart label explains when
 a saved value takes effect; most settings may need a gateway restart. The page works with the Hermes on this
@@ -750,8 +750,8 @@ The `/configure` helper checks each proposed setting against the same lists the 
 offers, including a list already fetched and the value held now. Pending edits require
 confirmation before closing. Ctrl+Z suspends as usual.
 
-Secrets are fully masked. R reveals a selected secret once for ten seconds or until the
-next key. While editing a secret, Alt+R reveals it once; plain R inserts text.
+Secrets are fully masked. `r` reveals a selected secret once for ten seconds or until the
+next key. While editing a secret, Alt+R reveals it once; plain `r` inserts text.
 Reviews and saved notices never reveal a secret. Environment references,
 values containing secrets, unsupported types, and the keys that the model roles and provider
 screens write (the main model and its fallbacks, the provider, model, endpoint, protocol and
@@ -789,7 +789,7 @@ then closes the picker. Full details only scroll and never confirm, star or save
 macOS may reserve F2, so Ctrl+E is an equivalent, rebindable default. Conflicting bindings produce
 a notice. Plain typing, navigation, Enter, Escape, Ctrl+C and Ctrl+U are reserved in this picker;
 an override that would take one of those keys is refused with a notice. A confirmation card takes
-Enter or Y, Esc or N.
+Enter or `y`, Esc or `n`.
 
 The transcript (`transcript_open`, Ctrl+O, which also closes it) has its own key context: plain
 letters there never reach the draft. `transcript_open` is checked before the transcript keys, and
@@ -832,7 +832,7 @@ commits (read-only), `review_stage`, `review_stage_all` and `review_unstage_all`
 `review_push` pushes the branch to `origin` (never forced, never the default branch) and
 `review_pull_request` opens a draft pull request with `gh`; `review_open_pr` opens it in the
 browser and `review_refresh` reloads. Esc backs out of the current editor or review.
-Press **E** (`review_open_file`) to open the selected file in your editor.
+Press **e** (`review_open_file`) to open the selected file in your editor.
 The editor starts at the first added line at or below the top of the diff.
 Past the last addition, it starts at the first addition in the file. With no
 new line number available, Talaria uses line 1. Exit the editor to return to
@@ -1217,7 +1217,7 @@ cover all 417.
 | `command` | string | empty | see the section above | empty |
 | `open_command` | string | empty | editor command with file and optional line arguments | `code --wait {file}` |
 
-`open_command` applies only to **E** in the changes screen and to
+`open_command` applies only to **e** in the changes screen and to
 [`/instructions`](terminal-ui.md#instruction-files). Leave it empty
 to use the same editor as Ctrl+G. For `vi`, `vim`, `nvim`, `nano`, `emacs`,
 `micro`, `hx` and `kak`, Talaria adds a line argument such as `+42` before

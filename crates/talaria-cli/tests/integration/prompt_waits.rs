@@ -175,6 +175,43 @@ fn a_prompt_whose_receipt_got_lost_is_asked_about_with_its_own_id() {
     assert_eq!(screen.matches("did you get this").count(), 1, "{screen}");
 }
 
+/// Hermes took a prompt in the moment of its stop and did not run it. The answer is the receipt
+/// that Hermes v1.1.1 keeps of such a prompt.
+#[test]
+fn a_prompt_that_hermes_took_and_did_not_run_is_back_in_the_composer() {
+    let place = Place::new("");
+    let mut terminal = place.open();
+    terminal.type_line("say hello to the harbor");
+    let is_taken = place
+        .gateway
+        .wait_until(WAIT, |mock| !mock.requests("prompt.submit").is_empty());
+    assert!(is_taken, "{}", terminal.screen_text());
+    is_gone(&terminal, "› say hello to the harbor");
+    let receipt = json!({
+        "admission_id": "adm-1", "authority_epoch": 1, "execution_generation": 1,
+        "outcome": "completed", "ref": {"profile_id": "fixture", "session_id": place.id},
+        "result": {
+            "_messages_are_turn_suffix": true, "messages": [],
+            "final_response":
+                "⏳ Gateway is shutting down and is not accepting new work right now."
+        },
+        "sequence": 1, "status": "terminal", "usage": {}
+    });
+    place.gateway.push_method_result("prompt.receipt", receipt);
+    assert!(place.gateway.requests("prompt.receipt").is_empty());
+    let connection = place.gateway.requests("session.resume")[0].connection;
+    place.gateway.drop_session_socket(connection);
+    shows(&mut terminal, "Hermes did not run this prompt: ⏳ Gateway");
+    shows(&mut terminal, "› say hello to the harbor");
+    let asked = place.gateway.requests("prompt.receipt");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].params,
+        json!({"session_id": place.id, "admission_id": "adm-1", "include_result": true})
+    );
+    assert_eq!(place.prompts().len(), 1, "nothing is sent again by itself");
+}
+
 #[test]
 fn a_prompt_that_was_taken_back_is_not_sent() {
     let place = Place::new("");

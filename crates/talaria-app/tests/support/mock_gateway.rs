@@ -319,6 +319,8 @@ pub enum Reply {
     Resolved,
     /// `{status: "already_resolved", prompt_id}`.
     AlreadyResolved,
+    /// Another status, `{status, prompt_id}`.
+    Status(&'static str),
     /// An error reply with this `data.reason`: `stale_generation`, `invalid_params` or
     /// `permission_denied`.
     Error(&'static str),
@@ -2327,6 +2329,7 @@ fn plan_request(
             Reply::Resolved => (None, "resolved"),
             Reply::ResolvedAfter(delay) => (Some(*delay), "resolved"),
             Reply::AlreadyResolved => (None, "already_resolved"),
+            Reply::Status(status) => (None, *status),
         };
         let text = json!({
             "jsonrpc": "2.0",

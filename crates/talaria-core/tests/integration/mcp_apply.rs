@@ -195,6 +195,10 @@ fn reload_outcomes_map_to_text() {
             Some("busy"),
             "MCP servers reloaded. This session is busy: its new tools apply after you apply again once the turn ends, or when it is reopened.",
         ),
+        (
+            Some("postponed"),
+            "MCP servers reloaded. For this session Hermes says: postponed.",
+        ),
         (None, "MCP servers reloaded for profile fixture."),
     ] {
         for skips_gate in [false, true] {
@@ -221,6 +225,18 @@ fn reload_outcomes_map_to_text() {
             );
         }
     }
+    let mut state = McpState::default();
+    open(&mut state, now, Some("session-example"), false);
+    mark_pending(&mut state, now);
+    key(&mut state, McpKey::Action(McpAction::Apply), now);
+    gate(&mut state, now);
+    key(&mut state, McpKey::Char('y'), now);
+    let mut reply = reload(Some("applied"), false);
+    reply.status = serde_json::from_str(r#""scheduled""#).unwrap();
+    update(&mut state, McpInput::Reloaded(Ok(reply)), now);
+    assert!(text(&state, now).contains("Hermes answered the reload with: scheduled."));
+    assert!(!text(&state, now).contains("servers reloaded"));
+    assert!(view(&state, now).pending_line.is_some());
     for (reason, detail, expected) in [
         (
             "mcp_servers_unavailable",

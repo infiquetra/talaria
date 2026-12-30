@@ -98,6 +98,27 @@ fn cancels(effects: &[McpEffect]) -> usize {
     effects.iter().filter(|effect| matches!(effect, McpEffect::CancelSignIn { name, flow } if name == "deepwiki" && flow == "flow-example")).count()
 }
 
+/// A sign-in in a state that is not known is neither over nor failed, so Talaria keeps asking.
+#[test]
+fn a_new_state_of_a_sign_in_is_shown_and_asked_again() {
+    let now = Instant::now();
+    let mut state = start(now, false);
+    started(&mut state, now, LINK);
+    let later = now + Duration::from_secs(2);
+    assert_eq!(polls(&update(&mut state, McpInput::Tick, later)), 1);
+    let effects = polled(&mut state, later, Ok(poll_reply("reviewing", true)));
+    assert_eq!(cancels(&effects), 0);
+    let screen = text(&state, later);
+    assert!(
+        screen.contains("Hermes says: reviewing · 4:58 left"),
+        "{screen}"
+    );
+    let again = later + Duration::from_secs(2);
+    assert_eq!(polls(&update(&mut state, McpInput::Tick, again)), 1);
+    polled(&mut state, again, Ok(poll_reply("pending", true)));
+    assert!(text(&state, again).contains("Waiting for approval… 4:56 left"));
+}
+
 #[test]
 fn happy_path() {
     let now = Instant::now();

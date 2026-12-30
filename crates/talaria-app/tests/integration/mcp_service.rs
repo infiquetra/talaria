@@ -642,14 +642,18 @@ async fn replies_decode_v0224_shapes() {
     let mut unknown = known.clone();
     unknown["name"] = json!("unknown");
     unknown["status"] = json!("starting_up");
-    let raw = json!({"servers":[unknown,known], "checked_at":1760000000000_u64});
+    let mut broken = known.clone();
+    broken["tools"] = json!("many");
+    // A state that is new is kept with its word; a row that cannot be read is left out.
+    let raw = json!({"servers":[unknown,broken,known], "checked_at":1760000000000_u64});
     let rows = talaria_app::mcp::decode_mcp_runtime_rows(&raw);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].name, "known");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].status.to_string(), "starting_up");
+    assert_eq!(rows[1].name, "known");
     mock.push_result(raw);
     let input = service.execute(McpEffect::LoadStatus, None).await;
     assert!(
-        matches!(input.as_slice(), [McpInput::StatusLoaded(Ok(rows))] if rows.len() == 1 && rows[0].name == "known")
+        matches!(input.as_slice(), [McpInput::StatusLoaded(Ok(rows))] if rows.len() == 2 && rows[1].name == "known")
     );
     mock_gateway::check_mcp_peer_refusals();
 }

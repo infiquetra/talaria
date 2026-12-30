@@ -4,6 +4,30 @@ use crate::tool_cell::{cut_to, text_width};
 
 const SEPARATOR: &str = " · ";
 
+/// Every hint whole or not at all, in the order they come: where they don't fit, the last ones go.
+/// The way out with Esc always stays, wherever it stands.
+pub(crate) fn whole(hints: &str, width: u16) -> String {
+    let width = usize::from(width);
+    let is_way_out = |hint: &str| {
+        hint.split_whitespace()
+            .next()
+            .is_some_and(|key| key.eq_ignore_ascii_case("esc"))
+    };
+    let mut kept: Vec<&str> = hints.split(SEPARATOR).collect();
+    loop {
+        let line = kept.join(SEPARATOR);
+        if text_width(&line) <= width {
+            return line;
+        }
+        match kept.iter().rposition(|hint| !is_way_out(hint)) {
+            Some(at) if kept.len() > 1 => {
+                kept.remove(at);
+            }
+            _ => return cut_to(&line, width),
+        }
+    }
+}
+
 /// Keep the final hint while retaining as many complete leading hints as fit.
 pub(crate) fn with_recovery(hints: &str, width: u16) -> String {
     let width = usize::from(width);
@@ -30,4 +54,26 @@ pub(crate) fn with_recovery(hints: &str, width: u16) -> String {
     }
     result.push_str(recovery);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::whole;
+
+    #[test]
+    fn a_hint_is_whole_or_gone_and_the_way_out_stays() {
+        let hints = "enter open \u{b7} x stop \u{b7} esc close \u{b7} o new pane";
+        for (width, wanted) in [
+            (44, hints),
+            (43, "enter open \u{b7} x stop \u{b7} esc close"),
+            (31, "enter open \u{b7} x stop \u{b7} esc close"),
+            (30, "enter open \u{b7} esc close"),
+            (21, "esc close"),
+            (9, "esc close"),
+            (6, "esc c\u{2026}"),
+        ] {
+            assert_eq!(whole(hints, width), wanted, "{width}");
+        }
+        assert_eq!(whole("y remove \u{b7} n keep", 12), "y remove");
+    }
 }

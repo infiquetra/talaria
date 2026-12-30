@@ -306,7 +306,7 @@ fn a_swarm_starts_on_ctrl_a_once_the_yes_stands() {
     let mut terminal = chat(&place);
     writes_charter(&mut terminal, "Find out why two requests go out.");
     terminal.type_keys("\x01");
-    shows(&mut terminal, "S Yes for this session");
+    shows(&mut terminal, "s Yes for this session");
     std::thread::sleep(Duration::from_secs(1));
     terminal.type_keys("s");
     shows(&mut terminal, "Most tokens for each plan");

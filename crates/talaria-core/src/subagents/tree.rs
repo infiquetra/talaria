@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::batch::FinishedBatch;
 use super::event::SubagentEvent;
 use super::event::SubagentEventKind;
-use super::row::{RowState, SubagentRow, listed_terminal, terminal};
+use super::row::{RowState, SubagentRow, listed_terminal, said, terminal};
 use hermes_contract::schemas::SubagentStatus;
 
 /// The two clocks the tree reads: monotonic milliseconds for expiry and
@@ -155,6 +155,7 @@ impl SubagentTree {
         }
         row.last_event_ms = now.mono_ms;
         let before = row.clone();
+        row.said = None;
         match ev.kind {
             SubagentEventKind::SpawnRequested => row.seen_live = true,
             SubagentEventKind::Start => {
@@ -163,6 +164,7 @@ impl SubagentTree {
             }
             SubagentEventKind::Complete => {
                 row.state = terminal(ev.payload.status);
+                row.said = said(ev.payload.status);
                 if created {
                     row.seen_live = true;
                 }
@@ -215,6 +217,7 @@ impl SubagentTree {
             } else if !queued {
                 row.state = RowState::Running;
             }
+            row.said = said(snapshot.status);
             row.merge_snapshot(snapshot);
             if row.state != before.state
                 || row.tool_count.unwrap_or_default() > before.tool_count.unwrap_or_default()

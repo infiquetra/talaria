@@ -30,21 +30,21 @@ fn defaults_rebinding_and_duplicates() {
     let map = KeyMap::defaults();
     let wanted = [
         (Action::TranscriptOpen, vec!["Ctrl+O"]),
-        (Action::PagerLineUp, vec!["Up", "K"]),
-        (Action::PagerLineDown, vec!["Down", "J"]),
-        (Action::PagerPageUp, vec!["PageUp", "B"]),
+        (Action::PagerLineUp, vec!["Up", "k"]),
+        (Action::PagerLineDown, vec!["Down", "j"]),
+        (Action::PagerPageUp, vec!["PageUp", "b"]),
         (Action::PagerPageDown, vec!["PageDown", "Space"]),
         (Action::PagerHalfUp, vec!["Ctrl+U"]),
         (Action::PagerHalfDown, vec!["Ctrl+D"]),
-        (Action::PagerTop, vec!["G", "Home"]),
+        (Action::PagerTop, vec!["g", "Home"]),
         (Action::PagerBottom, vec!["Shift+G", "End"]),
         (Action::PagerPrevPrompt, vec!["{"]),
         (Action::PagerNextPrompt, vec!["}"]),
         (Action::PagerSearch, vec!["/"]),
-        (Action::PagerNextMatch, vec!["N"]),
+        (Action::PagerNextMatch, vec!["n"]),
         (Action::PagerPrevMatch, vec!["Shift+N"]),
-        (Action::PagerDetails, vec!["T"]),
-        (Action::PagerClose, vec!["Q"]),
+        (Action::PagerDetails, vec!["t"]),
+        (Action::PagerClose, vec!["q"]),
     ];
     for (action, expected) in &wanted {
         assert_eq!(
@@ -81,7 +81,7 @@ fn defaults_rebinding_and_duplicates() {
         .expect("pager_close lost its default");
     assert_eq!(
         lost,
-        "[keys] pager_close in ~/.talaria/config.toml lost its default key Q because \
+        "[keys] pager_close in ~/.talaria/config.toml lost its default key q because \
          pager_search now uses it; pager_close has no key until you bind one."
     );
 
@@ -95,7 +95,7 @@ fn defaults_rebinding_and_duplicates() {
         .expect("the later binding loses");
     assert_eq!(
         clash,
-        "[keys] pager_line_down in ~/.talaria/config.toml: J is already bound to pager_line_up; \
+        "[keys] pager_line_down in ~/.talaria/config.toml: j is already bound to pager_line_up; \
          keeping it on pager_line_up only."
     );
 

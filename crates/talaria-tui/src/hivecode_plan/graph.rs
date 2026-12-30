@@ -150,12 +150,12 @@ pub(super) fn draw(
         put(
             footer,
             1,
-            "G/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
+            "g/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
             theme.muted,
             buf,
         );
     } else {
-        put(footer, 0, "G/Enter Editor  Esc Chat", theme.muted, buf);
+        put(footer, 0, "g/Enter Editor  Esc Chat", theme.muted, buf);
         put(
             footer,
             1,

@@ -183,7 +183,8 @@ pub fn content_lines(work: &WorkContents<'_>, width: u16, height: u16) -> Vec<St
                 Some(
                     talaria_core::automation::WaitView::Until { reason, .. }
                     | talaria_core::automation::WaitView::Session { reason, .. }
-                    | talaria_core::automation::WaitView::Pid { reason, .. },
+                    | talaria_core::automation::WaitView::Pid { reason, .. }
+                    | talaria_core::automation::WaitView::Other { reason, .. },
                 ) => Some(reason.as_str()),
                 None => goal.paused_reason.as_deref(),
             }

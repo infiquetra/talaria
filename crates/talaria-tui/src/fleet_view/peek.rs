@@ -616,11 +616,12 @@ fn session_body(
 
 fn ended_of(session: &SessionState, row: Option<&FleetRow>) -> Option<Ended> {
     if let TurnState::Finished(outcome) = session.turn() {
-        return Some(match outcome {
-            TurnOutcome::Completed => Ended::Completed,
-            TurnOutcome::Interrupted => Ended::Interrupted,
-            TurnOutcome::Failed => Ended::Failed,
-        });
+        return match outcome {
+            TurnOutcome::Completed => Some(Ended::Completed),
+            TurnOutcome::Interrupted => Some(Ended::Interrupted),
+            TurnOutcome::Failed => Some(Ended::Failed),
+            TurnOutcome::Unknown => None,
+        };
     }
     let row = row?;
     match (row.state, row.outcome) {

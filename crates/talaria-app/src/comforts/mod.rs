@@ -111,7 +111,8 @@ pub fn activities_between(
         let outcome = match outcome {
             ReducedOutcome::Completed => TurnOutcome::Complete,
             ReducedOutcome::Failed => TurnOutcome::Failed,
-            ReducedOutcome::Interrupted => TurnOutcome::Interrupted,
+            // Neither done nor failed, so there is no alert and the seat is free.
+            ReducedOutcome::Interrupted | ReducedOutcome::Unknown => TurnOutcome::Interrupted,
         };
         activities.push(Activity::TurnEnded { outcome, at });
     }

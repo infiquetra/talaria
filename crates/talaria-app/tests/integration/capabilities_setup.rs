@@ -20,18 +20,20 @@ const CONFIG: &str = "/api/tools/toolsets/web/config?profile=fixture";
 const PROVIDER: &str = "/api/tools/toolsets/web/provider";
 const ENV: &str = "/api/tools/toolsets/web/env";
 
-/// What the gateway holds: the backend and if there is a key.
+/// What the gateway holds: the backend, a choice for search alone, and if there is a key.
 #[derive(Default)]
 struct Held {
     backend: String,
+    search: Option<String>,
     key: bool,
 }
 type Shared = Arc<Mutex<Held>>;
 
 fn config(held: &Held) -> Value {
+    let search = held.search.as_ref().unwrap_or(&held.backend);
     let row = |name: &str, backend: &str, keys: Value, status: &str| {
         json!({"name":name,"badge":"paid","tag":"Billed.","env_vars":keys,"status":status,
-            "is_active":held.backend == backend,"web_backend":backend,
+            "is_active":held.backend == backend || search == backend,"web_backend":backend,
             "capabilities":["search","extract"]})
     };
     let status = if held.key { "ready" } else { "needs_keys" };
@@ -41,7 +43,7 @@ fn config(held: &Held) -> Value {
         _ => Value::Null,
     };
     json!({"name":"web","has_category":true,"active_provider":active,
-    "active_search_backend":held.backend,"active_extract_backend":held.backend,
+    "active_search_backend":search,"active_extract_backend":held.backend,
     "search_via_nous":false,"extract_via_nous":false,
     "providers":[
         row("One", "one", json!([]), "ready"),
@@ -53,7 +55,7 @@ async fn gateway(pinned: bool) -> (Harness, Shared) {
     let harness = Harness::new().await;
     let held: Shared = Arc::new(Mutex::new(Held {
         backend: "one".into(),
-        key: false,
+        ..Held::default()
     }));
     let state = held.clone();
     harness.rest.set_route("GET", CONFIG, move |_| {
@@ -62,8 +64,11 @@ async fn gateway(pinned: bool) -> (Harness, Shared) {
     let state = held.clone();
     harness.rest.set_route("PUT", PROVIDER, move |request| {
         let body: Value = serde_json::from_slice(&request.body).unwrap();
-        if !pinned {
-            state.lock().unwrap().backend = body["provider"].as_str().unwrap().to_lowercase();
+        let chosen = body["provider"].as_str().unwrap().to_lowercase();
+        match body["capability"].as_str() {
+            _ if pinned => {}
+            Some("search") => state.lock().unwrap().search = Some(chosen),
+            _ => state.lock().unwrap().backend = chosen,
         }
         (
             200,
@@ -191,6 +196,66 @@ async fn an_ok_for_a_pinned_provider_is_not_taken_for_a_change() {
     assert!(page.notices[0].starts_with("Hermes still uses One for search and reading pages."));
     assert!(page.notices[0].contains("something else fixes this"));
     assert_eq!(page.line("Provider"), "Two");
+}
+
+#[tokio::test]
+async fn a_choice_for_both_uses_also_replaces_an_earlier_one_for_search_alone() {
+    let (harness, held) = gateway(false).await;
+    held.lock().unwrap().search = Some("one".into());
+    let mut page = Page::open(harness).await;
+    page.key(KeyAction::Enter).await;
+    assert!(
+        page.notices[0].starts_with("Hermes now uses Two for search and reading pages."),
+        "{:?}",
+        page.notices
+    );
+    assert!(!page.notices[0].contains("still"), "{:?}", page.notices);
+    assert_eq!(
+        page.writes().await,
+        [
+            (
+                PROVIDER.to_owned(),
+                json!({"provider":"Two","profile":"fixture"})
+            ),
+            (
+                PROVIDER.to_owned(),
+                json!({"provider":"Two","profile":"fixture","capability":"search"})
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_choice_for_search_alone_that_can_not_be_replaced_is_named_as_the_reason() {
+    let (harness, held) = gateway(false).await;
+    held.lock().unwrap().search = Some("one".into());
+    let state = held.clone();
+    harness.rest.set_route("PUT", PROVIDER, move |request| {
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        if body.get("capability").is_some() {
+            return (409, json!({"detail":"web.search_backend is managed."}));
+        }
+        state.lock().unwrap().backend = "two".into();
+        (
+            200,
+            json!({"ok":true,"name":"web","provider":body["provider"],"written":{}}),
+        )
+    });
+    let mut page = Page::open(harness).await;
+    page.key(KeyAction::Enter).await;
+    let text = &page.notices[0];
+    assert!(
+        text.starts_with(
+            "Hermes now uses Two for reading pages. Hermes still uses One for search."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("There is a choice of its own for search, and it stayed:")
+            && text.contains("web.search_backend is managed."),
+        "{text}"
+    );
+    assert!(!text.contains("something else"), "{text}");
 }
 
 #[tokio::test]

@@ -82,7 +82,7 @@ Right expands a branch or follows its first child. For an assignment with severa
 prerequisites, each additional branch has a reference card. Right on a reference takes
 you to the shared assignment. The inspector shows the selected assignment's staffing,
 instructions, and dependencies. Enter opens its fields and Esc returns to the map.
-Use G to switch between the map and the planner at the current assignment.
+Use `g` to switch between the map and the planner at the current assignment.
 
 Press Esc to return to chat. Describe the change you want there, or use `/hyper plan` to
 reopen the draft. For example, ask Hyper to split a test assignment or change its reviewer's

@@ -191,8 +191,8 @@ class LiftTests(unittest.TestCase):
             self.assertNotIn("title", rewritten, schema)
             self.assertEqual(rewritten.get("type"), original.get("type"), schema)
 
-        # Everything else keeps its const, including WaitBarrierTarget.type (an enum
-        # already) and the 19 non discriminator const properties.
+        # Everything else keeps its const: the 19 non discriminator const properties.
+        # WaitBarrierTarget.type is an enum already and only loses its title.
         rewritten_sites = set(DISCRIMINATOR_CONSTS)
         untouched = 0
         for schema, definition in schemas.items():
@@ -207,10 +207,9 @@ class LiftTests(unittest.TestCase):
                     untouched += 1
                     self.assertEqual(_property(lifted, schema, prop), node, schema + "." + prop)
         self.assertEqual(untouched, 19)
-        self.assertEqual(
-            _property(lifted, "WaitBarrierTarget", "type"),
-            schemas["WaitBarrierTarget"]["properties"]["type"],
-        )
+        kind = dict(schemas["WaitBarrierTarget"]["properties"]["type"])
+        del kind["title"]
+        self.assertEqual(_property(lifted, "WaitBarrierTarget", "type"), kind)
 
     def test_inline_string_enums_sharing_a_title_must_agree(self) -> None:
         contract = support.load_contract()

@@ -455,7 +455,7 @@ async fn live_reply_queues_behind_running_turn() {
                 TurnState::Finished(TurnOutcome::Interrupted) => {
                     fail(NAME_REPLY, "session.interrupt was sent");
                 }
-                TurnState::Finished(TurnOutcome::Failed) => {
+                TurnState::Finished(TurnOutcome::Failed | TurnOutcome::Unknown) => {
                     fail(NAME_REPLY, "the first turn failed");
                 }
                 TurnState::Finished(TurnOutcome::Completed) => saw_complete = true,

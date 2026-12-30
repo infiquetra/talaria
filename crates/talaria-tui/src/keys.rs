@@ -1988,7 +1988,7 @@ impl Action {
                 "Let the workers, the coordinator or the verifier use one more model. It asks first."
             }
             Self::StopAgent => {
-                "Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (talaria workflow resolve)."
+                "Ask to stop the selected agent; x or y confirms. The run then waits for an answer (talaria workflow resolve)."
             }
             Self::RestartAgent => "Restart the selected item.",
             Self::PauseRun => "Pause or resume the run.",
@@ -2211,7 +2211,7 @@ impl Action {
             Self::ProfilesFirst => "Go to the first profile.",
             Self::ProfilesLast => "Go to the last profile.",
             Self::ProfilesOpen => {
-                "Open the selected profile's models page, as M does; in a narrow window the first press shows the profile's details."
+                "Open the selected profile's models page, as m does; in a narrow window the first press shows the profile's details."
             }
             Self::ProfilesFilter => "Filter the list.",
             Self::ProfilesRefresh => "Refresh the view.",
@@ -3163,9 +3163,18 @@ impl KeyChord {
         }
     }
 
-    /// Display text such as `Shift+Enter` or `Ctrl+C`.
+    /// Display text such as `Shift+Enter` or `Ctrl+C`. A letter without a held key stands as it
+    /// is typed: `x` is the key alone, and the key with Shift is `Shift+X`. [`KeyChord::parse`]
+    /// reads both back as the same chord. With another key held the letter is a capital, as
+    /// everywhere else.
     #[must_use]
     pub fn label(&self) -> String {
+        if let KeyCode::Char(c) = self.code
+            && c.is_alphabetic()
+            && !(self.ctrl || self.alt || self.shift || self.super_key)
+        {
+            return c.into();
+        }
         let mut parts: Vec<String> = Vec::new();
         for (held, name) in [
             (self.ctrl, "Ctrl"),
@@ -4030,6 +4039,33 @@ mod tests {
             .collect()
     }
 
+    /// A hint names a key by its label, so the label has to name that key and no other.
+    #[test]
+    fn a_label_reads_back_as_the_chord_it_names() {
+        let map = KeyMap::defaults();
+        let mut wrong = Vec::new();
+        for binding in Binding::all() {
+            for chord in &map.chords[binding.index()] {
+                let arrow = ["↑", "↓", "←", "→"].contains(&chord.short_label().as_str());
+                let short = (!arrow).then(|| chord.short_label());
+                for label in short.into_iter().chain([chord.label()]) {
+                    let written = match label.rsplit_once('+') {
+                        // `Ctrl+X` needs no Shift. In the configuration it is `ctrl+x`.
+                        Some((held, key)) if !chord.shift && key.len() == 1 => {
+                            format!("{held}+{}", key.to_lowercase())
+                        }
+                        _ => label.clone(),
+                    };
+                    let read = KeyChord::parse(&written, super::parse_context(binding));
+                    if read.as_ref() != Ok(chord) {
+                        wrong.push(format!("{}: {label}", binding.config_name()));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
+    }
+
     #[test]
     fn chord_parse_accepts_and_refuses() {
         let ctrl_j = parse("ctrl+j").expect("ctrl+j");
@@ -4720,83 +4756,83 @@ mod tests {
             (Action::Suspend, vec!["Ctrl+Z"]),
             (Action::AttachClipboardImage, vec!["Ctrl+V", "Alt+V"]),
             (Action::TranscriptOpen, vec!["Ctrl+O"]),
-            (Action::PagerLineUp, vec!["Up", "K"]),
-            (Action::PagerLineDown, vec!["Down", "J"]),
-            (Action::PagerPageUp, vec!["PageUp", "B"]),
+            (Action::PagerLineUp, vec!["Up", "k"]),
+            (Action::PagerLineDown, vec!["Down", "j"]),
+            (Action::PagerPageUp, vec!["PageUp", "b"]),
             (Action::PagerPageDown, vec!["PageDown", "Space"]),
             (Action::PagerHalfUp, vec!["Ctrl+U"]),
             (Action::PagerHalfDown, vec!["Ctrl+D"]),
-            (Action::PagerTop, vec!["G", "Home"]),
+            (Action::PagerTop, vec!["g", "Home"]),
             (Action::PagerBottom, vec!["Shift+G", "End"]),
             (Action::PagerPrevPrompt, vec!["{"]),
             (Action::PagerNextPrompt, vec!["}"]),
             (Action::PagerSearch, vec!["/"]),
-            (Action::PagerNextMatch, vec!["N"]),
+            (Action::PagerNextMatch, vec!["n"]),
             (Action::PagerPrevMatch, vec!["Shift+N"]),
-            (Action::PagerDetails, vec!["T"]),
-            (Action::PagerClose, vec!["Q"]),
-            (Action::PagerCopy, vec!["Y"]),
+            (Action::PagerDetails, vec!["t"]),
+            (Action::PagerClose, vec!["q"]),
+            (Action::PagerCopy, vec!["y"]),
             (Action::ToggleTasks, vec!["Ctrl+T"]),
             (Action::ApprovalsToggle, vec!["Shift+Tab"]),
             (Action::QueueSelect, vec!["Alt+Up"]),
-            (Action::QueueEdit, vec!["Enter", "E"]),
-            (Action::QueueRemove, vec!["D", "Delete", "Ctrl+X"]),
-            (Action::QueueSteer, vec!["S"]),
-            (Action::QueueSendNow, vec!["N"]),
+            (Action::QueueEdit, vec!["Enter", "e"]),
+            (Action::QueueRemove, vec!["d", "Delete", "Ctrl+X"]),
+            (Action::QueueSteer, vec!["s"]),
+            (Action::QueueSendNow, vec!["n"]),
             (Action::QueueMoveUp, vec!["Shift+K", "Shift+Up"]),
             (Action::QueueMoveDown, vec!["Shift+J", "Shift+Down"]),
             (Action::QueueLeave, vec!["Esc"]),
-            (Action::QueueResume, vec!["R"]),
+            (Action::QueueResume, vec!["r"]),
             (Action::ComposerSendNow, vec!["Ctrl+Enter"]),
             (Action::ComposerSteer, vec!["Alt+K"]),
             (Action::SessionPickerOpen, vec![]),
-            (Action::PickerUp, vec!["Up", "K"]),
-            (Action::PickerDown, vec!["Down", "J"]),
+            (Action::PickerUp, vec!["Up", "k"]),
+            (Action::PickerDown, vec!["Down", "j"]),
             (Action::PickerPageUp, vec!["PageUp"]),
             (Action::PickerPageDown, vec!["PageDown"]),
-            (Action::PickerTop, vec!["Home", "G"]),
+            (Action::PickerTop, vec!["Home", "g"]),
             (Action::PickerBottom, vec!["End", "Shift+G"]),
             (Action::PickerOpen, vec!["Enter"]),
-            (Action::PickerRename, vec!["R"]),
-            (Action::PickerBranch, vec!["B"]),
-            (Action::PickerExport, vec!["E"]),
+            (Action::PickerRename, vec!["r"]),
+            (Action::PickerBranch, vec!["b"]),
+            (Action::PickerExport, vec!["e"]),
             (Action::PickerSearch, vec!["/"]),
             (Action::PickerProfileNext, vec!["Tab"]),
             (Action::PickerProfilePrev, vec!["Shift+Tab"]),
             (Action::PickerRefresh, vec!["Ctrl+R"]),
-            (Action::PickerSource, vec!["S"]),
-            (Action::PickerOpenCopy, vec!["O"]),
+            (Action::PickerSource, vec!["s"]),
+            (Action::PickerOpenCopy, vec!["o"]),
             (Action::PickerEnd, vec!["Shift+X"]),
             (Action::PickerArchive, vec!["Shift+A"]),
-            (Action::PickerArchived, vec!["A"]),
-            (Action::PickerUndo, vec!["U"]),
-            (Action::PickerClose, vec!["Q"]),
-            (Action::PickerFormatMarkdown, vec!["M"]),
-            (Action::PickerFormatJson, vec!["J"]),
-            (Action::PickerFormatHtml, vec!["H"]),
-            (Action::PickerToggleRedact, vec!["X"]),
+            (Action::PickerArchived, vec!["a"]),
+            (Action::PickerUndo, vec!["u"]),
+            (Action::PickerClose, vec!["q"]),
+            (Action::PickerFormatMarkdown, vec!["m"]),
+            (Action::PickerFormatJson, vec!["j"]),
+            (Action::PickerFormatHtml, vec!["h"]),
+            (Action::PickerToggleRedact, vec!["x"]),
             (Action::AgentsPanel, vec!["Alt+S"]),
             (Action::WorkflowView, vec!["Alt+W"]),
-            (Action::AgentsUp, vec!["Up", "K"]),
-            (Action::AgentsDown, vec!["Down", "J"]),
+            (Action::AgentsUp, vec!["Up", "k"]),
+            (Action::AgentsDown, vec!["Down", "j"]),
             (Action::AgentsTail, vec!["Enter"]),
-            (Action::AgentsTranscript, vec!["T"]),
-            (Action::AgentsDetail, vec!["D", "Right"]),
+            (Action::AgentsTranscript, vec!["t"]),
+            (Action::AgentsDetail, vec!["d", "Right"]),
             (Action::AgentsBack, vec!["Esc", "Left"]),
-            (Action::AgentsClose, vec!["Q"]),
-            (Action::AgentsSteer, vec!["E"]),
-            (Action::AgentsStop, vec!["X"]),
+            (Action::AgentsClose, vec!["q"]),
+            (Action::AgentsSteer, vec!["e"]),
+            (Action::AgentsStop, vec!["x"]),
             (Action::AgentsStopAll, vec!["Shift+X"]),
-            (Action::AgentsPause, vec!["P"]),
+            (Action::AgentsPause, vec!["p"]),
             (Action::AgentsNextSession, vec!["Tab"]),
             (Action::AgentsPageUp, vec!["PageUp"]),
             (Action::AgentsPageDown, vec!["PageDown"]),
-            (Action::AgentsTop, vec!["G", "Home"]),
+            (Action::AgentsTop, vec!["g", "Home"]),
             (Action::AgentsBottom, vec!["Shift+G", "End"]),
-            (Action::AgentsOpenInPane, vec!["O"]),
-            (Action::FleetNew, vec!["N"]),
-            (Action::FleetNewWorktree, vec!["W"]),
-            (Action::FleetReview, vec!["V"]),
+            (Action::AgentsOpenInPane, vec!["o"]),
+            (Action::FleetNew, vec!["n"]),
+            (Action::FleetNewWorktree, vec!["w"]),
+            (Action::FleetReview, vec!["v"]),
         ];
         for (action, want) in expected {
             assert_eq!(labels(&map, action), want, "{}", action.config_name());

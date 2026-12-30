@@ -63,6 +63,7 @@ impl SubscribedView {
                 TurnOutcome::Completed => Outcome::Completed,
                 TurnOutcome::Failed => Outcome::Failed,
                 TurnOutcome::Interrupted => Outcome::Interrupted,
+                TurnOutcome::Unknown => Outcome::Unknown,
             }),
         };
         let mut needs: Vec<SubscribedNeed> = state

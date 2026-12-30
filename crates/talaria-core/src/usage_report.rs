@@ -9,8 +9,7 @@
 //! as zero, and an estimated cost is never added to an actual one.
 
 use hermes_contract::schemas::{
-    NousUsageBar, NousUsageBarKind, NousUsageDollars, SessionAccountUsage, UsageBar, UsageBarKind,
-    UsageModel,
+    NousUsageBar, NousUsageDollars, SessionAccountUsage, UsageBar, UsageModel,
 };
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -221,7 +220,7 @@ pub struct Plan {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanBar {
-    pub kind: &'static str,
+    pub kind: String,
     pub percent_used: Option<i64>,
     pub spent: String,
     pub remaining: String,
@@ -252,7 +251,7 @@ pub struct Balance {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BalanceBar {
-    pub kind: &'static str,
+    pub kind: String,
     pub remaining_usd: f64,
     pub total_usd: f64,
 }
@@ -518,10 +517,7 @@ fn clean_lines(lines: &[String]) -> Vec<String> {
 
 fn plan(model: &UsageModel) -> Plan {
     let bar = |bar: &UsageBar| PlanBar {
-        kind: match bar.kind {
-            UsageBarKind::Plan => "plan",
-            UsageBarKind::Topup => "topup",
-        },
+        kind: bar.kind.to_string(),
         percent_used: bar.pct_used,
         spent: clean(&bar.spent_display, NAME_CHARS),
         remaining: clean(&bar.remaining_display, NAME_CHARS),
@@ -543,10 +539,7 @@ fn plan(model: &UsageModel) -> Plan {
 
 fn balance(dollars: &NousUsageDollars) -> Balance {
     let bar = |bar: &NousUsageBar| BalanceBar {
-        kind: match bar.kind {
-            NousUsageBarKind::Plan => "plan",
-            NousUsageBarKind::Topup => "topup",
-        },
+        kind: bar.kind.to_string(),
         remaining_usd: bar.remaining_usd,
         total_usd: bar.total_usd,
     };

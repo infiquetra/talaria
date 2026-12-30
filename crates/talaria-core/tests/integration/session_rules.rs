@@ -22,15 +22,7 @@ use talaria_core::session::{
 use events::{SESSION, approval_request, clarify_request, ev, ev_gen, ev_session, key, submit};
 
 const INTERRUPTED: &str = "Interrupted";
-const UNKNOWN_STATUS: &str =
-    "Hermes ended the turn with a status this version of Talaria does not recognise.";
 const CANNOT_ANSWER: &str = "Hermes asked a question this client cannot answer.";
-
-fn unknown_notice(name: &str) -> String {
-    format!(
-        "Hermes sent an event this version of Talaria does not recognise: {name}. It is ignored."
-    )
-}
 
 fn run(batch: Vec<Event>) -> (SessionState, Vec<Effect>) {
     drive::reduce(SESSION, batch)
@@ -2275,38 +2267,27 @@ fn approval_choice_must_be_one_offered() {
 }
 
 #[test]
-fn unknown_event_is_noted_once_per_connection() {
-    let (state, _) = run(vec![
+fn an_event_of_a_newer_hermes_is_kept_by_name_and_says_nothing() {
+    let (state, effects) = run(vec![
         ev(1, "x.bogus", json!({})),
         ev(2, "x.bogus", json!({})),
     ]);
     assert_eq!(state.unknown_event_types(), &["x.bogus".to_string()]);
-    assert_eq!(notices(&state).len(), 1);
-    assert_eq!(notices(&state)[0].text, unknown_notice("x.bogus"));
-    assert_eq!(notices(&state)[0].kind, NoticeKind::Diagnostic);
+    assert!(state.cells().is_empty(), "{:?}", state.cells());
+    assert!(effects.is_empty());
 
     let (cleared, _) = run(vec![
         ev(1, "x.bogus", json!({})),
         Event::ConnectionOpened { generation: 2 },
-        ev(2, "x.bogus", json!({})),
+        ev(2, "x.other", json!({})),
     ]);
-    assert_eq!(cleared.unknown_event_types(), &["x.bogus".to_string()]);
-    assert_eq!(notices(&cleared).len(), 2);
+    assert_eq!(cleared.unknown_event_types(), &["x.other".to_string()]);
 
-    let long_name = "n".repeat(65);
-    let (long, _) = run(vec![ev(1, &long_name, json!({}))]);
-    assert_eq!(notices(&long).len(), 1);
-    assert_eq!(notices(&long)[0].text, unknown_notice("an unnamed type"));
-    assert!(
-        !long
-            .unknown_event_types()
-            .iter()
-            .any(|name| name == &long_name)
-    );
-
-    let (spaced, _) = run(vec![ev(1, "has space", json!({}))]);
-    assert_eq!(notices(&spaced).len(), 1);
-    assert_eq!(notices(&spaced)[0].text, unknown_notice("an unnamed type"));
+    for name in ["n".repeat(65), "has space".to_owned()] {
+        let (state, _) = run(vec![ev(1, &name, json!({}))]);
+        assert_eq!(state.unknown_event_types(), &["an unnamed type".to_owned()]);
+        assert!(state.cells().is_empty());
+    }
 
     let mut batch = Vec::new();
     for index in 1u64..=9 {
@@ -2314,7 +2295,6 @@ fn unknown_event_is_noted_once_per_connection() {
     }
     let (nine, _) = run(batch);
     assert_eq!(nine.unknown_event_types().len(), 8);
-    assert_eq!(notices(&nine).len(), 8);
     assert!(!nine.unknown_event_types().iter().any(|name| name == "x.9"));
 }
 
@@ -2619,13 +2599,13 @@ fn transformed_complete_replaces_open_segment_or_adds_cell() {
 }
 
 #[test]
-fn unknown_status_string_ends_failed_with_one_notice() {
+fn unknown_status_string_ends_the_turn_in_the_word_of_hermes() {
     let unknown = json!({
         "type": "message.complete",
         "session_id": SESSION,
         "payload": {"status": "nope"}
     });
-    assert!(EventFrame::from_params(&unknown).is_err());
+    assert!(EventFrame::from_params(&unknown).is_ok());
     let missing = json!({
         "type": "message.complete",
         "session_id": SESSION,
@@ -2651,14 +2631,19 @@ fn unknown_status_string_ends_failed_with_one_notice() {
 
     let (state, _) = run(vec![
         start(),
-        ev(2, "message.complete", json!({"status": "nope"})),
+        ev(
+            2,
+            "message.complete",
+            json!({"status": "nope", "text": "Halfway"}),
+        ),
     ]);
-    assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Failed));
+    // Neither done nor failed is known, and what the agent wrote is kept.
+    assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Unknown));
     let notes = notices(&state);
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].kind, NoticeKind::Error);
-    assert_eq!(notes[0].text, UNKNOWN_STATUS);
-    assert!(assistant_text(&state).is_empty());
+    assert_eq!(notes[0].kind, NoticeKind::Diagnostic);
+    assert_eq!(notes[0].text, "Hermes ended the turn: nope.");
+    assert_eq!(assistant_text(&state), ["Halfway"]);
 
     let (no_status, _) = run(vec![
         start(),
@@ -4480,6 +4465,7 @@ fn an_approval_keeps_why_hermes_asks_and_where_the_command_runs() {
 #[test]
 fn an_approvals_reason_and_folders_stay_on_one_line() {
     let context = ApprovalContext::read(
+        None,
         Some(&json!(
             "All is well.\n\nRuns in a sandbox.\u{202e}\u{1b}[2J"
         )),
@@ -4499,7 +4485,7 @@ fn an_approvals_reason_and_folders_stay_on_one_line() {
         context.place(false).unwrap().text,
         "Runs in the agent's Docker container. Folders: /a No network.. Network is on."
     );
-    let long = ApprovalContext::read(Some(&json!("x".repeat(5000))), None, None);
+    let long = ApprovalContext::read(None, Some(&json!("x".repeat(5000))), None, None);
     assert_eq!(long.why.unwrap().chars().count(), 600);
     // Without a reason nothing is guessed.
     assert_eq!(ApprovalContext::default().reason(), None);
@@ -4521,6 +4507,19 @@ fn an_approval_without_or_with_unknown_facts_is_still_read() {
         assert_eq!(
             context.place(false).expect("a place").text,
             "Runs in the agent's podman environment."
+        );
+    }
+    // With every field there, new words are said as they came, and nothing is made of them.
+    let mounts = json!({"scope": "snapshot", "source": "image"});
+    for context in approval_both_ways(json!({
+        "runs_on": "docker", "boundary": boundary("moon", "starting", mounts, "filtered"),
+    })) {
+        let place = context.place(false).expect("a place");
+        assert!(!place.warning);
+        assert_eq!(
+            place.text,
+            "Runs in the agent's Docker container. Availability: starting. Folder access: snapshot. \
+             Network: filtered."
         );
     }
 }
@@ -4587,7 +4586,7 @@ fn a_place_says_what_a_person_has_to_know() {
             Some(("Runs in the agent's cloud sandbox.", false)),
         ),
     ] {
-        let context = ApprovalContext::read(None, Some(&json!(runs_on)), Some(&facts));
+        let context = ApprovalContext::read(None, None, Some(&json!(runs_on)), Some(&facts));
         let place = context.place(remote);
         assert_eq!(
             place

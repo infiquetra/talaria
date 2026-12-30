@@ -289,6 +289,8 @@ mod model_roles_subagents;
 mod model_saved;
 #[path = "integration/mutation_fences.rs"]
 mod mutation_fences;
+#[path = "integration/new_words.rs"]
+mod new_words;
 #[path = "integration/older_history.rs"]
 mod older_history;
 #[path = "integration/pager_copy.rs"]
@@ -345,6 +347,8 @@ mod queue_rules;
 mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
+#[path = "integration/queue_taken.rs"]
+mod queue_taken;
 #[path = "integration/remote_pages.rs"]
 mod remote_pages;
 #[path = "integration/review_parse.rs"]

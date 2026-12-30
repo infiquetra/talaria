@@ -43,11 +43,12 @@ Moved to #896. A person must try Talaria with VoiceOver before anything is built
 
 ## Waits for Hermes
 
-Each entry names what to look for in a new version.
+Each entry names what to look for in a new version. All were last compared with Hermes `95521a40` (2026-12-29), by reading its source.
 
 ### I-131. The model beside each reply, and editing the task list
 
-Messages of `session.resume` and `session.history` have no `model`. No method writes the tasks; look for one that takes `todos`.
+Messages of `session.resume` and `session.history` have no `model`. After v1.1.1 a reply can carry it as free text in
+`display_metadata.runtime_footer`, when `display.runtime_footer` is on; it is off by default. No method writes the tasks; look for one that takes `todos`.
 
 ### I-143. `/add-dir`
 
@@ -61,14 +62,6 @@ A session has exactly one folder. Look for a session setting with more than one.
 
 Look for `created_at` or `queued_at` on `CanonicalPendingAdmission`.
 
-### A prompt that Hermes loses in the moment of a stop
-
-In one series, prompts that Hermes had answered with `queued` in the last 50 ms before a stop were marked as completed without being
-stored or run. In 49 further tries [every one ran once](LEARNINGS.md#2026-12-29--a-prompt-that-hermes-took-right-before-a-stop-still-runs), before the
-exit or in the next process, so what makes the difference is not known. Talaria says nothing of it, because the same three signs are there for a prompt that ran: a
-receipt with `completed`, no event, and no stored message, after `/undo` or once older messages were summarized. Look for a receipt
-that says more than `completed`, such as the id of the stored message.
-
 ### I-046. A recording on the gateway after a lost connection
 
 It goes on until there is silence, or 120 seconds by default. `tui_gateway/ws.py` stops nothing when a connection closes. Talaria asks
@@ -77,12 +70,13 @@ Hermes once to stop [when it is connected again](DECISIONS.md#the-recording-goes
 ### I-071. Six more
 
 Approval mode for one session; a question before each edit in an ordinary session (only one that is created as `acp` asks); an event when
-the bypass of a session changes, or an administrator pins the approval mode while Hermes runs; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway.
+the bypass of a session changes; an event when a session starts to wait; cost while a turn runs; device-code sign-in to a remote gateway. After v1.1.1 `session.info` has the new `approval_mode` when an administrator pins another one, and
+`/api/config/schema` lists `locked_keys`. For a whole profile, `approvals.tools: {write_file: ask}` already asks before each edit.
 
-### I-082 and I-084. A next page of a hub search, and why a list is short
+### I-082. A next page of a hub search
 
-Look for an `offset` or `cursor` on `/api/skills/hub/search`, or a higher limit, with a true total. Hermes cuts each source and skips slow
-ones: look for `truncated`, `timed_out` or counts for each source in the answer.
+Look for an `offset` or `cursor` on `/api/skills/hub/search`, or a higher limit, with a true total. Hermes names slow sources and counts what
+is left of each source after it cut it, so the counts are no total.
 
 ### I-099. What Hermes does not say about an update
 
@@ -92,7 +86,8 @@ Talaria can [update plugins and hub skills](../terminal-ui.md#update-skills-and-
   Look for more fields in `/api/skills/hub/updates`.
 - *A question for hub skills* when the scan is doubtful. A skill of the official source with the verdict DANGEROUS is installed
   without a word. Look for an answer like `scan_blocked` in `skills.manage` or `/api/skills/hub/update`.
-- *A question about more rights* for plugins from an address and for plugins that the catalog calls official.
+- *A question about more rights* for plugins from an address and for plugins that the catalog calls official. After v1.1.1 the answer
+  for the first kind has the added rights in `warnings`, after they were added.
 - *A yes for what was shown*. The catalog can move on between the question and the yes. Look for the commit as a parameter of
   `plugins.manage` with `update`.
 - *One skill by its folder*. The hub removes and updates a skill by its name only.
@@ -114,6 +109,16 @@ Hermes offers it only as a command; Talaria shows and copies it. Look for a choi
 moment between loses its version. Look for an expected text, a hash or a revision that the route compares. Hermes also has no date for
 a single memory, no use count for one and no undo for a deletion; look for them in the nodes of `/api/learning/graph`.
 A skill whose `name:` was changed leaves that list until Hermes has used it, because Hermes counts by name; the page says so.
+
+## New in Hermes after v1.1.1
+
+They are in Hermes `95521a40` and in no release yet. Each is worth a look when the contract is taken from a release that has it.
+
+- Run a waiting prompt next: `prompt.send_queued_next`, offered as `send_next` in the `controls` of a waiting prompt.
+- The versions of one file, with a way back: `rollback.file_history` and `rollback.file_restore`.
+- The change itself on an approval that writes a file: `file_diff`.
+- Sign out of a tool server and keep its configuration: `POST /api/mcp/servers/{name}/sign-out`.
+- Memory that waits for a yes before it is written: `/api/memory/pending`.
 
 ## Deliberately not built
 

@@ -1069,7 +1069,7 @@ async fn answer_recovered_returns_the_effect() {
 async fn connection_answer_sends_connection_respond() {
     use hermes_contract::schemas::{
         CanonicalSnapshot, ConnectionAnswer, ConnectionAnswerStatus, ConnectionAnswerTarget,
-        ConnectionOperationTarget, ConnectionSettleReason,
+        ConnectionOperationTarget, SentConnectionSettleReason,
     };
     use talaria_app::comforts::activities_for;
     use talaria_core::attention::{Activity, NeedKey, NeedSummary};
@@ -1161,7 +1161,7 @@ async fn connection_answer_sends_connection_respond() {
     };
     let continue_answer = ConnectionAnswer {
         targets: Vec::new(),
-        settled_by: Some(ConnectionSettleReason::Continue),
+        settled_by: Some(SentConnectionSettleReason::Continue),
         said: None,
     };
 

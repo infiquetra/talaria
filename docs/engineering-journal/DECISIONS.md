@@ -49,6 +49,94 @@ known. It never says fewer members than can answer in the first round. Later rou
 
 **Revisit when** Hermes puts the name of the room into the title.
 
+### A word that the contract does not have is read and kept, and never stands for one that it has
+
+Hermes adds words to its lists between two releases, and one new word made the whole answer unreadable
+([measured](LEARNINGS.md#2026-12-30--one-new-word-kept-a-session-from-opening)).
+
+**Decision.** The generator, not a person, opens every list of words that Hermes sends. The enum gets a last variant
+`NotInContract(Word)` with the word as it came. For a union whose members a word tells apart it holds the whole value.
+
+- **The compiler asks.** A `match` that names the words doesn't build without an answer for the new variant, also after the next `hermes-sync`.
+  So a `match` over such an enum has no `_`. `==` and `matches!` are not checked: there the unknown has to fall on the side that says less.
+- **What Talaria sends stays closed.** The generator reads from the parameters and results which way a type goes. A type that goes both ways has
+  two forms: `Scope` for what is read and `SentScope` for what is sent.
+- **The word can't come from Talaria.** `Word` has no constructor; only reading an answer makes one. It is kept once per word in memory, up to 4096
+  words, so the enums stay `Copy`. Shown, it is one line of at most 40 characters without control characters. Serialised, it is what Hermes sent.
+- **On screen** it stands as Hermes wrote it, or nothing is said. It is not a warning: a person can do nothing about it.
+- **Approvals.** The kind only reaches the card. No answer depends on it, and nothing in Talaria says yes by itself. A new kind is titled
+  "Approval needed: spend", its command has no `$` before it, and in a small window its description goes first, because only that says what a yes
+  means. While a part of the description is out of sight, Enter does not allow it.
+- **A waiting question that is no approval** is shown with all that Hermes says, and closes when Hermes says that it is over. It can't be answered
+  here: Hermes takes an answer only through the call of its kind, and there is none for a new one.
+- **A turn that ended in a new way** is neither completed nor failed. The session in front says "Hermes ended the turn: WORD." and gives no
+  alert. A session in the background stands in the group DONE of `/fleet`, as every one whose turn is over, with "finished" and not "completed". It
+  was "failed" before, and the text of the reply was thrown away.
+
+**Not chosen.** *A variant without the word*: the screen and a recording could not say what Hermes sent. *`String` for every list*: the compiler would no
+longer check the known words. *Dropping an entry that can't be read*: a waiting prompt or a question would be missing without a trace. *A list of the enums
+to open*: somebody would have to remember it.
+
+**Limits.** A new event says nothing: a recording has it. Before, the first of each kind gave a line that named it, which is a warning about a
+newer Hermes. A list that stands in the documentation of a field and not in the contract isn't covered.
+
+### A prompt that Hermes took comes back only when its receipt proves that nothing ran
+
+In the last moment before a stop Hermes can take a prompt, answer it with a notice and call it completed. The words were gone, and
+nothing said so.
+
+**Decision.** Talaria remembers what Hermes took until its end is known. When the session is attached on a new connection it asks once
+for the receipts of what is still open. A prompt whose receipt proves that it did not run goes back to the person, in the way of every
+[prompt that waits](#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), with Hermes's own reason.
+
+1. **All signs together, and every doubt means that it ran.** `terminal`, `completed`, a result with a final text, no messages, no usage,
+   and neither `persisted_turn` nor `api_calls`; one of these two with nothing in it is a doubt. A second run costs money and can
+   change files twice. A prompt that is not given back is as bad as before.
+2. **The words of the notice decide nothing.** Hermes translates them. They are only shown. But there have to be some: Hermes also answers
+   with nothing when it keeps a message for a turn that runs, and that one is not lost.
+3. **A command is never asked about.** Its receipt has the same form. What a command is, is read as Hermes reads it.
+4. **Nothing is sent again by itself.** A plugin of Hermes can take a prompt and answer it without a turn, and its receipt then looks the
+   same. The person reads the reason and decides.
+5. **An end that came is not always the end of a turn.** Hermes [usually still sends](LEARNINGS.md#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran)
+   `message.start` and `message.complete` for a lost prompt, with the notice as its text. A turn that ran names stored rows or what was
+   used, or isn't `complete`. The end only decides whether a receipt is asked for. The receipt decides the rest.
+6. **One receipt for a prompt, and none without a reconnect.** A stop ends every connection, so there is no loss to look for before one. A
+   prompt that has not ended yet is asked about again only when its end then comes with nothing but a text.
+7. **A notice without a stop is an answer.** Hermes also sends one at a limit of sessions, or when a plugin takes the prompt. When a later turn of the
+   session runs on the same connection, the prompt is settled. Otherwise it would come back at a restart hours later.
+
+The rule and the list are in [`taken.rs`](../../crates/talaria-core/src/queue/taken.rs) of the core. The application's `waiting.rs` acts on them.
+
+**Left out.** A prompt whose end was still open when Talaria was closed: the text is in the prompt history. `/bg` and a reply in `/fleet` to a
+session of another connection ask for no receipt, and did not before. `talaria -p` and the agents of a workflow need nothing: Hermes calls a
+lost prompt of theirs `failed`, and they say so. An editor that uses Talaria as its agent shows Hermes's notice as the answer.
+
+**Revisit when.** Hermes keeps such a prompt for the next process, or gives it an outcome of its own.
+
+### A letter in a hint is the letter to type
+
+**Context.** `/changes` showed `X discard` for Shift+X, and `/messaging` showed `X remove` for `x`. The first came from a text, the second
+from the label of the key map, which wrote every letter as a capital.
+
+**Decision.** What stands in a hint is exactly what works. A bare letter is written small, a letter with Shift as `X` where the
+line is short and as `Shift+X` where the key map names it. With Ctrl or Alt the letter is a capital, as in `Ctrl+X`. No key changed,
+only labels.
+
+- **The key map.** `KeyChord::parse` reads every label of a bare key or of one with Shift back as the same chord. A test does this for each
+  default key. `Ctrl+X` stays as it is written everywhere, although a capital in `[keys]` means Shift.
+- **Letters in texts.** `key_hints.rs` reads the source of the pages, takes each letter that stands in a hint and asks the key map, or
+  the file that reads fixed keys, whether that very letter does something there. A file with hints that the test does not know fails
+  too, so a new page has to say where its keys are read.
+- **A capital only where Shift is needed.** The planner, the swarm charter and the workflow results showed capitals and took most of
+  them both ways, but not `C` and `P` in the planner. They now show small letters, as every other page. The keys they take are the same.
+
+- **Numbers that answer.** On a card a number answers without Enter, as [the seat guide](../herdr-seat.md#approval-cards) always said. The hint now says "1-4 answer at once",
+  not "choose". An Enter within 750 ms after it does nothing, held or not: the card is gone by then, and the list behind it would open a
+  session. After another key, Enter counts at once.
+
+**Limits.** The test knows that a letter does something on the page, not that it does what the words say. A letter that a text names does not
+follow a key that a person has bound anew; `/changes` and `/models` still have such texts.
+
 ### A room is followed by its numbers, and every request has a cause
 
 **Decision.** `/rooms` asks Hermes when it opens, when a key asks for something, when a row comes onto the screen, when Hermes says
@@ -686,7 +774,8 @@ the application does with them is in [its own `waiting.rs`](../../crates/talaria
 **Rejected.** Look for the text in the conversation that Hermes sends after the restart: two prompts can say the same, and Hermes joins
 prompts that waited together into one message. Keep the prompts over a restart of Talaria: what was typed for a conversation in front
 would then be sent into one that nobody looks at. Say that Hermes lost a prompt when its receipt says `completed` and no message has
-its text: the same is true of one that ran and was undone, so the sign is not certain.
+its text: the same is true of one that ran and was undone. The result in the receipt is certain, and
+[decides it since](#a-prompt-that-hermes-took-comes-back-only-when-its-receipt-proves-that-nothing-ran).
 
 **Known limit.** A prompt for a session of another profile leaves when that profile is in front again, because each connection has one
 profile. If that takes more than two minutes, the text goes back to the person.

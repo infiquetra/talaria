@@ -263,7 +263,7 @@ impl Row {
                     };
                 };
                 let stopping = state.subagent_stopping(key, id);
-                let (glyph, status) = subagent_status(&row.state, stopping);
+                let (glyph, status) = subagent_status(row, stopping);
                 let tone = if stopping {
                     Running
                 } else {

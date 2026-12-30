@@ -395,7 +395,7 @@ fn card_hints_keep_whole_actions_at_split_pane_widths() {
     for (rig, first, last, split_width) in [
         (
             Rig::approval(&standard_approval()),
-            "1-4 choose · Enter confirm · Esc deny · Tab note",
+            "1-4 answer at once · Enter confirm · Esc deny · Tab note",
             "Ctrl+C deny and stop",
             60,
         ),
@@ -530,6 +530,7 @@ fn approval_on(runs_on: &str, availability: &str) -> PromptCell {
     let device = runs_on == "device";
     PromptCell {
         context: talaria_core::session::ApprovalContext::read(
+            None,
             Some(&serde_json::json!(WHY)),
             Some(&serde_json::json!(runs_on)),
             Some(&serde_json::json!({
@@ -565,9 +566,97 @@ Hermes denies this after 300 s without an answer.
   2. Allow 'recursive delete' for this session
   3. Always allow 'recursive delete' in profile work (saved to Hermes config)
   4. Deny
-1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
         "approval with its place and reason",
     );
+}
+
+/// A kind of question that a newer Hermes added after this version of Talaria.
+fn spend() -> PromptCell {
+    PromptCell {
+        context: talaria_core::session::ApprovalContext::read(
+            Some(&serde_json::json!("spend")),
+            Some(&serde_json::json!("Every paid video is asked about.")),
+            None,
+            None,
+        ),
+        command: Some("<video_generate> (start a paid video)".to_owned()),
+        description: Some(
+            "This video costs $1.20 for 8 seconds. You have $4.10 left on your account.".to_owned(),
+        ),
+        choices: owned(&["once", "deny"]),
+        timeout_s: Some(300.0),
+        ..standard_approval()
+    }
+}
+
+#[test]
+fn an_approval_of_a_new_kind_shows_its_word_and_what_it_costs() {
+    let rig = Rig::approval(&spend());
+    assert_snapshot(
+        &rig.stack,
+        60,
+        24,
+        "\
+Approval needed: spend
+  <video_generate> (start a paid video)
+This video costs $1.20 for 8 seconds. You have $4.10 left on
+ your account.
+Hermes: Every paid video is asked about.
+Hermes denies this after 300 s without an answer.
+› 1. Allow once
+  2. Deny
+1-2 choose · Enter confirm · Esc deny · Tab note
+Ctrl+C deny and stop",
+        "approval of a new kind",
+    );
+}
+
+/// On a card without room for the price nobody can say yes by accident.
+#[test]
+fn a_new_kind_is_not_allowed_before_its_text_was_on_the_screen() {
+    let full = draw(&Rig::approval(&spend()).stack, 60, 24).len() as u16;
+    let mut seen = [false, false];
+    for rows in 3..=full {
+        let mut rig = Rig::approval(&spend());
+        let screen = draw(&rig.stack, 60, rows).join(" ");
+        let screen = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+        let priced =
+            screen.contains("costs $1.20") && screen.contains("$4.10 left on your account");
+        let outcome = rig.press(named(KeyCode::Enter));
+        assert_eq!(
+            matches!(outcome.intent, Some(PromptIntent::Approve { .. })),
+            priced,
+            "{rows} rows: {screen}"
+        );
+        seen[usize::from(priced)] = true;
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+/// A question that is no approval and has no call to answer it still says all that Hermes said.
+#[test]
+fn a_waiting_question_of_a_new_kind_shows_what_hermes_says() {
+    let cell = PromptCell {
+        kind: PromptKind::ServerRequest,
+        command: Some("ballot.request".to_owned()),
+        question: Some("Which colour wins?".to_owned()),
+        description: Some("Everyone votes once.".to_owned()),
+        choices: owned(&["red", "blue"]),
+        ..standard_approval()
+    };
+    let mut rig = Rig::approval(&cell);
+    let rows = rig.rows();
+    for text in [
+        "ballot.request",
+        "Which colour wins?",
+        "Everyone votes once.",
+        "red",
+        "blue",
+    ] {
+        assert!(has_row_containing(&rows, text), "{text}: {rows:#?}");
+    }
+    assert!(rig.press(named(KeyCode::Enter)).intent.is_none());
 }
 
 /// The computer Hermes runs on is the ordinary case and goes without saying, but not for a person
@@ -775,7 +864,7 @@ Why: you said \"Send me reports\"
   2. Allow 'new jobs' for this session
   3. Always allow 'new jobs' in this profile (saved to Hermes config)
   4. Deny
-1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
         "two jobs, all with a tick",
     );
     // The card opens on the choices, and the jobs stand above them.
@@ -2953,7 +3042,7 @@ fn correction_row_needs_an_offered_denial_and_the_main_stack() {
     let no_deny = approval("ls", &["once", "always"]);
     let mut rig = correction_rig(&no_deny);
     assert!(!has_row_containing(&rig.rows(), CORRECTION_LABEL));
-    assert!(has_row_containing(&rig.rows(), "1-2 choose"));
+    assert!(has_row_containing(&rig.rows(), "1-2 answer at once"));
     rig.press(ch('3')).nothing();
     assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
 
@@ -2980,7 +3069,7 @@ fn correction_row_needs_an_offered_denial_and_the_main_stack() {
     assert!(has_row(&rows, "… (1 more choices)"));
     assert!(has_row_containing(
         &rows,
-        "↑/↓ select (17 rows) · 1-9 choose"
+        "↑/↓ select (17 rows) · 1-9 answer at once"
     ));
     for _ in 0..20 {
         rig.press(named(KeyCode::Down)).nothing();
@@ -3008,7 +3097,7 @@ fn a_surface_that_borrows_the_main_stack_cannot_start_or_see_a_correction() {
         })
         .collect();
     assert!(!has_row_containing(&drawn, CORRECTION_LABEL));
-    assert!(has_row_containing(&drawn, "1-4 choose"));
+    assert!(has_row_containing(&drawn, "1-4 answer at once"));
 
     // Keys and pastes routed for the fleet view never open the editor or reach its row.
     consumed(rig.stack.handle_key_without_correction(ch('5'), rig.at)).nothing();
@@ -3125,7 +3214,7 @@ fn a_busy_queue_report_unlocks_the_card_with_nothing_sent() {
     let _ = correction(rig.press(named(KeyCode::Enter)));
     // The application took the text back and carries no correction for this approval.
     report(&mut rig, &cell, None);
-    assert!(has_row_containing(&rig.rows(), "1-5 choose"));
+    assert!(has_row_containing(&rig.rows(), "1-4 answer at once"));
     let (_, answer, note) = rig.press(ch('1')).approve();
     assert_eq!((answer.as_str(), note), ("once", None));
 }

@@ -126,7 +126,7 @@ mod routing_controls {
     }
 
     #[test]
-    fn genuinely_unknown_active_event_is_diagnosed_only_once() {
+    fn an_event_that_is_not_in_the_contract_is_kept_by_name_once_and_says_nothing() {
         let mut state = SessionState::empty(SessionId::new(SESSION));
         for seq in [1, 2] {
             receive(
@@ -134,11 +134,8 @@ mod routing_controls {
                 params("future.unlisted", Some(SESSION), seq, json!({})),
             );
         }
-        let [Cell::Notice(notice)] = state.cells() else {
-            panic!("expected one diagnostic")
-        };
-        assert_eq!(notice.kind, NoticeKind::Diagnostic);
-        assert!(notice.text.contains("future.unlisted"));
+        assert!(state.cells().is_empty());
+        assert_eq!(state.unknown_event_types(), ["future.unlisted"]);
     }
 }
 

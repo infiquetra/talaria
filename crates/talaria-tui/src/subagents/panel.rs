@@ -1355,8 +1355,11 @@ impl ListLayout {
         Line::from(spans)
     }
 }
-fn status(state: RowState) -> &'static str {
-    match state {
+fn status(row: &SubagentRow) -> Cow<'static, str> {
+    if let Some(word) = row.said {
+        return word.to_string().into();
+    }
+    match row.state {
         RowState::Queued => "queued",
         RowState::Running => "running",
         RowState::Completed => "completed",
@@ -1366,6 +1369,7 @@ fn status(state: RowState) -> &'static str {
         RowState::Interrupted => "stopped",
         RowState::Gone => "ended; result not seen",
     }
+    .into()
 }
 fn wrap(text: &str, width: u16) -> Vec<Line<'static>> {
     if width == 0 {
@@ -1393,7 +1397,7 @@ fn detail(row: &SubagentRow, session_id: &str, width: u16, now: Clock) -> Vec<Li
         format!("Goal: {}", literal(&row.goal)),
         format!(
             "Status: {}{}",
-            status(row.state),
+            status(row),
             if row.stop_requested {
                 " (stopping)"
             } else {
@@ -1816,7 +1820,7 @@ fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
             .map(|verdict| cut_to_width(&verdict, width))
             .into_iter()
             .collect();
-        let reason = format!("{}: {}", status(row.state), one_line(&reason));
+        let reason = format!("{}: {}", status(row), one_line(&reason));
         lines.extend(wrapped_at_most(
             &reason,
             width,
@@ -1830,8 +1834,8 @@ fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
     };
     let text = match row.state {
         RowState::Completed => result,
-        _ if failed && !result.is_empty() => format!("{}: {result}", status(row.state)),
-        _ => status(row.state).to_owned(),
+        _ if failed && !result.is_empty() => format!("{}: {result}", status(row)),
+        _ => status(row).into_owned(),
     };
     if text.is_empty() {
         return Vec::new();

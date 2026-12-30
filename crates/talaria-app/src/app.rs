@@ -1705,6 +1705,7 @@ struct HeldAttachments {
     pasted: Option<String>,
 }
 
+#[derive(Clone)]
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
@@ -3131,6 +3132,10 @@ pub enum AppMessage {
         admission_id: String,
         receipt: Option<talaria_core::session::TurnReceipt>,
     },
+    /// What Hermes's receipts say about prompts it took before the connection was lost.
+    PromptReceipts {
+        answers: Vec<(String, talaria_core::queue::taken::Verdict)>,
+    },
     /// A local command's answer came back.
     ContextDone {
         block: ContextBlock,
@@ -3562,6 +3567,11 @@ pub enum AppEffect {
     TurnReceipt {
         session_id: String,
         admission_id: String,
+    },
+    /// Ask once, after a reconnect, what became of prompts whose end is not known.
+    PromptReceipts {
+        session_id: String,
+        admission_ids: Vec<String>,
     },
     /// Read the context or the usage of the open session.
     ContextRead {
@@ -6867,6 +6877,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             admission_id,
             receipt,
         } => turn_receipt(state, &session_id, &admission_id, receipt),
+        AppMessage::PromptReceipts { answers } => waiting::hear_receipts(state, answers),
         AppMessage::CompactDone {
             request,
             outcome,
@@ -9508,12 +9519,14 @@ fn local_effect(
         if let Some(refusal) = session_busy(state) {
             return refusal;
         }
+        // `/new` and `/reset` of Hermes lead here too.
+        let command = typed.split_whitespace().next().unwrap_or("/clear");
         if opened.state.turn() == &talaria_core::session::TurnState::Running
             || opened.state.open_prompts().next().is_some()
         {
-            return vec![AppEffect::CommitLines(vec![
-                "Finish or interrupt the current turn before /clear.".to_owned(),
-            ])];
+            return vec![AppEffect::CommitLines(vec![format!(
+                "Finish or interrupt the current turn before {command}."
+            )])];
         }
         if !state.held.is_empty() {
             return vec![notice_lines(crate::switch::HELD_PROMPTS_TEXT)];
@@ -9529,7 +9542,9 @@ fn local_effect(
         let confirm_folder =
             state.launched_in_worktree && !state.remote_gateway && state.remote_target.is_none();
         if confirm_folder && let Some(folder) = cwd.as_deref().filter(|folder| !folder.is_dir()) {
-            return vec![notice_lines(&crate::launch::clear_folder_missing(folder))];
+            return vec![notice_lines(&crate::launch::clear_folder_missing(
+                folder, command,
+            ))];
         }
         state.start_switch(SessionOperation::Open(None));
         return vec![AppEffect::ClearSession {
@@ -10022,6 +10037,14 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
         state.first_replies.hold(run, event);
         return vec![AppEffect::Redraw];
     }
+    if let Event::SubmitCommand {
+        submission_id,
+        display,
+        text,
+    } = &event
+    {
+        waiting::shows(state, submission_id, display, text);
+    }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
     let wall_ms = state.wall_at(state.now_ms);
@@ -10341,16 +10364,25 @@ fn route(
 ) -> Vec<AppEffect> {
     let mut effects = Vec::new();
     for effect in produced {
+        if let Effect::ReplaceQueued {
+            submission_id,
+            text,
+            ..
+        } = &effect
+        {
+            waiting::goes_out(state, &submission_id.0, text);
+        }
         match effect {
             Effect::SendPrompt {
                 ref session_id,
                 ref submission_id,
+                ref text,
                 ..
             } => {
                 let owner = session_owner_row(state, session_id.as_str());
                 let ticket = state.issue_ticket(owner, OpKind::Submit);
                 state.submissions.insert(submission_id.clone(), ticket);
-                waiting::goes_out(state, submission_id);
+                waiting::goes_out(state, submission_id, text);
                 effects.push(AppEffect::Send(effect));
             }
             Effect::Interrupt { .. } => {
@@ -11352,7 +11384,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         } => {
             use hermes_contract::schemas::{
                 ConnectionAnswer, ConnectionAnswerStatus, ConnectionAnswerTarget,
-                ConnectionSettleReason,
+                SentConnectionSettleReason,
             };
             let Some(opened) = state
                 .opened
@@ -11380,7 +11412,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
             let result = if choice == ConnectionChoice::Continue {
                 ConnectionAnswer {
-                    settled_by: Some(ConnectionSettleReason::Continue),
+                    settled_by: Some(SentConnectionSettleReason::Continue),
                     ..ConnectionAnswer::default()
                 }
             } else {
@@ -14929,8 +14961,14 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     } else if let Some(command) = local_line(&text) {
         return match command {
             Ok((action, argument)) => {
-                let typed = text.trim().to_owned();
-                local_effect(state, action, argument, typed)
+                // What it answers names the command that the person typed.
+                let line = if action == LocalAction::Clear {
+                    &typed
+                } else {
+                    &text
+                };
+                let line = line.trim().to_owned();
+                local_effect(state, action, argument, line)
             }
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
@@ -15463,6 +15501,9 @@ fn correction_submit_done(
     };
     let text = std::mem::take(&mut pending.text);
     let away = pending.away;
+    for event in &events {
+        waiting::hear_answer(state, &op.origin, event);
+    }
     let mut effects = Vec::new();
     if correction_in_front(state, &op) && !away {
         // The session still holds this prompt, so its ordinary bookkeeping applies. A lost
@@ -16794,6 +16835,9 @@ fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
 }
 
 fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec<AppEffect> {
+    for event in &events {
+        waiting::hear_answer(state, &ticket.owner, event);
+    }
     match admit(state, &ticket) {
         Admit::Stale => Vec::new(),
         Admit::Foreground => {
@@ -17108,6 +17152,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 ..
             }) => sign_in_notices(state, &[report], false),
             Inbound::Event(mut inbound) => {
+                waiting::hear_event(state, &inbound.raw);
                 // What was learned is on a page that is closed on a remote.
                 let points_to_learned = inbound.raw.get("type").and_then(Value::as_str)
                     == Some("review.summary")
@@ -23548,6 +23593,17 @@ fn apply<S: Screen>(
                     admission_id,
                 ));
             }
+            AppEffect::PromptReceipts {
+                session_id,
+                admission_ids,
+            } => {
+                let client = state.service.as_ref().and_then(|service| service.client());
+                executor.send_later(crate::turn_receipt::ask_about_prompts(
+                    client.cloned(),
+                    session_id,
+                    admission_ids,
+                ));
+            }
             AppEffect::CommitChecklist(commit) => screen.commit_checklist(&commit),
             AppEffect::CommitCells(range) => {
                 if let Some(opened) = &state.opened {
@@ -23857,13 +23913,10 @@ fn apply<S: Screen>(
                 let call = fleet_steer::call(state, &key, effect);
                 executor.send_later(async move {
                     let answer = match call {
-                        Ok(call) => call.run().await,
+                        Ok(call) => Box::new(call.run().await),
                         Err(answer) => answer,
                     };
-                    AppMessage::FleetSteered {
-                        key,
-                        answer: Box::new(answer),
-                    }
+                    AppMessage::FleetSteered { key, answer }
                 });
             }
             AppEffect::CorrectionSteer { op, effect } => {
@@ -23978,6 +24031,13 @@ fn apply<S: Screen>(
                             if !error.message.trim().is_empty() =>
                         {
                             (Vec::new(), vec![error.message])
+                        }
+                        Ok(reply)
+                            if let hermes_contract::schemas::ClarifyLockStatus::NotInContract(
+                                word,
+                            ) = reply.status =>
+                        {
+                            (Vec::new(), vec![crate::prompts::unconfirmed(word)])
                         }
                         _ => (Vec::new(), vec![fallback.to_owned()]),
                     };
@@ -26532,7 +26592,7 @@ pub(crate) async fn run_foreground(
                 AppEffect::FleetSteer { key, effect } => {
                     let answer = match fleet_steer::call(state, &key, effect) {
                         Ok(call) => call.run().await,
-                        Err(answer) => answer,
+                        Err(answer) => *answer,
                     };
                     let outcome = match state.opened.as_mut() {
                         Some(opened) => answer.settle(&mut opened.state),
@@ -31666,7 +31726,7 @@ impl WorkflowResults {
 
     fn start_compare(&mut self) -> Vec<ResultsRequest> {
         let [from, to] = self.marked.as_slice() else {
-            return self.say("Mark two rows with Space, then press C to compare them.");
+            return self.say("Mark two rows with Space, then press c to compare them.");
         };
         let (from, to) = (from.clone(), to.clone());
         self.compare = Some(ResultsCompare {
@@ -31688,16 +31748,16 @@ impl WorkflowResults {
         };
         if row.saved {
             return self.say(
-                "A saved branch has no folder to review. Mark it and another row with Space, then press C to compare them.",
+                "A saved branch has no folder to review. Mark it and another row with Space, then press c to compare them.",
             );
         }
         if !row.folder_exists {
             return self.say(
-                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press C.",
+                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press c.",
             );
         }
         let Some(source) = self.source.clone() else {
-            return self.say("The run's checkout has not been read yet. Press R to read it again.");
+            return self.say("The run's checkout has not been read yet. Press r to read it again.");
         };
         let title = row.agent.clone().unwrap_or_else(|| {
             row.branch
@@ -36863,6 +36923,8 @@ fn run_voice_effect(
                             R::Recording => RecordStatus::Recording,
                             R::Stopped => RecordStatus::Stopped,
                             R::Busy => RecordStatus::Busy,
+                            // It says nothing about the microphone, like an answer that is late.
+                            R::NotInContract(_) => return send(I::RecordUnanswered { start }),
                         };
                         send(I::RecordReply {
                             start,

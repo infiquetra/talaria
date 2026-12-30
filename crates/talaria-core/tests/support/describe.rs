@@ -211,6 +211,7 @@ fn turn_line(turn: &TurnState) -> String {
         TurnState::Finished(TurnOutcome::Completed) => "Finished(Completed)".to_string(),
         TurnState::Finished(TurnOutcome::Failed) => "Finished(Failed)".to_string(),
         TurnState::Finished(TurnOutcome::Interrupted) => "Finished(Interrupted)".to_string(),
+        TurnState::Finished(TurnOutcome::Unknown) => "Finished(Unknown)".to_string(),
     }
 }
 
