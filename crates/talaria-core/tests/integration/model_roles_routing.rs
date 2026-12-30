@@ -532,6 +532,40 @@ fn the_cursor_stays_on_its_row_when_an_answer_brings_more_rows() {
 }
 
 #[test]
+fn the_keys_of_the_one_route_work_at_once_while_it_is_in_force() {
+    let open = || {
+        let (mut state, _) = ModelRolesState::new("fixture".to_owned());
+        key(&mut state, RolesKey::Section(Section::Subagents));
+        let one = RoutingView {
+            way: "default".to_owned(),
+            ..view(&[], "")
+        };
+        state.update(RolesInput::Loaded(Loaded::Routing(Box::new(one))));
+        state.update(RolesInput::Loaded(raw()));
+        state
+    };
+    let selected = |state: &ModelRolesState| {
+        let rows = state.view().rows;
+        rows.into_iter().find(|row| row.selected).unwrap().text
+    };
+    let mut state = open();
+    assert!(selected(&state).starts_with("Route:"));
+    key(&mut state, RolesKey::Effort);
+    assert!(matches!(
+        state.view().modal,
+        Some(talaria_core::model_roles::ModalView::Choice { .. })
+    ));
+    let mut moved = open();
+    key(&mut moved, RolesKey::Up);
+    assert!(selected(&moved).starts_with("Way:"));
+    moved.update(RolesInput::Loaded(raw()));
+    assert!(
+        selected(&moved).starts_with("Way:"),
+        "it stays where the person went"
+    );
+}
+
+#[test]
 fn no_value_of_a_route_is_printed() {
     let secret = "zq-4711";
     let mut routing = view(&routes(), "");
