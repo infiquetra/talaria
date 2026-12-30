@@ -24,12 +24,6 @@ use events::{SESSION, approval_request, clarify_request, ev, ev_gen, ev_session,
 const INTERRUPTED: &str = "Interrupted";
 const CANNOT_ANSWER: &str = "Hermes asked a question this client cannot answer.";
 
-fn unknown_notice(name: &str) -> String {
-    format!(
-        "Hermes sent an event this version of Talaria does not recognise: {name}. It is ignored."
-    )
-}
-
 fn run(batch: Vec<Event>) -> (SessionState, Vec<Effect>) {
     drive::reduce(SESSION, batch)
 }
@@ -2273,38 +2267,27 @@ fn approval_choice_must_be_one_offered() {
 }
 
 #[test]
-fn unknown_event_is_noted_once_per_connection() {
-    let (state, _) = run(vec![
+fn an_event_of_a_newer_hermes_is_kept_by_name_and_says_nothing() {
+    let (state, effects) = run(vec![
         ev(1, "x.bogus", json!({})),
         ev(2, "x.bogus", json!({})),
     ]);
     assert_eq!(state.unknown_event_types(), &["x.bogus".to_string()]);
-    assert_eq!(notices(&state).len(), 1);
-    assert_eq!(notices(&state)[0].text, unknown_notice("x.bogus"));
-    assert_eq!(notices(&state)[0].kind, NoticeKind::Diagnostic);
+    assert!(state.cells().is_empty(), "{:?}", state.cells());
+    assert!(effects.is_empty());
 
     let (cleared, _) = run(vec![
         ev(1, "x.bogus", json!({})),
         Event::ConnectionOpened { generation: 2 },
-        ev(2, "x.bogus", json!({})),
+        ev(2, "x.other", json!({})),
     ]);
-    assert_eq!(cleared.unknown_event_types(), &["x.bogus".to_string()]);
-    assert_eq!(notices(&cleared).len(), 2);
+    assert_eq!(cleared.unknown_event_types(), &["x.other".to_string()]);
 
-    let long_name = "n".repeat(65);
-    let (long, _) = run(vec![ev(1, &long_name, json!({}))]);
-    assert_eq!(notices(&long).len(), 1);
-    assert_eq!(notices(&long)[0].text, unknown_notice("an unnamed type"));
-    assert!(
-        !long
-            .unknown_event_types()
-            .iter()
-            .any(|name| name == &long_name)
-    );
-
-    let (spaced, _) = run(vec![ev(1, "has space", json!({}))]);
-    assert_eq!(notices(&spaced).len(), 1);
-    assert_eq!(notices(&spaced)[0].text, unknown_notice("an unnamed type"));
+    for name in ["n".repeat(65), "has space".to_owned()] {
+        let (state, _) = run(vec![ev(1, &name, json!({}))]);
+        assert_eq!(state.unknown_event_types(), &["an unnamed type".to_owned()]);
+        assert!(state.cells().is_empty());
+    }
 
     let mut batch = Vec::new();
     for index in 1u64..=9 {
@@ -2312,7 +2295,6 @@ fn unknown_event_is_noted_once_per_connection() {
     }
     let (nine, _) = run(batch);
     assert_eq!(nine.unknown_event_types().len(), 8);
-    assert_eq!(notices(&nine).len(), 8);
     assert!(!nine.unknown_event_types().iter().any(|name| name == "x.9"));
 }
 

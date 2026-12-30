@@ -856,8 +856,9 @@ fn session(
                 "an unnamed type"
             };
             if state.unknown.len() < 8 && !state.unknown.iter().any(|seen| seen == safe) {
+                // A newer Hermes has more events, and a person can do nothing about it, so nothing is
+                // said. A recording has them.
                 state.unknown.push(safe.to_owned());
-                state.notice(NoticeKind::Diagnostic, format!("Hermes sent an event this version of Talaria does not recognise: {safe}. It is ignored."), None);
             }
         }
     }

@@ -32,7 +32,8 @@ Hermes adds words to its lists between two releases, and one new word made the w
 longer check the known words. *Dropping an entry that can't be read*: a waiting prompt or a question would be missing without a trace. *A list of the enums
 to open*: somebody would have to remember it.
 
-**Limits.** A new event still gives the line that names it. A list that stands in the documentation of a field and not in the contract isn't covered.
+**Limits.** A new event says nothing: a recording has it. Before, the first of each kind gave a line that named it, which is a warning about a
+newer Hermes. A list that stands in the documentation of a field and not in the contract isn't covered.
 
 ### A prompt that Hermes took comes back only when its receipt proves that nothing ran
 
