@@ -10,19 +10,10 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Conversations and their transcript
 
-#### The prompt of a turn that began in the moment of the attach
-
-After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
-stored its prompt, `session.resume` has the prompt only as a row of `pending` with the status `started`. The conversation then shows
-the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
-when no message has its `input_id`. S.
-
 #### I-071. Models of delegated tasks
 
 With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
 routes, and Talaria shows none of them. M.
-
-### Fleet, alerts and worktrees
 
 ### Hermes group chats
 
@@ -41,13 +32,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 #### I-099. Show webhooks
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
-
-### Workflows and swarms
-
-#### The keys below the list of runs
-
-The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
-names the bound keys. S.
 
 ## Waits for the owner
 

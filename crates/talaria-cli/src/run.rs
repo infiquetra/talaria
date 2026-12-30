@@ -8172,6 +8172,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                         picker,
                         &theme,
                         &self.theme.views,
+                        &self.keymap,
                     );
                     self.theme.views.finish(
                         area,

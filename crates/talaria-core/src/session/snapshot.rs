@@ -1,12 +1,13 @@
 //! `SessionState::from_snapshot` and `SessionState::without_history`.
 
+use crate::queue::handed::submissions;
 use hermes_contract::schemas::{
-    CanonicalPendingPromptKind, CanonicalSnapshot, StoredTranscriptRow, ToolLabel,
-    TranscriptMessage,
+    CanonicalPendingAdmission, CanonicalPendingPromptKind, CanonicalSnapshot, Status,
+    StoredTranscriptRow, ToolLabel, TranscriptMessage,
 };
 use serde_json::Value;
 
-use super::injected::draw_user_row;
+use super::injected::{UserRow, classify_user_row, draw_user_row};
 use super::older::{StoredRows, draw_stored_row};
 use super::{
     AssistantCell, Cell, NoticeKind, PromptCell, PromptKey, PromptKind, PromptState, ReasoningCell,
@@ -66,16 +67,22 @@ pub(crate) fn with_page(
     let left_out = left_out_row(&snapshot.messages, snapshot.display_messages.as_deref());
     let rows = snapshot.display_messages.unwrap_or(snapshot.messages);
     let mut stored = StoredRows::with_room(rows.len());
+    let mut unsaved = Unsaved::new(&snapshot.pending);
     for row in rows {
         let row = Row::from(row);
+        unsaved.note(&row);
         stored.note(&row, state.next_id());
         draw_row(&mut state, row);
     }
     for row in page {
+        if !unsaved.prompts.is_empty() {
+            unsaved.note(&Row::from(row.clone()));
+        }
         draw_stored_row(&mut state, row);
     }
     stored.finish(state.next_id(), left_out, snapshot.running);
     *state.stored_rows = stored;
+    unsaved.draw(&mut state);
     state.times.over();
     if snapshot.running {
         state.times.read_while_running();
@@ -171,6 +178,14 @@ pub(super) struct Row {
     display_metadata: Option<Value>,
 }
 
+impl Row {
+    /// The text, wherever Hermes put it.
+    fn words(&self) -> Option<String> {
+        let content = self.content.as_ref().and_then(Value::as_str);
+        self.text.clone().or_else(|| content.map(str::to_owned))
+    }
+}
+
 impl From<TranscriptMessage> for Row {
     fn from(row: TranscriptMessage) -> Self {
         Self {
@@ -209,6 +224,66 @@ impl From<StoredTranscriptRow> for Row {
     }
 }
 
+/// The prompts of turns that run, while no stored message shows them. Hermes says that a turn
+/// has started a moment before it stores the prompt.
+struct Unsaved<'a> {
+    prompts: Vec<&'a CanonicalPendingAdmission>,
+    saw_row: bool,
+    /// Whether another prompt is among the rows. In a long turn the prompt itself can be stored
+    /// and left out with the older rows, and then no other prompt is there either.
+    saw_prompt: bool,
+    /// The newest stored prompt, where Hermes doesn't say which submission it was.
+    unnamed: Option<String>,
+}
+
+impl<'a> Unsaved<'a> {
+    fn new(pending: &'a [CanonicalPendingAdmission]) -> Self {
+        let is_typed = |row: &&CanonicalPendingAdmission| {
+            row.automation != Some(true)
+                && !row.text.trim().is_empty()
+                && matches!(
+                    classify_user_row(row.display_kind.as_deref(), None, &row.text),
+                    UserRow::Typed(_)
+                )
+        };
+        // A steer is part of a turn that runs, and the transcript has its own line for it.
+        let has_started = |row: &&CanonicalPendingAdmission| {
+            row.status == Status::Started && row.steering != Some(true)
+        };
+        let prompts = pending.iter().filter(has_started).filter(is_typed);
+        Self {
+            prompts: prompts.collect(),
+            saw_row: false,
+            saw_prompt: false,
+            unnamed: None,
+        }
+    }
+
+    fn note(&mut self, row: &Row) {
+        let is_prompt = row.role == "user" && row.display_kind.as_deref() != Some("steer");
+        let ids = || submissions(row.display_metadata.as_ref());
+        let is_named = is_prompt && ids().next().is_some();
+        self.saw_row = true;
+        self.saw_prompt |= is_named;
+        if is_prompt {
+            self.unnamed = row.words().filter(|_| !is_named);
+            self.prompts
+                .retain(|prompt| !ids().any(|id| id == prompt.input_id));
+        }
+    }
+
+    fn draw(self, state: &mut SessionState) {
+        if self.saw_row && !self.saw_prompt {
+            return;
+        }
+        for row in self.prompts {
+            if self.unnamed.as_deref().map(str::trim) != Some(row.text.trim()) {
+                draw_user_row(state, row.display_kind.as_deref(), None, None, &row.text);
+            }
+        }
+    }
+}
+
 /// The drawn row that older history was left out before, when Hermes says that it left some out.
 ///
 /// The live rows come first in `messages`. After one compaction they begin with the first
@@ -237,12 +312,7 @@ fn left_out_row(messages: &[TranscriptMessage], shown: Option<&[TranscriptMessag
 
 /// Add the cells of one stored row.
 pub(super) fn draw_row(state: &mut SessionState, row: Row) {
-    let text = row.text.or_else(|| {
-        row.content
-            .as_ref()
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
+    let text = row.words();
     state.times.stored(row.timestamp);
     match row.role.as_str() {
         "user" => {
@@ -337,6 +407,106 @@ pub(super) fn draw_row(state: &mut SessionState, row: Row) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod unsaved_prompt_tests {
+    use crate::session::{Cell, SessionState};
+    use hermes_contract::schemas::CanonicalSnapshot;
+    use serde_json::{Value, json};
+
+    /// The prompts that a person sees after they opened a session with these rows.
+    fn prompts(messages: Value, pending: Value) -> Vec<String> {
+        let snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+            "authority_epoch": 1, "execution_generation": 1,
+            "info": {"desktop_protocol": "hermes-gateway-v1"}, "last_sequence": 1,
+            "message_count": 2, "messages": messages, "pending": pending,
+            "prompts": [], "replay_epoch": "epoch", "revision": 1, "running": true,
+            "session_id": "s", "stored_session_id": "stored", "subscription_id": "sub"
+        }))
+        .expect("contract schema CanonicalSnapshot");
+        let state = SessionState::from_snapshot(snapshot);
+        let user = |cell: &Cell| match cell {
+            Cell::User(user) => Some(user.text.clone()),
+            _ => None,
+        };
+        state.cells().iter().filter_map(user).collect()
+    }
+
+    fn row(status: &str, input: &str, text: &str) -> Value {
+        json!({
+            "admission_id": format!("admission-{input}"), "authority_epoch": 1,
+            "execution_generation": 1, "input_id": input, "outcome": null,
+            "ref": {"profile_id": "default", "session_id": "s"},
+            "sequence": 1, "status": status, "text": text
+        })
+    }
+
+    #[test]
+    fn a_prompt_that_hermes_has_not_stored_yet_is_shown() {
+        let before = json!([
+            {"role": "user", "text": "go on", "display_metadata": {"submission_id": "one"}},
+            {"role": "assistant", "text": "Done."},
+        ]);
+        let pending = json!([
+            row("started", "two", "go on"),
+            row("queued", "three", "later")
+        ]);
+        assert_eq!(prompts(before, pending), ["go on", "go on"]);
+    }
+
+    #[test]
+    fn a_stored_prompt_is_shown_once() {
+        for metadata in [
+            json!({"submission_id": "two"}),
+            json!({"submission_id": "one", "submission_ids": ["one", "two"]}),
+            // Without an id the text says that it is the same prompt.
+            json!({}),
+        ] {
+            let stored = json!([
+                {"role": "user", "text": "go on", "display_metadata": metadata},
+                {"role": "assistant", "text": "I am at it."},
+            ]);
+            assert_eq!(
+                prompts(stored, json!([row("started", "two", "go on")])),
+                ["go on"],
+                "{metadata}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_prompt_of_a_conversation_is_shown() {
+        let pending = json!([row("started", "one", "hello")]);
+        assert_eq!(prompts(json!([]), pending), ["hello"]);
+    }
+
+    /// The prompt is stored, and it is older than the rows that Hermes sent.
+    #[test]
+    fn a_long_turn_does_not_get_its_prompt_at_the_wrong_place() {
+        let rows = json!([
+            {"role": "assistant", "text": "Step 40."},
+            {"role": "user", "text": "note", "display_kind": "steer",
+             "display_metadata": {"submission_id": "three"}},
+            {"role": "assistant", "text": "Step 41."},
+        ]);
+        assert!(prompts(rows, json!([row("started", "two", "do it")])).is_empty());
+    }
+
+    #[test]
+    fn a_started_row_that_nobody_typed_as_a_prompt_is_not_shown() {
+        for (field, value) in [
+            ("automation", json!(true)),
+            ("steering", json!(true)),
+            ("display_kind", json!("hidden")),
+            ("display_kind", json!("async_delegation_complete")),
+            ("text", json!(" ")),
+        ] {
+            let mut pending = row("started", "two", "go on");
+            pending[field] = value;
+            assert!(prompts(json!([]), json!([pending])).is_empty(), "{field}");
+        }
     }
 }
 

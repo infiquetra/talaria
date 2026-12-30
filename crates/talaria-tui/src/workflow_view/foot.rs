@@ -2,7 +2,7 @@
 //! Both name the keys that are bound, and leave out what has no key.
 
 use super::{Keys, WorkflowTheme, clean, put};
-use crate::keys::Action;
+use crate::keys::{Action, KeyMap};
 use ratatui::{buffer::Buffer, layout::Rect};
 use talaria_workflow::progress::live::Asks;
 use unicode_width::UnicodeWidthStr;
@@ -10,16 +10,39 @@ use unicode_width::UnicodeWidthStr;
 impl Keys<'_> {
     /// The keys of several actions that belong together, such as the arrows.
     pub(super) fn each(self, actions: &[Action]) -> Option<String> {
-        let keys: Vec<_> = actions.iter().filter_map(|key| self.of(&[*key])).collect();
-        let is_short = keys.iter().all(|key| key.width() == 1);
-        let keys = keys.join(if is_short { "" } else { "/" });
-        (!keys.is_empty()).then_some(keys)
+        each(self.map, actions)
     }
 
     /// `text` with the key of this action before it, or nothing where the action has no key.
     pub(super) fn before(self, action: Action, text: &str) -> Option<String> {
         Some(format!("{} {text}", self.of(&[action])?))
     }
+}
+
+/// The first key of an action, as it stands in a hint.
+pub(super) fn first(map: &KeyMap, action: Action) -> Option<String> {
+    Some(map.chords(action).first()?.short_label())
+}
+
+fn each(map: &KeyMap, actions: &[Action]) -> Option<String> {
+    let keys: Vec<_> = actions.iter().filter_map(|key| first(map, *key)).collect();
+    let is_short = keys.iter().all(|key| key.width() == 1);
+    let keys = keys.join(if is_short { "" } else { "/" });
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// What stands below the list of all runs. An action without a key is left out.
+pub(super) fn list(map: &KeyMap, is_empty: bool) -> String {
+    let choose: &[(&[Action], &str)] = &[
+        (&[Action::ProgressUp, Action::ProgressDown], "select"),
+        (&[Action::OpenAgent], "open"),
+        (&[Action::ProgressResults], "results"),
+    ];
+    let close: (&[Action], &str) = (&[Action::CloseView], "close");
+    let hints = if is_empty { &[] } else { choose };
+    let hints = hints.iter().chain([&close]);
+    let hints = hints.filter_map(|(keys, does)| Some(format!("{} {does}", each(map, keys)?)));
+    hints.collect::<Vec<_>>().join(" · ")
 }
 
 /// The question that has to be answered before another key counts, with the keys that answer it.
