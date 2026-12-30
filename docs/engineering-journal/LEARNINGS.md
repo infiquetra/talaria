@@ -2,6 +2,30 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-30 — A message to a room can be sent twice with one id, and is there once
+
+**Evidence.** Stock Hermes v1.1.1 in the lab with three members, and a door between Talaria and the gateway that drops an answer or a request.
+Afterwards the log of the room was read on a connection of its own.
+
+| What happened | Sends of the id | In the room |
+|---|---|---|
+| Enter was pressed twice | 1 | once |
+| The answer was dropped | 1 | once |
+| The request was dropped | 2 | once |
+| The answer was dropped, the gateway was killed with SIGKILL and started again | 1 | once |
+| The request was dropped, the gateway was killed and started again | 2 | once |
+
+In the fourth case the page was closed while the gateway was down, and was opened again afterwards.
+
+**Rule.** After a lost answer, look for the id in the log first, and send the same id again only if it is not there.
+
+## 2026-12-30 — A stop that is asked for again answers with 0
+
+**Evidence.** The same lab, the answer to `groups.stop` dropped. The second call with the same `cancel_id` answered `cancelled: 0`, because nothing was left that the
+first one had not ended. The first version of the page then said "There was nothing left to stop", right after it had stopped a turn.
+
+**Rule.** Don't read the number in the answer to a repeated request as what the request did.
+
 ## 2026-12-30 — A room says that something changed about once a second, and one small read for each is enough
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, `/rooms` with two rooms, the calls counted in the flight recording. While a member waited for

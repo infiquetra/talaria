@@ -1,15 +1,20 @@
-//! Reading the group chats of Hermes over the side connection. It only reads.
+//! The group chats of Hermes over the side connection: reading them, and what a person sends.
 
 use std::future::Future;
 use std::time::Duration;
 
 use hermes_contract::schemas::{
-    GroupsListAllResult, GroupsListParams, GroupsListResult, GroupsLogParams, GroupsStateParams,
+    GroupsContinueParams, GroupsContinueResult, GroupsListAllResult, GroupsListParams,
+    GroupsListResult, GroupsLogParams, GroupsSendParams, GroupsSendResult, GroupsStateParams,
+    GroupsStopParams, GroupsStopResult,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
-use talaria_core::rooms::{Failure, LogAnswer, RoomKey, RoomList, StateAnswer};
+use serde_json::{Value, json};
+use talaria_core::rooms::{
+    ContinuedAnswer, Failure, LogAnswer, Refusal, RoomKey, RoomList, Sent, SentAnswer, StateAnswer,
+    StoppedAnswer,
+};
 
 use crate::foreign_sessions::Link;
 use crate::side_connection::{CallFailure, SideScope};
@@ -202,6 +207,80 @@ pub(crate) async fn log(hermes: &impl Hermes, key: &RoomKey, since: u64, limit: 
         since_seq: Some(number(since)),
     };
     ask(hermes, &key.profile, "groups.log", params).await
+}
+
+/// Ask Hermes to do something, and keep what it says when it does not.
+async fn tell<T: DeserializeOwned>(
+    hermes: &impl Hermes,
+    profile: &str,
+    method: &'static str,
+    params: impl Serialize,
+) -> Result<T, Refusal> {
+    let unreadable = |was_not_taken| Refusal {
+        failure: Failure::Unreadable,
+        words: String::new(),
+        was_not_taken,
+    };
+    let params = serde_json::to_value(params).map_err(|_| unreadable(true))?;
+    match hermes.ask(profile, method, params).await {
+        Ok(answer) => serde_json::from_value(answer).map_err(|_| unreadable(false)),
+        Err(why) => {
+            let (words, was_not_taken) = match &why {
+                CallFailure::Refused { message, data, .. } => {
+                    (message.clone(), data["admitted"] == false)
+                }
+                _ => (String::new(), false),
+            };
+            Err(Refusal {
+                failure: failure(why),
+                words,
+                was_not_taken,
+            })
+        }
+    }
+}
+
+/// Put a message into a room, as a thread of its own, as Hermes Desktop does it.
+pub(crate) async fn send(
+    hermes: &impl Hermes,
+    key: &RoomKey,
+    event_id: String,
+    text: &str,
+) -> SentAnswer {
+    let payload = json!({"text": text, "thread_id": event_id});
+    let params = GroupsSendParams {
+        event_id: Some(event_id),
+        payload: payload.as_object().cloned().unwrap_or_default(),
+        profile: None,
+        room_id: key.room_id.clone(),
+    };
+    let answer: GroupsSendResult = tell(hermes, &key.profile, "groups.send", params).await?;
+    let seq = u64::try_from(answer.event.seq).unwrap_or_default();
+    Ok(Sent { seq })
+}
+
+pub(crate) async fn stop(hermes: &impl Hermes, key: &RoomKey, cancel_id: String) -> StoppedAnswer {
+    let params = GroupsStopParams {
+        cancel_id: Some(cancel_id),
+        profile: None,
+        room_id: key.room_id.clone(),
+    };
+    let answer: GroupsStopResult = tell(hermes, &key.profile, "groups.stop", params).await?;
+    Ok(u64::try_from(answer.cancelled).unwrap_or_default())
+}
+
+pub(crate) async fn go_on(
+    hermes: &impl Hermes,
+    key: &RoomKey,
+    discussion: String,
+) -> ContinuedAnswer {
+    let params = GroupsContinueParams {
+        discussion_event_id: discussion,
+        profile: None,
+        room_id: key.room_id.clone(),
+    };
+    let _: GroupsContinueResult = tell(hermes, &key.profile, "groups.continue", params).await?;
+    Ok(())
 }
 
 #[cfg(test)]

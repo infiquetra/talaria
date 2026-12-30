@@ -1,7 +1,8 @@
 use super::*;
+use crate::composer::Composer;
 use hermes_contract::schemas::{GroupsLogResult, GroupsStateResult, Room};
 use serde_json::{Value, json};
-use talaria_core::rooms::{Anchor, Failure, RoomList, RoomsEffect};
+use talaria_core::rooms::{Anchor, Failure, Refusal, RoomList, RoomsEffect, Sent};
 
 /// 2026-12-29 14:00 UTC.
 const NOW: f64 = 1_798_552_800.0;
@@ -36,7 +37,8 @@ fn approval(command: &str) -> Value {
 fn state_of(room: &Room, latest: usize, driver: &Value) -> Box<GroupsStateResult> {
     let mut room = serde_json::to_value(room).unwrap();
     room["latest_seq"] = json!(latest);
-    let mut value = json!({"room": room});
+    let mut value = json!({"room": room, "context": {"routing": "everyone", "purpose": "",
+        "notes": "", "lead_member_id": ""}});
     if !driver.is_null() {
         value["driver_status"] = driver.clone();
     }
@@ -67,6 +69,15 @@ struct Screen {
     driver: Value,
     /// The texts of the messages of the open room.
     log: Vec<Value>,
+    /// The next message is not taken, with this reason.
+    refusal: Option<Refusal>,
+}
+
+/// The prompt box, whose settings the box of a room takes.
+fn prompt_box() -> Composer {
+    let mut like = Composer::new(KeyMap::defaults());
+    like.set_bracketed_paste(true);
+    like
 }
 
 impl Screen {
@@ -78,6 +89,7 @@ impl Screen {
             height,
             driver: driver(&json!({})),
             log: Vec::new(),
+            refusal: None,
         }
     }
 
@@ -134,6 +146,19 @@ impl Screen {
                     let result = Ok(Box::new(result));
                     RoomsInput::Log { serial, result }
                 }
+                RoomsEffect::Send { serial, text, .. } => {
+                    let result = match self.refusal.take() {
+                        Some(refusal) => Err(refusal),
+                        None => {
+                            self.say(&text);
+                            let seq = self.log.len() as u64;
+                            Ok(Sent { seq })
+                        }
+                    };
+                    RoomsInput::Sent { serial, result }
+                }
+                // Nobody waits for it here.
+                RoomsEffect::Pause { .. } | RoomsEffect::List { .. } => continue,
                 effect => panic!("{effect:?}"),
             };
             waiting.extend(self.state.update(input));
@@ -150,6 +175,7 @@ impl Screen {
         let mut buf = Buffer::empty(area);
         let views = ViewStyles::default();
         let keymap = KeyMap::defaults();
+        self.sheet.ready(&self.state, &keymap, &prompt_box());
         render(
             &self.state,
             area,
@@ -179,16 +205,41 @@ impl Screen {
     }
 
     fn press(&mut self, code: KeyCode) {
-        let key = Key {
-            code,
-            mods: Mods::default(),
-            kind: KeyKind::Press,
+        self.key(code, Mods::default());
+    }
+
+    fn ctrl(&mut self, letter: char) {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
         };
-        let input = handle_key(&self.state, key, &KeyMap::defaults(), &mut self.sheet);
-        let effects = self.state.update(input.expect("the key does something"));
-        self.settle(effects);
+        self.key(KeyCode::Char(letter), ctrl);
+    }
+
+    fn key(&mut self, code: KeyCode, mods: Mods) {
+        let kind = KeyKind::Press;
+        let key = Key { code, mods, kind };
+        let keymap = KeyMap::defaults();
+        self.sheet.ready(&self.state, &keymap, &prompt_box());
+        let input = handle_key(&self.state, key, &keymap, &mut self.sheet);
+        if let Some(input) = input {
+            let effects = self.state.update(input);
+            self.settle(effects);
+        }
+    }
+
+    fn write(&mut self, text: &str) {
+        for sign in text.chars() {
+            self.press(KeyCode::Char(sign));
+        }
+    }
+
+    fn draft(&self) -> &str {
+        self.sheet.draft(&self.state).unwrap()
     }
 }
+
+mod writing;
 
 /// The numbered messages on the screen, from top to bottom.
 fn told(rows: &[String]) -> Vec<usize> {
@@ -417,16 +468,17 @@ fn a_reader_further_up_keeps_the_same_rows_while_messages_come() {
     screen.say("#152 new");
     screen.changed();
     let after = screen.drawn();
-    assert_eq!(before[..17], after[..17]);
-    assert_eq!(after[17], "2 new messages below. End goes to the last one.");
+    // Below that are the box, the keys and the free row.
+    assert_eq!(before[..14], after[..14]);
+    assert_eq!(after[14], "2 new messages below. End goes to the last one.");
     // Older ones above do not move it either.
     let effects = screen.state.update(RoomsInput::Older);
     screen.settle(effects);
-    assert_eq!(screen.drawn()[..17], before[..17]);
+    assert_eq!(screen.drawn()[..14], before[..14]);
     screen.press(KeyCode::End);
     let rows = screen.drawn();
     assert_eq!(told(&rows).last(), Some(&152));
-    assert_eq!(rows[17], "");
+    assert_eq!(rows[14], "");
     // At the end new ones come into view by themselves.
     screen.say("#153 new");
     screen.changed();

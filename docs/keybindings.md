@@ -631,10 +631,15 @@ These keys work in [`/rooms`](terminal-ui.md#group-chats).
 |---|---|---|---|
 | Rooms reload | Ctrl+R | Read the list or the room again. | `rooms_reload` |
 | Rooms details | F2, Ctrl+E | In a room, show a waiting command in full, and the facts about the room. | `rooms_details` |
+| Rooms stop | Ctrl+X | In a room, stop the members, after asking. | `rooms_stop` |
+| Rooms continue | Ctrl+T | In a room, let a paused discussion go on. | `rooms_continue` |
 
-In the list, `Up` and `Down` choose and `Enter` opens. Among the messages, `Up`, `Down`, `PgUp`, `PgDn` and the mouse wheel
-scroll, `Home` goes to the oldest message that is loaded and `End` to the newest one. `Esc` goes back one step, and
-`Ctrl+C` closes the page. These are fixed. The key of `attention_next`, `Alt+A` by default, goes to the approval that waits.
+In the list, `Up` and `Down` choose and `Enter` opens. In a room, every character goes into the box below the messages, and
+the keys for editing, `submit` and `newline` work there as in the [message box](#composer-keys). While the box is empty, `Up` and `Down` scroll the
+messages, `Home` goes to the oldest one that is loaded and `End` to the newest one. With a text they move in it, and `Up` in its first
+row and `Down` in its last one scroll. `PgUp`, `PgDn` and the mouse wheel always scroll. A key in the table that also edits, such as
+`Ctrl+E`, edits while there is a text; `F2` always shows the details. In the question before a stop, `Enter` or `y` stops the members and `Esc` or `n` does not.
+`Esc` goes back one step, and `Ctrl+C` closes the page. These are fixed. The key of `attention_next`, `Alt+A` by default, goes to the approval that waits.
 
 ## Keys that do not reach Talaria
 

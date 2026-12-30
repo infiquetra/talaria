@@ -3,7 +3,7 @@
 use hermes_contract::generated::schemas::RoomDriverStatus;
 use serde_json::{Map, Value};
 
-use super::facts::{About, millis, number, short};
+use super::facts::{About, NOT_RUN, joined, millis, number, short};
 use crate::hooks::visible;
 use crate::local_zone::LocalZone;
 
@@ -47,6 +47,10 @@ pub struct Status {
     pub stalled: Option<String>,
     /// Members whose turn was put aside. It holds nobody up.
     pub aside: Vec<String>,
+    /// How many turns a stop ends: those that are not being stopped already.
+    pub turns: u64,
+    /// How often the members can go on after a pause in one discussion.
+    pub max_continues: Option<u64>,
 }
 
 /// How a line is to be read.
@@ -97,14 +101,6 @@ fn where_to_answer(keys: &KeyNames, is_remote: bool) -> String {
     }
 }
 
-fn joined(names: &[String]) -> String {
-    match names {
-        [] => String::new(),
-        [name] => name.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
-}
-
 fn is_or_are(names: &[String]) -> &'static str {
     if names.len() == 1 { "is" } else { "are" }
 }
@@ -137,7 +133,15 @@ impl Status {
                 ..Self::default()
             };
         };
-        let mut now = Self::default();
+        let count = |name: &str| status.counts.get(name).copied().map_or(0, number);
+        let mut now = Self {
+            turns: ["queued", "running", "indeterminate", "deferred"]
+                .into_iter()
+                .map(count)
+                .sum(),
+            max_continues: status.max_continues.map(number),
+            ..Self::default()
+        };
         for action in &status.pending_actions {
             let member = room.member(&text(action, "member_id"));
             match action.get("kind").and_then(Value::as_str) {
@@ -180,6 +184,13 @@ impl Status {
     #[must_use]
     pub fn is_stuck(&self) -> bool {
         self.is_blocked || self.stalled.is_some() || !self.lost.is_empty()
+    }
+
+    /// Whether there is anything that a stop can end.
+    pub(super) fn can_stop(&self) -> bool {
+        self.turns > 0
+            || self.is_stuck()
+            || !(self.working.is_empty() && self.waiting.is_empty() && self.approvals.is_empty())
     }
 
     /// The state of a room in a few words, for the list.
@@ -241,7 +252,7 @@ impl Status {
         if self.is_idle_driver {
             lines.push(Said::new(
                 Tone::Warning,
-                "Hermes is not running this room right now. Nobody answers until it does.",
+                format!("{NOT_RUN} Nobody answers until it does."),
             ));
         }
         for asked in &self.approvals {

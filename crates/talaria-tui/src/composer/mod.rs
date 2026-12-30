@@ -180,6 +180,21 @@ impl Composer {
         composer
     }
 
+    /// Take the look and the paste rules of another box. The text stays, and vim stays off.
+    pub fn take_settings(&mut self, like: &Self) {
+        self.style = like.style;
+        self.allow_hc_slash_commands = like.allow_hc_slash_commands;
+        if self.paste_burst_mode != like.paste_burst_mode {
+            self.set_paste_burst_mode(like.paste_burst_mode);
+        }
+        if self.keyboard_enhancement != like.keyboard_enhancement {
+            self.set_keyboard_enhancement(like.keyboard_enhancement);
+        }
+        if self.bracketed_paste != like.bracketed_paste {
+            self.set_bracketed_paste(like.bracketed_paste);
+        }
+    }
+
     /// Whether vim editing is on.
     #[must_use]
     pub fn vim_enabled(&self) -> bool {
@@ -460,6 +475,13 @@ impl Composer {
     pub fn cursor_on_first_row(&self) -> bool {
         let rows = self.current_rows();
         row_of(&rows, self.draft.caret()) == 0
+    }
+
+    /// Whether the cursor is on the last visual row of the draft.
+    #[must_use]
+    pub fn cursor_on_last_row(&self) -> bool {
+        let rows = self.current_rows();
+        row_of(&rows, self.draft.caret()) + 1 >= rows.len()
     }
 
     /// Submitted prompts, oldest first.

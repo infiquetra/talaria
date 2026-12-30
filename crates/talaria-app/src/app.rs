@@ -6130,9 +6130,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     .is_none_or(|held| snapshot.version >= held.version)
             {
                 state.fleet_clock = snapshot.as_of - state.now_ms as f64 / 1000.0;
-                state.fleet_snapshot = Some(Arc::clone(snapshot));
+                let snapshot = rooms::name_sessions(state, Arc::clone(snapshot));
+                state.fleet_snapshot = Some(Arc::clone(&snapshot));
                 if state.fleet.is_some() {
-                    effects.extend(fleet_input(state, fleet_snapshot_input(snapshot)));
+                    effects.extend(fleet_input(state, fleet_snapshot_input(&snapshot)));
+                    effects.extend(rooms::ask_names(state));
                     effects.extend(fleet_costs::look(state));
                 }
                 effects.extend(meanwhile::fleet_changed(state));
@@ -25806,6 +25808,7 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         Some(snapshot) => fleet_input(state, fleet_snapshot_input(&snapshot)),
         None => Vec::new(),
     };
+    effects.extend(rooms::ask_names(state));
     if let Some(view) = state.fleet.as_mut() {
         view.take_frame();
     }

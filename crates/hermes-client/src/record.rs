@@ -277,10 +277,17 @@ impl FlightFrames {
                 self.calls.remember(id, &method);
             }
             if outbound
-                && matches!(method.as_str(), "prompt.submit" | "prompt.replace_queued")
+                && matches!(
+                    method.as_str(),
+                    "prompt.submit" | "prompt.replace_queued" | "groups.send"
+                )
                 && object
                     .get("params")
-                    .and_then(|params| params.get("text"))
+                    .and_then(|params| {
+                        params
+                            .get("text")
+                            .or_else(|| params.pointer("/payload/text"))
+                    })
                     .and_then(Value::as_str)
                     .is_some_and(|text| text.starts_with(' '))
             {

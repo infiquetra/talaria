@@ -5,15 +5,20 @@
 //! and the colors stay as they are.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_core::local_zone::{LocalZone, day_text};
 use talaria_core::rooms::{
-    Anchor, Entry, OpenRoom, RoomKey, RoomsInput, RoomsKey, Top, What, Writer,
+    Anchor, Entry, OpenRoom, RoomKey, RoomsInput, RoomsKey, RoomsState, Top, What, Writer,
 };
 
+use super::writing::Boxes;
 use super::{Rows, Styles, prose};
+use crate::composer::Composer;
+use crate::hooks_view::Watch;
+use crate::keys::KeyMap;
 use crate::markdown::{MarkdownOptions, render_markdown_with_theme};
 use crate::theme::surfaces::{ViewStyles, tokens};
 
@@ -54,6 +59,9 @@ pub struct Sheet {
     list_top: usize,
     /// The first row of the details, the rows that fit, and all rows.
     pub(super) details: (usize, usize, usize),
+    pub(super) boxes: Boxes,
+    /// Since when the question before a stop is on the screen.
+    pub(super) question: Watch,
 }
 
 impl Sheet {
@@ -63,6 +71,42 @@ impl Sheet {
             zone,
             ..Self::default()
         }
+    }
+
+    /// Forget what was on the screen, but no draft.
+    pub fn reopen(&mut self, zone: Option<LocalZone>) {
+        *self = Self {
+            zone,
+            boxes: std::mem::take(&mut self.boxes),
+            ..Self::default()
+        };
+    }
+
+    /// Make the box of the open room ready before it is drawn. `like` has the settings of a box.
+    pub fn ready(&mut self, state: &RoomsState, keymap: &KeyMap, like: &Composer) {
+        self.boxes.ready(state, keymap, Some(like));
+    }
+
+    /// What stands in the box of the open room.
+    #[must_use]
+    pub fn draft(&self, state: &RoomsState) -> Option<&str> {
+        self.boxes.open(state).map(Composer::text)
+    }
+
+    /// Whether an Enter counts as the answer to the question before a stop.
+    #[must_use]
+    pub fn question(&self) -> &Watch {
+        &self.question
+    }
+
+    #[must_use]
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.boxes.next_tick()
+    }
+
+    /// Put what came as a fast row of keys into the box. Whether anything did.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.boxes.tick(now)
     }
 
     pub(super) fn first(&self) -> Place {
