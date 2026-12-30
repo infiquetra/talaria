@@ -11,6 +11,7 @@ mod reducer;
 mod rows;
 mod rules;
 mod text;
+mod webhooks;
 
 use std::time::Instant;
 
@@ -27,6 +28,10 @@ pub use rows::{CatalogReply, CatalogRow, ConnectorRow, ListReply, connector_labe
 pub use rules::{
     EffectivePolicy, Policy, PolicyBody, PolicyLayer, PolicySetReply, PolicyTags, ToolSpec,
     ToolsReply,
+};
+pub use webhooks::{
+    Listener, Webhook, WebhookAction, WebhookAnswer, WebhookChange, WebhookList, WebhookOutcome,
+    WebhookRow, WebhooksBody, WebhooksPage,
 };
 
 /// Which tab is showing.
@@ -171,6 +176,7 @@ pub enum WriteKind {
     UpdatePlatform,
     Approve,
     Revoke,
+    Webhook,
 }
 
 /// Refusal kept with the gateway's reason code.
@@ -280,6 +286,7 @@ pub struct ConnectorsState {
     copy_command: Option<String>,
     restart_notice: bool,
     gateway_start_command: Option<String>,
+    webhooks: Box<webhooks::Webhooks>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -295,6 +302,7 @@ enum Pane {
     Connector(String),
     Tools(String),
     Platform(String),
+    Webhooks,
     Link,
 }
 
@@ -389,6 +397,7 @@ impl ConnectorsState {
             copy_command: None,
             restart_notice: false,
             gateway_start_command: None,
+            webhooks: Box::default(),
         }
     }
 }
@@ -454,6 +463,10 @@ pub enum ConnectorsInput {
     },
     ApproveReply(Result<(), ConnectorsFailure>),
     RevokeReply(Result<(), ConnectorsFailure>),
+    WebhooksRead(Result<WebhookList, String>),
+    WebhookAnswered(Box<WebhookAnswer>),
+    /// A yes to the question about a webhook that did not count.
+    WebhookHeld(crate::hooks::Held),
     PlatformsChanged,
     PairingChanged,
     SecretEdited {
@@ -461,6 +474,8 @@ pub enum ConnectorsInput {
         empty: bool,
     },
     Tick,
+    /// The connection to Hermes is gone, and may come back.
+    Disconnected,
     Reconnected,
 }
 
@@ -531,6 +546,12 @@ impl std::fmt::Debug for ConnectorsInput {
                 .finish(),
             Self::ApproveReply(reply) => write!(formatter, "ApproveReply({})", reply.is_ok()),
             Self::RevokeReply(reply) => write!(formatter, "RevokeReply({})", reply.is_ok()),
+            Self::WebhooksRead(reply) => write!(formatter, "WebhooksRead({})", reply.is_ok()),
+            Self::WebhookAnswered(answer) => formatter
+                .debug_tuple("WebhookAnswered")
+                .field(&answer.outcome)
+                .finish(),
+            Self::WebhookHeld(held) => formatter.debug_tuple("WebhookHeld").field(held).finish(),
             Self::PlatformsChanged => formatter.write_str("PlatformsChanged"),
             Self::PairingChanged => formatter.write_str("PairingChanged"),
             Self::SecretEdited { key, empty } => formatter
@@ -539,6 +560,7 @@ impl std::fmt::Debug for ConnectorsInput {
                 .field("empty", empty)
                 .finish(),
             Self::Tick => formatter.write_str("Tick"),
+            Self::Disconnected => formatter.write_str("Disconnected"),
             Self::Reconnected => formatter.write_str("Reconnected"),
         }
     }
@@ -604,6 +626,8 @@ pub enum ConnectorsEffect {
         platform: String,
         user_id: String,
     },
+    LoadWebhooks,
+    ChangeWebhook(Box<WebhookChange>),
     OpenUrl(String),
     CopyText(String),
     OpenDoctor,
@@ -713,6 +737,11 @@ impl std::fmt::Debug for ConnectorsEffect {
                 .field("platform", platform)
                 .field("user_len", &user_id.len())
                 .finish(),
+            Self::LoadWebhooks => formatter.write_str("LoadWebhooks"),
+            Self::ChangeWebhook(change) => formatter
+                .debug_tuple("ChangeWebhook")
+                .field(change)
+                .finish(),
             Self::OpenUrl(_) => formatter.write_str("OpenUrl([link])"),
             Self::CopyText(_) => formatter.write_str("CopyText([link])"),
             Self::OpenDoctor => formatter.write_str("OpenDoctor"),
@@ -819,11 +848,13 @@ pub enum Screen {
         title: String,
         help: Option<String>,
     },
+    Webhooks(Box<WebhooksPage>),
 }
 
 impl std::fmt::Debug for Screen {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Webhooks(page) => formatter.debug_tuple("Webhooks").field(page).finish(),
             Self::Consent { text } => formatter
                 .debug_struct("Consent")
                 .field("text", text)

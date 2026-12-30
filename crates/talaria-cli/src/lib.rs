@@ -30,6 +30,7 @@ pub mod setup_cmd;
 pub mod startup_config;
 pub mod update_cmd;
 pub mod usage_cmd;
+mod webhooks_wiring;
 pub mod workflow;
 pub mod workflow_charter;
 pub mod workflow_check;

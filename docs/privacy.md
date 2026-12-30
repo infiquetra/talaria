@@ -214,6 +214,16 @@ that you get when you closed the page too early has no command in it either. Tal
 stores it in the `config.yaml` of the profile, and allowed ones in `shell-hooks-allowlist.json` beside it. Hermes also
 writes the command of each hook into its own log.
 
+### Webhooks
+
+Hermes keeps a secret with each [webhook](terminal-ui.md#webhooks), and a request with it is let in. Talaria never asks for it.
+Of what Hermes tells about a webhook, only its name, its address, its target, its state, its profile, when it was made and
+whether it has a secret are kept, and only while `/messaging` is open. Its description and its prompt are dropped, because
+a person can have written a key into them. When Hermes refuses something, you see the number of the error and never its
+words. The page is in no flight recording, screen recording or screen image, and the requests are recorded without the
+name of the webhook. If you leave the page before Hermes answers a change, the notice about it in the conversation has
+the name. `c` puts the command for a new one on the clipboard of your terminal; it has no secret in it.
+
 ### Instruction files
 
 Where your instruction files are is in no request log and no flight recording: the answer of Hermes is

@@ -78,11 +78,16 @@ impl Watch {
             Phase::Question(question) => Some((question.number(), sight(state, area)?)),
             _ => None,
         });
+        self.note(shown, area.width, now);
+    }
+
+    /// Take note of a question, by its number, and of its rows that are on the screen now.
+    pub fn note(&mut self, shown: Option<(u64, Sight)>, width: u16, now: Instant) {
         let Some((number, sight)) = shown else {
             *self = Self::default();
             return;
         };
-        let of = Some((number, area.width));
+        let of = Some((number, width));
         if self.of != of {
             *self = Self {
                 of,
@@ -219,37 +224,37 @@ fn typed(key: Key, ctrl: Mods) -> Option<HooksInput> {
 }
 
 /// The styles of the page, from the theme.
-struct Styles<'a> {
-    views: &'a ViewStyles,
+pub(crate) struct Styles<'a> {
+    pub(crate) views: &'a ViewStyles,
 }
 
 impl Styles<'_> {
-    fn of(&self, token: Token, modifier: Modifier) -> Style {
+    pub(crate) fn of(&self, token: Token, modifier: Modifier) -> Style {
         self.views.style(token, Style::new().add_modifier(modifier))
     }
 
-    fn muted(&self) -> Style {
+    pub(crate) fn muted(&self) -> Style {
         self.of(tokens::LIST_MUTED, Modifier::empty())
     }
 
-    fn row(&self) -> Style {
+    pub(crate) fn row(&self) -> Style {
         self.of(tokens::LIST_ROW, Modifier::empty())
     }
 
-    fn title(&self) -> Style {
+    pub(crate) fn title(&self) -> Style {
         self.of(tokens::LIST_HEADER, Modifier::BOLD)
     }
 
-    fn warning(&self) -> Style {
+    pub(crate) fn warning(&self) -> Style {
         self.of(tokens::LIST_WARNING, Modifier::BOLD)
     }
 
-    fn selected(&self) -> Style {
+    pub(crate) fn selected(&self) -> Style {
         self.of(tokens::LIST_SELECTED, Modifier::REVERSED)
     }
 }
 
-type Rows = Vec<Line<'static>>;
+pub(crate) type Rows = Vec<Line<'static>>;
 
 /// What a phase shows.
 #[derive(Default)]
@@ -351,27 +356,27 @@ fn list_hint(keys: [(&str, &str); 6], width: u16) -> String {
 }
 
 /// The keys of the last row. One without a chord is left out.
-fn hint(keys: &[(&str, &str)]) -> String {
+pub(crate) fn hint(keys: &[(&str, &str)]) -> String {
     let bound = keys.iter().filter(|(key, _)| !key.is_empty());
     let hints: Vec<String> = bound.map(|(key, does)| format!("{key} {does}")).collect();
     hints.join(" · ")
 }
 
-fn prose(text: &str, width: u16, style: Style) -> Rows {
+pub(crate) fn prose(text: &str, width: u16, style: Style) -> Rows {
     word_wrapped(text, width.min(PROSE))
         .into_iter()
         .map(|row| Line::styled(row, style))
         .collect()
 }
 
-fn columns(text: &str) -> usize {
+pub(crate) fn columns(text: &str) -> usize {
     text.graphemes(true)
         .map(|grapheme| usize::from(grapheme_width(grapheme)))
         .sum()
 }
 
 /// Cut a text at the edge, so that every character of it can be counted.
-fn pieces(text: &str, width: u16) -> Vec<String> {
+pub(crate) fn pieces(text: &str, width: u16) -> Vec<String> {
     let mut pieces = vec![String::new()];
     let mut used = 0;
     for grapheme in text.graphemes(true) {
@@ -414,7 +419,7 @@ fn waiting(state: &HooksState, said: &str, width: u16, styles: &Styles<'_>) -> P
     }
 }
 
-fn part_rows(parts: &[Part], width: u16, styles: &Styles<'_>) -> Rows {
+pub(crate) fn part_rows(parts: &[Part], width: u16, styles: &Styles<'_>) -> Rows {
     let mut rows = Vec::new();
     for part in parts {
         match part {

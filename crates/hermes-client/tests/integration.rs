@@ -118,3 +118,5 @@ mod search_api;
 mod session_costs_api;
 #[path = "integration/voice_api.rs"]
 mod voice_api;
+#[path = "integration/webhooks_api.rs"]
+mod webhooks_api;

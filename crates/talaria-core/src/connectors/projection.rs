@@ -1,7 +1,8 @@
 //! Read-only projection of the connector and messaging state.
 
 use super::reducer::{
-    account_rows, disabled, fields, https, joined, name, platform, platform_rows, tool_locked,
+    account_rows, disabled, fields, https, is_on_webhooks, joined, name, platform, platform_rows,
+    tool_locked,
 };
 use super::*;
 use crate::attachments::sanitize;
@@ -234,6 +235,9 @@ pub(super) fn view(state: &ConnectorsState, now: Instant) -> ConnectorsView {
                 platform_card(state, platform, &mut result);
             }
         }
+        Pane::Webhooks if state.tab == ConnectorsTab::Messaging => {
+            super::webhooks::project(state, &mut result);
+        }
         _ if state.tab == ConnectorsTab::Messaging => {
             if state.platforms_loaded {
                 let platforms = platform_rows(state);
@@ -444,6 +448,11 @@ fn platform_card(state: &ConnectorsState, platform: &PlatformRow, result: &mut C
             state: "paired".into(),
             marker: Some('x'),
         }))
+        .chain((platform.id == super::webhooks::PLATFORM).then(|| Row {
+            label: "Webhooks of this profile".into(),
+            state: "see, switch or remove them".into(),
+            marker: None,
+        }))
         .collect::<Vec<_>>();
     result.screen = Screen::PlatformCard {
         lines,
@@ -453,8 +462,13 @@ fn platform_card(state: &ConnectorsState, platform: &PlatformRow, result: &mut C
         fields,
         pairing,
     };
+    let opens = if is_on_webhooks(state) {
+        "show webhooks"
+    } else {
+        "edit field"
+    };
     result.footer = footer(&[
-        ("enter", "edit field"),
+        ("enter", opens),
         ("space", "on/off"),
         ("d", "clear field"),
         ("ctrl+s", "review"),
