@@ -10,15 +10,14 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ### Hermes group chats
 
-#### Read the group chats of Hermes, then post in them (`#885`)
+#### Post in the group chats of Hermes (`#885`)
 
-A person who uses group chats in Hermes Desktop cannot see them in Talaria. A [study](../explorations/hermes-group-chats.md) with a
-live v1.1.1 gateway found that Talaria's connections can do it as they are.
+[`/rooms`](../terminal-ui.md#group-chats) lists, opens and follows the rooms, and only reads. A
+[study](../explorations/hermes-group-chats.md) with a live v1.1.1 gateway found that Talaria's connections can post as they are.
 
-1. `/rooms` lists the rooms of all profiles, opens one and follows it live, with waiting approvals and stuck turns. M.
-2. Post, stop and continue. It says how many members a message wakes before it goes out, because each one is a turn on a model. M.
+1. Post, stop and continue. It says how many members a message wakes before it goes out, because each one is a turn on a model. M.
 
-Retry, discard and answering approvals come after that. Part 1 depends on nobody; it is worth it only for people who use group chats.
+Retry, discard and answering approvals in the room come after that. It is worth it only for people who use group chats.
 
 ## Waits for the owner
 

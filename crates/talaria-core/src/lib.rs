@@ -44,6 +44,7 @@ pub mod put_away;
 pub mod queue;
 pub mod review;
 pub mod rewind;
+pub mod rooms;
 pub mod round_map;
 pub mod seat_status;
 pub mod session;

@@ -298,6 +298,7 @@ and open the page there. Its command stays in the slash list, with the reason in
 | `/cron` | In part. The jobs, a new job, pause, resume, remove and the Inbox work. Run now, stop, edit, the run history and the list of messaging targets are only on that computer. |
 | `/providers` | In part. The list of providers with their models works, and so do saving and removing a key. A key goes to the remote only; Talaria does not check it first. **Keys**, **Accounts**, **Endpoints**, an account sign-in and the key of OpenRouter are only on that computer. |
 | `/config`, `/models`, `/memory-settings`, `/doctor`, `/messaging`, `/connectors`, `/kanban`, `/configure`, `/fleet`, `/hooks` | Only on that computer. For the health check of a remote, run `talaria doctor --remote work`. |
+| `/rooms` | Works. An approval that a member waits for can be answered only on that computer. |
 | `/permissions rules` | Only on that computer. The approval mode works. |
 | A workflow run on the screen | Workflows run on your own computer, and its view keeps reading the files of the run. The live text of its agents and opening the session of one need the Hermes here, so they are off until you switch back. |
 

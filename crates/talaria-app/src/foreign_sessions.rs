@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 use super::connection::HostTarget;
 use super::directory::DirectoryService;
 use super::launch::new_request_id;
-use super::side_connection::{CallFailure, SideCaller};
+use super::side_connection::{CallFailure, SideCaller, SideScope};
 
 /// Hermes reads each log of a page completely, up to 32 MB for one.
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -75,6 +75,22 @@ impl Link {
         .await?;
         service
             .caller(profile)
+            .ok_or_else(|| "the side connection is closed".to_owned())
+    }
+
+    /// What the side connection reaches.
+    pub(crate) async fn scope(&self) -> Result<SideScope, String> {
+        let service = super::app::side_service(
+            &self.side,
+            &self.is_open,
+            &self.home,
+            &self.profile,
+            &self.host,
+        )
+        .await?;
+        service
+            .scope()
+            .cloned()
             .ok_or_else(|| "the side connection is closed".to_owned())
     }
 

@@ -218,6 +218,12 @@ that you get when you closed the page too early has no command in it either. Tal
 stores it in the `config.yaml` of the profile, and allowed ones in `shell-hooks-allowlist.json` beside it. Hermes also
 writes the command of each hook into its own log.
 
+### Group chats
+
+What `/rooms` shows is treated as a [conversation](#what-stays-on-disk) is. A full flight recording that runs
+while the page is open has what Hermes answered and what was on the screen: the names of rooms and members, their messages and
+the commands they want to run. A screen recording has what was on the screen. A recording with `mode = "metadata"` has none of it, only that a room was read. No name of a room and no message is in the
+log. Talaria keeps a room in memory while it is open, and writes it to no file.
 ### Webhooks
 
 Hermes keeps a secret with each [webhook](terminal-ui.md#webhooks), and a request with it is let in. Talaria never asks for it.
