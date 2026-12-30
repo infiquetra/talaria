@@ -606,7 +606,7 @@ Hermes: Every paid video is asked about.
 Hermes denies this after 300 s without an answer.
 › 1. Allow once
   2. Deny
-1-2 choose · Enter confirm · Esc deny · Tab note
+1-2 answer at once · Enter confirm · Esc deny · Tab note
 Ctrl+C deny and stop",
         "approval of a new kind",
     );
