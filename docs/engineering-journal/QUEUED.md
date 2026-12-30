@@ -42,11 +42,6 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
-#### A screen for shell hooks (#217)
-
-Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
-hooks. M.
-
 ### Workflows and swarms
 
 #### The keys below the list of runs

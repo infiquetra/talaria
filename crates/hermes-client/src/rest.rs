@@ -580,6 +580,8 @@ fn flight_route(path: &str) -> (&'static str, bool) {
         // What Hermes learned about a person: the route, never the body or the entry it names.
         "/api/learning/graph" => ("/api/learning/graph", false),
         "/api/learning/node" => ("/api/learning/node", false),
+        // A shell hook is a command, and a command can hold a key: the route, never the body.
+        "/api/ops/hooks" => ("/api/ops/hooks", false),
         // Usage totals name the models and what was spent on them: the route, never the body.
         "/api/analytics/usage" => ("/api/analytics/usage", false),
         // Titles and first words of conversations: the route, never the body.
@@ -783,6 +785,14 @@ mod tests {
                 ("/[redacted]", false)
             );
         }
+    }
+
+    #[test]
+    fn the_command_of_a_hook_is_in_no_recording() {
+        assert_eq!(
+            flight_route("/api/ops/hooks?profile=work"),
+            ("/api/ops/hooks", false)
+        );
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod flight_eval;
 pub mod flight_fork;
 pub mod flight_harness;
 pub mod herdr_cmd;
+mod hooks_wiring;
 pub mod mcp_wiring;
 pub mod picker;
 pub mod print;

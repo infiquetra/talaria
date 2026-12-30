@@ -275,6 +275,7 @@ pub(crate) const OVERLAYS: &[&str] = &[
     "processes",
     "permission_rules",
     "instructions",
+    "hooks",
     "focus_help",
     "kanban",
     "WorkflowProgress",
@@ -306,7 +307,7 @@ pub(crate) const ACTIONS: &str =
     attachment_key attention_next cancel capabilities choice clarify close configure connect
     connectors cron delete_backward delete_forward dismiss_work_panel doctor draft_edited
     effort_scale escape failure fleet fleet_answer fleet_answer_edited fleet_open focus_menu input
-    instructions interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
+    hooks instructions interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
     menu_focus model_confirm model_filter_paste model_picker model_roles move_down move_left
     move_right move_up newline notice open open_in_pane open_models palette paste permission_rules picker processes
     profiles profiles_layout providers queue quit review review_paste rewind rewind_viewport
@@ -358,7 +359,7 @@ const EFFECT_KINDS: &str =
     continue_theme_files copy_memory_setup copy_reply cron cron_frame cron_notice describe
     disconnect doctor_active_work doctor_gather doctor_post doctor_probe_after export_session
     failure_notice fetch_catalog fleet_answer fleet_foreground fleet_input fleet_peek fleet_voice_answer
-    flight_mark hivecode hivecode_save hivecode_scan install_recovered instructions interrupt kanban
+    flight_mark hivecode hivecode_save hivecode_scan hooks install_recovered instructions interrupt kanban
     list_folders list_sessions load_draft mcp memory model_roles models mutate notice offer_draft
     open_branch_child open_fleet_view_at permissions prepare_cron prepare_kanban prepare_mcp
     profiles prompts_changed providers queue quit read_saved_models reconcile_later record_submit recover redraw
