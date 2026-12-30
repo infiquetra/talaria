@@ -9,6 +9,7 @@ mod intents;
 pub mod notices;
 pub mod reorder;
 mod skills;
+pub mod taken;
 pub mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-30 — The result in a receipt tells a lost prompt from one that ran
+
+**Evidence.** Stock Hermes v1.1.1 in the lab with a scripted model. 22 stops with SIGTERM, each 15 to 70 ms after several prompts: 47 were
+answered with `queued`, 42 ran once and 5 were lost. 16 more stops, with prompts to 8 sessions each: 51 taken, 46 ran and 5 were lost.
+Every lost one had `terminal`, `completed` and this whole result: `_messages_are_turn_suffix`, an empty list of messages, and the final text
+"Gateway is shutting down and is not accepting new work right now". In the first series 121 prompts ran, and all 121 had `persisted_turn`
+in the result: plain, queued, merged, stopped, failed, with an empty answer, undone or compacted later, and after a restart. Commands have
+neither. [`prompt_receipts.jsonl`](../../crates/talaria-core/tests/data/prompt_receipts.jsonl) has recorded receipts of both sides, without
+the undone and the compacted ones.
+
+**Mechanism.** The session takes the prompt from its queue and publishes `message.start`. Then the stop begins. The handler looks at the
+stop once more and answers with the notice. An answer without a turn is stored as a completed one, so the next process does not take it
+up. Before the connection closes, the client usually still gets `message.start` and `message.complete` for it: in 9 of 9 losses with a
+connected Talaria, and in 5 of 5 with a small client. That end says `complete` and `completed`, with the notice as its text, so Talaria
+showed the notice as if the model had answered. It has no `usage` and no `persisted_turn`. All 23 recorded ends of turns that ran, two of
+them stopped, had both.
+
+**Validation.** Eight windows of Talaria, 38 stops, 304 prompts sent right before them: 299 are stored once and 5 were lost. Each of the 5
+came back once, three of them beside a draft that stayed, and no other prompt came back.
+
+**Generalizable rule.** An outcome says how the other side filed a request, not that it did the work, and so does an event that says
+"complete". Look for something that only the work leaves behind.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.
@@ -403,6 +426,9 @@ those was stored or run.
 
 **Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
 together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Correction, 2026-12-30.** Not every one runs. 49 tries were too few, or their stops came at other moments:
+[about one in ten](#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran) of those sent in the last 50 ms is lost.
 
 **Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
 of it, and that can have another form.

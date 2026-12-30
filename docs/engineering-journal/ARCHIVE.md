@@ -2,6 +2,14 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-30
+
+### A prompt that Hermes loses in the moment of a stop
+
+It [comes back to the person](../guide.md#when-hermes-restarts) with Hermes's reason, and nothing is sent again by itself. The entry
+said that a lost prompt and one that ran look the same. The [whole receipt](LEARNINGS.md#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran)
+tells them apart. DECISIONS.md has [the rule](DECISIONS.md#a-prompt-that-hermes-took-comes-back-only-when-its-receipt-proves-that-nothing-ran).
+
 ## Outcomes of 2026-12-29
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
@@ -101,8 +109,8 @@ What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-r
 
 It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the
 connection broke before Hermes confirmed it. Esc takes it back. After two minutes, and at the end of Talaria, it goes back to the
-person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses is in
-[QUEUED.md](QUEUED.md#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
+person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses
+[comes back too](#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
 
 ### I-024. The commands that the shared gateway refuses
 

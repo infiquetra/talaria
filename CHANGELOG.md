@@ -94,6 +94,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A prompt that Hermes took in the last moment before a stop, and then did not run, [comes back to you](docs/guide.md#when-hermes-restarts) when Hermes is there again, with Hermes's reason. Before, it was gone without a word. Nothing is sent again by itself, and a prompt that ran never comes back.
 - When you open a session just as a queued prompt starts to run, that prompt now stands above its answer. Before, the answer could stand there alone.
 - The list of all workflow runs names the keys that you bound, and the key that opens the results of a run.
 - After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.

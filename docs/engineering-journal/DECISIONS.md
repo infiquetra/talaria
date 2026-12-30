@@ -2,6 +2,41 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-30
+
+### A prompt that Hermes took comes back only when its receipt proves that nothing ran
+
+In the last moment before a stop Hermes can take a prompt, answer it with a notice and call it completed. The words were gone, and
+nothing said so.
+
+**Decision.** Talaria remembers what Hermes took until its end is known. When the session is attached on a new connection it asks once
+for the receipts of what is still open. A prompt whose receipt proves that it did not run goes back to the person, in the way of every
+[prompt that waits](#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), with Hermes's own reason.
+
+1. **All signs together, and every doubt means that it ran.** `terminal`, `completed`, a result with a final text, no messages, no usage,
+   and neither `persisted_turn` nor `api_calls`; one of these two with nothing in it is a doubt. A second run costs money and can
+   change files twice. A prompt that is not given back is as bad as before.
+2. **The words of the notice decide nothing.** Hermes translates them. They are only shown. But there have to be some: Hermes also answers
+   with nothing when it keeps a message for a turn that runs, and that one is not lost.
+3. **A command is never asked about.** Its receipt has the same form. What a command is, is read as Hermes reads it.
+4. **Nothing is sent again by itself.** A plugin of Hermes can take a prompt and answer it without a turn, and its receipt then looks the
+   same. The person reads the reason and decides.
+5. **An end that came is not always the end of a turn.** Hermes [usually still sends](LEARNINGS.md#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran)
+   `message.start` and `message.complete` for a lost prompt, with the notice as its text. A turn that ran names stored rows or what was
+   used, or isn't `complete`. The end only decides whether a receipt is asked for. The receipt decides the rest.
+6. **One receipt for a prompt, and none without a reconnect.** A stop ends every connection, so there is no loss to look for before one. A
+   prompt that has not ended yet is asked about again only when its end then comes with nothing but a text.
+7. **A notice without a stop is an answer.** Hermes also sends one at a limit of sessions, or when a plugin takes the prompt. When a later turn of the
+   session runs on the same connection, the prompt is settled. Otherwise it would come back at a restart hours later.
+
+The rule and the list are in [`taken.rs`](../../crates/talaria-core/src/queue/taken.rs) of the core. The application's `waiting.rs` acts on them.
+
+**Left out.** A prompt whose end was still open when Talaria was closed: the text is in the prompt history. `/bg` and a reply in `/fleet` to a
+session of another connection ask for no receipt, and did not before. `talaria -p` and the agents of a workflow need nothing: Hermes calls a
+lost prompt of theirs `failed`, and they say so. An editor that uses Talaria as its agent shows Hermes's notice as the answer.
+
+**Revisit when.** Hermes keeps such a prompt for the next process, or gives it an outcome of its own.
+
 ## 2026-12-29
 
 ### The page of webhooks says when an address does not answer, and never that it does
@@ -604,7 +639,8 @@ the application does with them is in [its own `waiting.rs`](../../crates/talaria
 **Rejected.** Look for the text in the conversation that Hermes sends after the restart: two prompts can say the same, and Hermes joins
 prompts that waited together into one message. Keep the prompts over a restart of Talaria: what was typed for a conversation in front
 would then be sent into one that nobody looks at. Say that Hermes lost a prompt when its receipt says `completed` and no message has
-its text: the same is true of one that ran and was undone, so the sign is not certain.
+its text: the same is true of one that ran and was undone. The result in the receipt is certain, and
+[decides it since](#a-prompt-that-hermes-took-comes-back-only-when-its-receipt-proves-that-nothing-ran).
 
 **Known limit.** A prompt for a session of another profile leaves when that profile is in front again, because each connection has one
 profile. If that takes more than two minutes, the text goes back to the person.

@@ -111,8 +111,9 @@ who sent it: `check the build · from build-bot`. Another window of Talaria show
 `from talaria`, and so do your own prompts from before you restarted Talaria. When there is little room,
 the name is cut first and then the time it has waited. The name is what the program calls itself.
 
-While Hermes restarts, a prompt stands in the same place with the words `waits for Hermes to come back`. See
-[When Hermes restarts](guide.md#when-hermes-restarts).
+While Hermes restarts, a prompt stands in the same place with the words `waits for Hermes to come back`. A prompt that
+Hermes took right before the restart and did not run comes back into an empty input box, with the line
+`Hermes did not run this prompt` and the reason. See [When Hermes restarts](guide.md#when-hermes-restarts).
 
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
 break. The bottom edge shows `Enter added a line (fast input)` until you press

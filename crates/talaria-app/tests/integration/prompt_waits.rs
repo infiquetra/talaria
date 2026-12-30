@@ -607,7 +607,8 @@ fn a_command_that_did_not_run_is_back_in_an_empty_composer_and_not_repeated() {
 
 /// In the last moments before a stop Hermes can answer `queued` and later call a prompt
 /// completed that is nowhere in the conversation. The same answer comes for one that ran and was
-/// then undone, so Talaria says nothing of it and never sends such a prompt again by itself.
+/// then undone, so this answer alone gives nothing back, and Talaria never sends such a prompt
+/// again by itself. `prompt_lost.rs` has what its receipt adds.
 #[test]
 fn a_prompt_that_hermes_calls_completed_is_not_sent_a_third_time() {
     let mut state = window();
