@@ -317,6 +317,8 @@ mod panes_exec;
 
 #[path = "integration/panes_plan.rs"]
 mod panes_plan;
+#[path = "integration/panes_zellij.rs"]
+mod panes_zellij;
 
 #[path = "integration/peek_replay.rs"]
 mod peek_replay;
@@ -540,6 +542,8 @@ mod workflow_results;
 #[path = "integration/workspace_service.rs"]
 mod workspace_service;
 
+#[path = "integration/hooks_service.rs"]
+mod hooks_service;
 #[path = "integration/instructions.rs"]
 mod instructions;
 #[path = "integration/worktree_base.rs"]

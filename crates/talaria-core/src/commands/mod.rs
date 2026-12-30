@@ -1,6 +1,6 @@
 //! Slash commands: parse a line, hold the catalogue, and decide what a reply means.
 //!
-//! Issue #223. The functions below are stubs. They compile so the tests can call them.
+//! The functions below work on values only. The application asks Hermes and runs what they decide.
 
 pub mod catalog;
 pub mod choice;

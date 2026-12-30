@@ -6,9 +6,10 @@
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::directory::rows::{RowKey, format_age};
 use talaria_core::fleet::{FleetRow, Outcome, ProfileStatus, RowState};
-use talaria_core::fleet_view::{FleetViewInput, FleetViewState, update};
+use talaria_core::fleet_view::{FleetAction, FleetViewInput, FleetViewState, update};
 use talaria_tui::fleet_view::{FleetTheme, FleetView};
 use talaria_tui::history::sanitize;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -17,7 +18,7 @@ const NOW: f64 = 1_792_700_000.0;
 // The bound actions' hints in order, with this unit's hint last.
 const FOOTER: &str = "enter open \u{b7} space peek \u{b7} r reply \u{b7} x stop \u{b7} v review \u{b7} / filter \u{b7} esc close \u{b7} o new pane";
 const NOTICE_T2: &str = "Opened \"migrate\" in a new Herdr pane.";
-const NOTICE_T3: &str = "Not inside Herdr or tmux. To watch \"migrate\" side by side, run this in another terminal: '/t/talaria' attach 'local-ab' --profile 'fixture'";
+const NOTICE_T3: &str = "Not inside Herdr, tmux or Zellij. To watch \"migrate\" side by side, run this in another terminal: '/t/talaria' attach 'local-ab' --profile 'fixture'";
 
 fn key(profile: &str, id: &str) -> RowKey {
     RowKey {
@@ -388,4 +389,54 @@ fn pane_footer_uses_the_bound_key_and_omits_unbound_action() {
             None => assert!(!footer.contains("new pane"), "{footer}"),
         }
     }
+}
+
+const COMMAND: &str =
+    "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' --profile 'fixture'";
+
+fn refusal(reason: &str) -> FleetViewInput {
+    FleetViewInput::Command(Box::new(CommandNotice {
+        text: format!("Zellij could not open a pane: {reason}. Run this in another terminal:"),
+        command: COMMAND.to_owned(),
+    }))
+}
+
+#[test]
+fn a_refusal_shows_the_whole_command_in_a_narrow_window_until_the_next_key() {
+    let mut state = hold(three_rows());
+    let before = paint(&state, 60, 20);
+    update(&mut state, refusal("No room for a new pane"), 8);
+    let rows = paint(&state, 60, 20);
+    assert_eq!(
+        rows[15..19],
+        [
+            "Zellij could not open a pane: No room for a new pane. Run",
+            "this in another terminal:",
+            "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' \\",
+            "--profile 'fixture'",
+        ],
+        "{rows:#?}"
+    );
+    // The head of the list, its first rows and the footer are the ones from before.
+    assert_eq!(rows[..5], before[..5]);
+    assert_eq!(rows[19], before[19]);
+
+    // In the smallest window the sentence gives way, not the command.
+    let rows = paint(&state, 40, 10);
+    let shown: String = rows[..9]
+        .iter()
+        .skip_while(|row| !row.starts_with('\''))
+        .map(|row| match row.strip_suffix(" \\") {
+            Some(row) => format!("{row} "),
+            None => row.trim_end_matches('\\').to_owned(),
+        })
+        .collect();
+    assert_eq!(shown, COMMAND, "{rows:#?}");
+
+    // A later notice, and the next key, take it away.
+    update(&mut state, FleetViewInput::Notice("Stopped.".to_owned()), 8);
+    assert_eq!(paint(&state, 60, 20)[18], "Stopped.");
+    update(&mut state, refusal("No room for a new pane"), 8);
+    update(&mut state, FleetViewInput::Action(FleetAction::Down), 8);
+    assert!(!paint(&state, 60, 20).join("\n").contains("Zellij"));
 }

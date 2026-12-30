@@ -206,6 +206,8 @@ The key acts only in a workflow agent's session opened from the run view, with a
 | Kill to line start | Ctrl+U | Cut to the start of the line. | `kill_to_line_start` |
 | Yank | Ctrl+Y | Insert the last cut text. | `yank` |
 
+Alt+P opens the model picker, as `/model` does. Its config name is `model_picker`, in the same section.
+
 Interrupt takes two presses within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Cancel (Ctrl+C) interrupts on one press.
 
 While Talaria records, the voice key works in every view, and `Esc` ends the recording and does nothing else with that press.
@@ -542,7 +544,7 @@ While your answer is on its way to Hermes, the card shows `sending once…` and 
 
 ## Per-screen bindings
 
-The key sheet also lists the keys of capabilities, scheduled jobs, connectors, settings,
+The key sheet also lists the keys of capabilities, scheduled jobs, shell hooks, connectors, settings,
 model roles, the route picker, memory, configure and the model picker, each with what it
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
@@ -598,6 +600,22 @@ Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next fie
 | Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
 | Cron mark unread | Ctrl+U | In the Inbox, mark the selected run as unread. | `cron_mark_unread` |
 
+### Shell hooks
+
+These keys work in the list of [`/hooks`](terminal-ui.md#shell-hooks). `Up` and `Down` choose, `Enter` shows one hook in
+full, and `Ctrl+D` works there too.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Hooks add | Ctrl+N | Add a hook, after asking. | `hooks_add` |
+| Hooks remove | Ctrl+D | Remove the selected hook, after asking. | `hooks_remove` |
+| Hooks reload | Ctrl+R | Read the list again. | `hooks_reload` |
+
+In the form of a new hook, every character goes into the field with the cursor. `Enter` goes to the next field and from
+the last one to the question, `Up`, `Down` and `Tab` move between the fields, and `Ctrl+U` clears one. In a question,
+`Left`, `Right` and `Tab` choose the answer, `Up`, `Down`, `PgUp` and `PgDn` scroll, and `Enter` confirms. `Esc` goes back
+one step, and `Ctrl+C` closes the page. These are fixed.
+
 ## Keys that do not reach Talaria
 
 If Option plus a letter types a character on macOS, Talaria receives that
@@ -608,5 +626,7 @@ composing characters, rebind the fleet shortcut under the
 `fleet_view_open = ["f12"]`, or use `/fleet`.
 
 On macOS, F1 and F2 may be taken by the system. Nested Herdr can take Ctrl+B, and terminal flow control can take Ctrl+S. Three existing form and commit bindings use Ctrl+S; rebind them if the terminal intercepts it.
+
+Zellij keeps many keys for itself, Alt+P, Alt+L, Ctrl+O and Ctrl+T among them. [Zellij](terminal-ui.md#zellij) has the list and two ways out.
 
 Shift+Enter needs the keyboard enhancement protocol. Otherwise use Alt+Enter or Ctrl+J for a newline.

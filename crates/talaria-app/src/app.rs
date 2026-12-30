@@ -12,6 +12,7 @@ mod fleet_costs;
 pub use fleet_costs::ProfileCosts;
 mod fleet_steer;
 mod folders;
+mod hooks;
 mod instructions;
 mod meanwhile;
 pub use meanwhile::last_closed_file;
@@ -51,6 +52,7 @@ use talaria_core::capabilities::{
     CapEffect, CapError, CapInput, CapTab, CapView, CapabilitiesState, SessionRef as CapSessionRef,
 };
 use talaria_core::checklist::{Checklist, ChecklistCommit, ChecklistTracker};
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::commands::local;
 use talaria_core::commands::{
     CommandOutcome, CommandsEffect, CommandsInput, CommandsState, LocalAction, LocalCommandTable,
@@ -316,6 +318,8 @@ pub enum UserAction {
     PermissionRules(RulesKey),
     /// A key of the instruction files page, or an answer for it.
     Instructions(talaria_core::instructions::InstructionsInput),
+    /// A key of the shell hooks page, or an answer for it.
+    Hooks(Box<talaria_core::hooks::HooksInput>),
     /// The transcript view goes up where older history is missing.
     OlderHistory,
     /// A key for the doctor overlay.
@@ -577,6 +581,7 @@ pub struct View<'a> {
     pub settings: Option<talaria_core::settings::SettingsView>,
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
+    pub hooks: Option<&'a talaria_core::hooks::HooksState>,
     /// What the transcript view loaded of the older part of the session.
     pub older: Option<&'a talaria_core::session::OlderHistory>,
     pub doctor: Option<&'a DoctorView>,
@@ -1572,6 +1577,8 @@ pub struct AppState {
     permission_rules: RulesState,
     /// The page of the instruction files.
     instructions: Box<instructions::Page>,
+    /// The page of the shell hooks. A draft in it outlives the page.
+    hooks: Box<talaria_core::hooks::HooksState>,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1995,6 +2002,7 @@ impl AppState {
             permissions: None,
             permission_rules: RulesState::default(),
             instructions: Box::default(),
+            hooks: Box::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2148,6 +2156,7 @@ impl AppState {
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
             permission_rules: self.permission_rules.view(),
             instructions: self.instructions.view(),
+            hooks: hooks::view(self),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -3690,6 +3699,8 @@ pub enum AppEffect {
     },
     /// A request of the instruction files page.
     Instructions(talaria_core::instructions::InstructionsEffect),
+    /// A request of the shell hooks page.
+    Hooks(Box<talaria_core::hooks::HooksEffect>),
     /// Ask Hermes for older history of the session.
     Older(older::OlderRequest),
     /// Open one text of a swarm charter in the external editor.
@@ -5447,7 +5458,8 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.extend(owner.and_then(|owner| state.charters.news(&owner)));
     }
     closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
-    for text in closed.into_iter().chain(instructions::close_stale(state)) {
+    let closed = closed.into_iter().chain(instructions::close_stale(state));
+    for text in closed.chain(hooks::close_stale(state)) {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
@@ -7190,8 +7202,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     fleet.acknowledge(key);
                 }
             }
-            let text = crate::panes::outcome_text(&title, &outcome);
-            pane_notice(state, text)
+            pane_notice(state, crate::panes::outcome_notice(&title, &outcome))
         }
     };
     if let Some(session_id) = settled {
@@ -7934,21 +7945,39 @@ mod tool_verbosity_command_tests {
     }
 }
 
-/// The effect a local command asks for.
-fn pane_notice(state: &mut AppState, text: String) -> Vec<AppEffect> {
+/// Say what became of a pane where the person is: in the view in front, or in the conversation.
+fn pane_notice(state: &mut AppState, notice: CommandNotice) -> Vec<AppEffect> {
     if state.fleet.is_some() {
         fleet_input(
             state,
-            talaria_core::fleet_view::FleetViewInput::Notice(text),
+            talaria_core::fleet_view::FleetViewInput::Command(Box::new(notice)),
         )
     } else if let Some(hub) = state.subagents.as_mut()
         && hub.panel_key().is_some()
     {
-        hub.set_flash(text);
+        hub.set_command_flash(notice);
         vec![AppEffect::Redraw]
     } else {
-        vec![notice_lines(&text)]
+        // The mark in front of a notice takes two columns.
+        let width = usize::from(state.pane_size.0).saturating_sub(2).max(10);
+        let mut rows = notice.rows(width, usize::MAX);
+        if let Some(first) = rows.first_mut() {
+            first.insert_str(0, "\u{b7} ");
+        }
+        vec![AppEffect::CommitLines(rows)]
     }
+}
+
+/// The folder of the open session, when it is this one. It follows `/cd`; the fleet has the one
+/// from when the session was opened.
+pub(crate) fn folder_of_the_open_session(state: &AppState, key: &RowKey) -> Option<PathBuf> {
+    if foreground_row(state).as_ref() != Some(key) {
+        return None;
+    }
+    let opened = state.opened.as_ref()?;
+    (state.folder.cwd.as_ref())
+        .or(opened.info.cwd.as_ref())
+        .map(PathBuf::from)
 }
 
 /// Open the model roles page for the connection's profile.
@@ -9669,6 +9698,9 @@ fn local_effect(
     if action == LocalAction::Instructions {
         return instructions::open(state);
     }
+    if action == LocalAction::Hooks {
+        return hooks::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -10837,6 +10869,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
+        UserAction::Hooks(input) => hooks::input(state, *input),
         UserAction::OlderHistory => older::step(state),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
@@ -11020,8 +11053,15 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let inputs = crate::fleet_actions::start_named_pane(state, key, title);
             let mut effects = Vec::new();
             for input in inputs {
-                if let talaria_core::fleet_view::FleetViewInput::Notice(text) = input {
-                    effects.extend(pane_notice(state, text));
+                match input {
+                    talaria_core::fleet_view::FleetViewInput::Notice(text) => {
+                        let command = String::new();
+                        effects.extend(pane_notice(state, CommandNotice { text, command }));
+                    }
+                    talaria_core::fleet_view::FleetViewInput::Command(notice) => {
+                        effects.extend(pane_notice(state, *notice));
+                    }
+                    _ => {}
                 }
             }
             effects
@@ -16849,6 +16889,14 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
             if state.mcp.is_open() && state.mcp_service.is_none() && !state.mcp_preparing {
                 effects.push(AppEffect::PrepareMcp);
             }
+            let again = talaria_core::hooks::HooksInput::Reconnected;
+            effects.extend(
+                hooks::view(state)
+                    .is_some()
+                    .then(|| hooks::input(state, again))
+                    .into_iter()
+                    .flatten(),
+            );
             effects
         }
         LinkEvent::State(LinkState::Reconnecting { .. }) => {
@@ -24073,6 +24121,7 @@ fn apply<S: Screen>(
             AppEffect::Instructions(effect) => {
                 instructions::run(effect, state, executor, screen);
             }
+            AppEffect::Hooks(effect) => hooks::run(*effect, state, executor),
             AppEffect::Older(request) => older::run(request, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {

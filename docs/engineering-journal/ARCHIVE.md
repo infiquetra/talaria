@@ -12,10 +12,41 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [prompts that wait](DECISIONS.md#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), for
 [the time of a message](DECISIONS.md#a-message-shows-a-time-that-is-true-or-none), for
 [the older part of a session](DECISIONS.md#older-history-is-put-in-only-where-both-parts-are-known-to-meet), for
+[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
-[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window) and for
+[what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
+[panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### The prompt of a turn that began in the moment of the attach
+
+A snapshot whose started row has no stored message now shows that prompt above the answer. A stored message says by the ids of its
+submissions which prompts it was made of. One without an id counts as the same prompt when it is the newest and has the same words.
+
+### The keys below the list of runs
+
+The list of all runs names the bound keys, as the view of one run does, and now also the key that opens the results.
+
+### I-058. Open a session in a new Zellij pane
+
+[O in `/fleet` and `/agents`](../terminal-ui.md#zellij) opens it. The entry said "off unless chosen". It is on: Herdr and tmux still
+come first, so nobody's panes move.
+
+### I-050. Zellij: an automatic test of the full-screen workspace
+
+`workspace_in_zellij_survives_resizes_and_returns_every_line_once` runs a Zellij with folders of its own and no terminal. It needs
+Zellij, so it runs only when it is asked for. The look by a person stays in
+[QUEUED.md](QUEUED.md#talaria-in-a-zellij-that-a-person-uses).
+
+### Zellij shows the state of the pane (`#213` / `#228`)
+
+Zellij 0.46.0 lists the pane of Talaria as working, blocked with the kind `permission`, done and idle, and as nothing after `/quit`. No
+code was needed. After Ctrl+Z it went on saying "working"; Talaria takes the state back now.
+
+### I-130. Comments that call finished code a stub
+
+All five say what the code does.
 
 ### I-036. Mark what finished while Talaria was closed
 
@@ -28,6 +59,13 @@ fleet view mark them until they are opened. The time of the last end is kept for
 choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
+
+### A screen for shell hooks (#217)
+
+[`/hooks`](../terminal-ui.md#shell-hooks) shows every shell hook of the profile, says why one doesn't run, and adds or removes one after a
+question. DECISIONS.md has [what the question says](DECISIONS.md#a-hook-is-allowed-only-by-a-person-who-has-seen-its-whole-command) and
+[why the list is read again after every answer](DECISIONS.md#what-the-page-of-hooks-says-comes-from-the-list-that-is-read-after-the-change).
+It changes and tries out no hook.
 
 ### I-131. Find a session by words in its messages
 

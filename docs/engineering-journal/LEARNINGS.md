@@ -39,6 +39,85 @@ find the key, and this later step does not know it.
 **Generalizable rule.** When a program gives back a value that it shortened, look at the file after a rename. The step that restores a value and
 the step that restores how it was written can look for it by different names.
 
+## 2026-12-29 — Hermes allows the text of a hook and lists what it became
+
+**Evidence.** Stock Hermes v1.1.1, its routes called directly with a profile of the lab. `POST /api/ops/hooks` with
+`echo ${LABKEY}` and `approve: true` answered `approved: true`. The next `GET` had `echo sk-lab-000`, the value of the setting, with
+`allowed: false`. The permission stood in `shell-hooks-allowlist.json` with `${LABKEY}` in it. A `DELETE` with the listed text
+found the hook, and one with the text that was sent got a 404. A name without a value stays as it is.
+`the_form_takes_only_what_hermes_keeps_as_it_is` in [`tests.rs`](../../crates/talaria-core/src/hooks/tests.rs) holds the refusal.
+
+A permission also outlives its hook when the hook is deleted by hand. With such a permission in the file, a `POST` with
+`approve: false` answered `approved: false`, and the next `GET` had the hook with `allowed: true`.
+`a_permission_that_the_list_could_not_show_is_told_before_and_after` in the same file holds what the page says then.
+
+**Mechanism.** Hermes fills in `${NAME}` whenever it loads its configuration (`_expand_env_vars` in `hermes_cli/config.py`), and the
+allowlist is compared with the text after that. The route that saves works with the text before it.
+
+**Generalizable rule.** Before a program asks a person to allow a text, find out whether the text goes through another step before it is
+used. If it does, show the result or refuse it.
+
+## 2026-12-29 — A removed hook runs on for a while, and a 404 takes its permission all the same
+
+**Evidence.** The same Hermes with its gateway, a scripted model and a hook that writes one line into a file. A command was allowed at
+three events. After the removal at one of them, the turns 7 and 12 seconds later still ran it at the other two, and the turn 49 seconds later
+didn't. A command whose text in `config.yaml` ends in a line break is listed without it. Its removal got a 404, the hook stayed in the
+list, and its permission was gone from `shell-hooks-allowlist.json`. A command with U+0085 inside got an error 500 and was not saved. `/hooks` told
+each of these as it was. `a_404_brings_the_list_with_the_permission_gone` in
+[`hooks_service.rs`](../../crates/talaria-app/tests/integration/hooks_service.rs) and
+`after_a_404_the_page_says_what_is_there_and_that_the_permission_is_gone` in
+[`tests.rs`](../../crates/talaria-core/src/hooks/tests.rs) hold the 404.
+
+**Mechanism.** The gateway compares its hooks with the configuration about every 30 seconds and when a session is opened. The route for the
+removal takes back the permission of the command for all events whether or not it found an entry (`delete_hook` in
+`hermes_cli/web_routers/ops.py`).
+
+**Generalizable rule.** An error answer to a change says that one step failed, not that no step was done. Read the state again and tell that.
+
+## 2026-12-29 — Zellij answers with exit code 0 also when nothing useful happened
+
+**Evidence.** Zellij 0.46.0 in private sessions, by hand. `action new-pane` with a program that does not exist: exit code 0, `terminal_N`, and a
+pane that says "exited". `action write-chars` into a pane that is gone: exit code 0. `--cwd` with a folder that is gone: exit code 0, and the
+pane starts in the folder of the caller. `--near-current-pane` without `--no-focus`: the focus stays where it was. What does fail says why:
+no room for a pane, an unknown option, and a session name that does not exist when it comes with `--session`. After a rename the panes still have the old name in
+`ZELLIJ_SESSION_NAME`. With that alone and a second session, every `action` waited for good (40 s, then ended by hand); with one session it worked. A
+server that is stopped is given up by the client itself after 5.2 s.
+
+**Mechanism.** The client hands the action to the server and prints the number that the pane will have. Whether the program starts is known
+only later, and only to the server.
+
+**Fix.** Talaria looks into `action list-panes --json` before it says that a pane is open, and moves the focus with `focus-pane-id`.
+
+**Generalizable rule.** An exit code of a client says that the server took the message. Ask the server for the thing itself before you
+tell a person that it is there.
+
+## 2026-12-29 — What Zellij answers to the start questions, and which keys it keeps
+
+**Evidence.** Zellij 0.46.0. `workspace_in_zellij_survives_resizes_and_returns_every_line_once` prints the answers: cursor, keyboard protocol, synchronized
+output, status and device attributes are answered within a few milliseconds. The mode report for bracketed paste is not answered, and the
+colours only when the terminal around Zellij told them. The last question is always answered, so an open one costs no time. The keys of
+[the guide](../terminal-ui.md#zellij) were sent one by one to a program that writes down what arrives.
+
+**Mechanism.** The preset `unlock-first` locks only the keys with Ctrl. Alt+P reached no program with it. After Alt+P the next keys were gone as
+well, until Esc. With `default_mode "locked"` everything but Ctrl+G arrived.
+
+**Fix.** The guide names the lock and own keys as the two ways out, and says that the preset is not one.
+
+**Generalizable rule.** Send each key to a program that prints it. The help page of a multiplexer lists what its keys do, not what happens
+to the keys after them.
+
+## 2026-12-29 — A Zellij session needs no terminal
+
+**Evidence.** `zellij attach --create-background NAME -- bash` starts a session of 50 columns by 50 rows without a client. Typing with `write-chars --pane-id`,
+reading with `dump-screen --pane-id --full`, a second pane that takes half of the width, and the alternate screen work as with one.
+
+**Mechanism.** The server draws the panes itself. A client only shows them.
+
+**Fix.** The test of the workspace uses this, with its own folders for configuration, cache and sockets. The path of a socket may have 107 bytes,
+so the test gives the socket folder relative to its working folder.
+
+**Generalizable rule.** Drive a multiplexer through its server. A terminal around it adds a second thing that can be slow.
+
 ## 2026-12-29 — The last activity of a session moves while it works, and its word comes late
 
 **Evidence.** A stock Hermes v1.1.1 in the lab, `GET /api/sessions` read while scripted turns ran. When a turn begins, `last_active` is the

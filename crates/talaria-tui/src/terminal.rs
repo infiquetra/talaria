@@ -3611,6 +3611,20 @@ impl<W: io::Write> InlineTerminal<W> {
         self.write_progress_record(false)
     }
 
+    /// Take the reported state and progress back while the program is stopped. A stopped program
+    /// does nothing, whatever it last reported. [`Self::reacquire`] writes both again. For a child
+    /// that has the terminal, such as an editor, the state stays true and is left alone.
+    pub fn withdraw_reports(&mut self) -> io::Result<()> {
+        let shared = &self.link.shared;
+        if shared.status_written.swap(false, Ordering::SeqCst) {
+            self.out.write_all(clear_status_record())?;
+        }
+        if shared.progress_written.swap(false, Ordering::SeqCst) {
+            self.out.write_all(clear_progress_record())?;
+        }
+        self.out.flush()
+    }
+
     fn write_seat_record(&mut self, resend: bool) -> io::Result<()> {
         if !self.status_reporting {
             return Ok(());

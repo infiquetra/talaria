@@ -501,10 +501,15 @@ impl FleetView {
         }
         let width = usize::from(area.width);
         let foot = foot(state, theme, area);
+        let command = match &foot {
+            None => command_rows(state, area),
+            Some(_) => Vec::new(),
+        };
         let notice_row = match &foot {
             Some(foot) if foot.asks() => area.bottom().saturating_sub(foot.height()),
             Some(foot) => (area.bottom() - 1).saturating_sub(foot.height()),
-            None => area.bottom() - 2,
+            None => (area.bottom() - 1)
+                .saturating_sub(u16::try_from(command.len()).unwrap_or(u16::MAX).max(1)),
         };
         let footer_row = area.bottom() - 1;
 
@@ -534,7 +539,13 @@ impl FleetView {
         }
         match &foot {
             Some(foot) => foot.draw(area, buf, views, theme.notice),
-            None => draw_notice(state, area, buf, theme, notice_row, views),
+            None if command.is_empty() => draw_notice(state, area, buf, theme, notice_row, views),
+            None => {
+                for (y, row) in (notice_row..footer_row).zip(&command) {
+                    let row = crate::history::sanitize(row);
+                    draw_text(buf, area.x, y, &row, width, theme.notice);
+                }
+            }
         }
         if foot.as_ref().is_some_and(Foot::asks) {
             if let Some(v) = views {
@@ -752,6 +763,18 @@ fn foot(state: &FleetViewState, theme: &FleetTheme, area: Rect) -> Option<Foot> 
         Focus::PutAway | Focus::List => Foot::of(state.put_away(), &theme.keys.put_away, area),
         _ => None,
     }
+}
+
+/// The rows of a notice with a command that is longer than one row. The header, the footer and two
+/// rows of the list stay.
+fn command_rows(state: &FleetViewState, area: Rect) -> Vec<String> {
+    let most = usize::from(area.height).saturating_sub(4);
+    let mut rows = (state.command_notice())
+        .filter(|_| *state.focus() == Focus::List)
+        .map(|notice| notice.rows(usize::from(area.width), most))
+        .unwrap_or_default();
+    rows.truncate(most);
+    rows
 }
 
 fn draw_notice(

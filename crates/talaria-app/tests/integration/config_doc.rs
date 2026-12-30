@@ -226,6 +226,7 @@ fn pane_settings_accept_each_option_and_fall_back_independently() {
         ("auto", MultiplexerSetting::Auto),
         ("herdr", MultiplexerSetting::Herdr),
         ("tmux", MultiplexerSetting::Tmux),
+        ("zellij", MultiplexerSetting::Zellij),
         ("off", MultiplexerSetting::Off),
     ] {
         let loaded = parse(&format!(
@@ -254,6 +255,8 @@ fn pane_settings_accept_each_option_and_fall_back_independently() {
             .iter()
             .any(|notice| notice.contains("panes.extra"))
     );
+    assert!(loaded.notices.iter().any(|notice| notice
+        == "[panes] multiplexer must be auto, herdr, tmux, zellij or off; using auto."));
     let loaded = parse("panes = false\n");
     assert_eq!(loaded.config.panes, PaneSettings::default());
     assert_eq!(
@@ -695,6 +698,9 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
             &["1", "2", "3", "4", "5", "6", "7", "8", "9"][..],
         ),
         ("configure_close", &["esc"][..]),
+        ("hooks_add", &["ctrl+n"][..]),
+        ("hooks_remove", &["ctrl+d"][..]),
+        ("hooks_reload", &["ctrl+r"][..]),
     ];
     rows.into_iter()
         .map(|(name, chords)| {

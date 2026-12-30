@@ -423,7 +423,8 @@ fn corrected_records_match_the_code() {
             &guide,
             "the session runs in a separate worker that Talaria cannot reach",
         ),
-        (&queued, "`idle`, `working`, `blocked`"),
+        (&queued, "### Talaria in a Zellij that a person uses"),
+        (&archive, "### Zellij shows the state of the pane"),
         (
             &archive,
             "~~Bind the completed picker surfaces to the theme catalogue~~",
@@ -437,10 +438,6 @@ fn corrected_records_match_the_code() {
         (
             &archive,
             "### I-106. A recording of `session.resume` after a turn that edited a file",
-        ),
-        (
-            &queued,
-            "### Add Zellij pane-attention reporting alongside Herdr",
         ),
     ];
     for (text, needle) in present {
@@ -462,7 +459,7 @@ fn corrected_records_match_the_code() {
         (&queued, "retain their built-in light/dark defaults"),
         (&queued, "currently holds only"),
         (&queued, "`working`, `blocked`, `done`, `idle`"),
-        (&queued, "### ~~Add Zellij"),
+        (&queued, "Add Zellij"),
         (&terminal, "A switch counts once Hermes accepts it"),
     ];
     for (text, needle) in absent {
@@ -607,11 +604,11 @@ fn configuration_guide_counts_the_key_actions_it_lists_and_leaves_out() {
     }
     assert_eq!(
         (total, inline.len(), active.len(), commented.len()),
-        (410, 375, 374, 1)
+        (413, 378, 377, 1)
     );
     assert_eq!(
         (model.len(), elsewhere.len(), single_screen, actions.len()),
-        (9, 26, 147, 254)
+        (9, 26, 150, 254)
     );
 }
 

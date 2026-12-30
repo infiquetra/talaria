@@ -31,6 +31,80 @@ isn't noticed. Hermes drops unknown keys beside the list and in entries of profi
 **Not chosen.** *Asking what to do with the key at a change of provider*: there is no case in which the old key is right. *A switch to
 named routes without a route*: Hermes takes it, and then the agent has nothing to choose from.
 
+### A hook is allowed only by a person who has seen its whole command
+
+**Decision.** An allowed shell hook runs unasked from then on with the rights of the person. The question in `/hooks` is built for that:
+
+- **What is sent is what was shown.** Hermes takes the space around a command off before it saves it, by Python's rule, which also counts
+  U+001C to U+001F and U+0085. [`text.rs`](../../crates/talaria-core/src/hooks/text.rs) does the same before the question. `approve` is always sent,
+  because Hermes allows the hook when it is missing.
+- **`${NAME}` is refused.** Hermes stores and allows the text as it is, and then puts the value of the setting there when it reads its
+  configuration. The command that would run is another one than the one that was allowed, and Hermes lists it as not allowed
+  ([measured](LEARNINGS.md#2026-12-29--hermes-allows-the-text-of-a-hook-and-lists-what-it-became)).
+- **Nothing in a command can pass for something else.** Control characters stand there as their pictures; letters that are written from the
+  right, marks that change the letter before them and characters without a shape stand there as codes. A line below counts them. Letters
+  outside ASCII stay, and are named, because one of them can look like a Latin one. The command is cut at the edge and not between words.
+- **An answer counts only after every row was on the screen**, one page after the other, 250 ms after the last of them and 750 ms after any
+  other key. A key that repeats counts for nothing. That goes for "Cancel" too, or a held Enter would run back through the form.
+- **"Add without allowing" is offered only where it is true.** Hermes allows a command at an event, not one entry. If the pair is allowed
+  already, or `hooks_auto_accept` is on, the choice isn't there and the question says why. A permission without a hook is not in
+  the list, so the choice can't be left out then. The question says that the hook runs in that case, and the page says after the
+  answer whether it does.
+
+**A removal names what goes:** every entry with this command at this event, and the permission at every other event. Hermes takes a
+permission back also for an event that has no hook now; the list can't show that one, so a line says it in general.
+
+**Rejected.** Masking a key in the question: the person would allow a text that they haven't seen. Asking for the word "yes": the pause and
+the rows do the same without typing.
+
+**Revisit when** Hermes can change a hook or allow one that is there, or gives each entry a number.
+
+### What the page of hooks says comes from the list that is read after the change
+
+**Decision.** [`change`](../../crates/talaria-app/src/hooks.rs) reads the list, compares the part that the question told about, sends the
+change once, and reads the list again whatever the answer was. The sentences about the state come from that last list only.
+
+**Why.** No answer of Hermes says enough. A 404 to a removal has taken the permission back. A 200 to an addition doesn't say whether the
+hook is allowed. A lost answer or an error 500 says nothing. The first read is there because another program can change the list while the
+person reads: a yes to one hook is not a yes to two. Then nothing is sent and there is a new question. Between that read and the change
+there are still some milliseconds, for which Hermes has no guard; the last read tells what came of it.
+
+**A closed page doesn't lose the outcome.** The change goes on, and its outcome comes as a notice without the command. No second change goes out
+before that.
+
+**Rejected.** Reading the list by a timer, to show when Hermes takes a change up: the list doesn't say that.
+
+### A pane counts as open when Zellij lists it, and no shell reads the command
+
+O in `/fleet` and `/agents` opens a session in a new pane. In Herdr and tmux Talaria makes a shell and types the command into it. Zellij can
+be asked the same way, but its answers prove little: a program that does not exist gives exit code 0 and a number, and so does typing into
+a pane that is gone.
+
+**Decision.**
+
+1. **One call makes the pane and starts Talaria.** The program is `/bin/sh` with a fixed script that runs its arguments and then becomes the
+   person's shell. Program, id and profile are arguments, so no shell reads them, and the check that refuses quotes and blanks stays in
+   front all the same. An error of Talaria stays readable, and `exit` closes the pane.
+2. **Then Talaria asks Zellij for its panes.** If the number is not there, or the list does not come, Talaria says so and shows the command.
+   After that it never tries again, because the first pane may still come.
+3. **A Zellij that does not answer costs five seconds, and the look at the panes at most two more.** All of it runs beside the reader of keys, so
+   nothing waits for it.
+4. **Zellij is told the session by name, and once more without it if there is none of that name.** A renamed session is found that way when it
+   is the only one. The first call opened nothing, so this makes no second pane.
+5. **The focus moves with a call of its own.** The option that puts a pane near another one does not give it the focus in 0.46.0.
+6. **The version is not asked for.** An older Zellij refuses `--no-focus` by name, opens nothing, and the notice says that it is too old.
+7. **Herdr, then tmux, then Zellij.** The variables don't say which one is inside the other, and whoever had panes before keeps them where
+   they were. A Zellij that was started inside tmux therefore gets the new pane in tmux, outside of itself. `multiplexer = "zellij"` is the way out.
+8. **The folder is that of the session, for all of them.** It was the launch folder of Talaria. A remote session gets none, because its
+   folder is on another computer, and its command names the remote.
+9. **A notice with a command is never cut.** It takes the rows that it needs, and a row that goes on ends with a backslash, so what is copied
+   from the screen runs. If there are too few rows, the sentence gives way.
+
+**Not taken.** Typing into the new pane, as in tmux: it needs a second call whose exit code says nothing, and the shell might not be ready.
+A plugin for Zellij: it asks the person for rights and has to be kept up.
+
+**Revisit when.** Zellij says in its variables what it runs in, or `new-pane` fails for a program that is not there.
+
 ### "Finished while Talaria was closed" is a claim about Hermes and about every window
 
 Hermes keeps no time at which a turn ended, and nothing in its answers says what time it is there. Talaria can also be open in several
@@ -2866,6 +2940,8 @@ Delegated to issue #615:
   integration builds the Linux archives and runs the workspace tests on Linux.
 - Zellij. ADR-0009 and ADR-0013 name it as a target, and no recorded session exists. Talaria has
   no Zellij support in `[panes]`. It is not promised unless #615 records a session that works.
+  Overtaken on 2026-12-29: `[panes]` [knows Zellij](#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command), and a
+  test runs the workspace in it. A session of a person is still not recorded.
 - Whether macOS archives are signed and notarised. The deferral of 2026-10-29 stands until #615
   decides. This entry takes no position.
 

@@ -8,31 +8,6 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ## Can be built now
 
-### Conversations and their transcript
-
-#### The prompt of a turn that began in the moment of the attach
-
-After a restart Hermes first runs what was queued. If Talaria attaches in the short time after such a turn began and before Hermes
-stored its prompt, `session.resume` has the prompt only as a row of `pending` with the status `started`. The conversation then shows
-the answer without the prompt above it. The stored message carries `display_metadata.submission_id`, so the row can be drawn exactly
-when no message has its `input_id`. S.
-
-### Fleet, alerts and worktrees
-
-#### I-058. Open a session in a new Zellij pane
-
-Off unless chosen. S.
-
-#### I-050. Zellij: an automatic test of the full-screen workspace
-
-The inline mode was used by a person in Zellij 0.46.2 with v0.9.9-rc.3. The workspace was never opened there. After the test, one
-look by a person. S to M.
-
-#### Add Zellij pane-attention reporting alongside Herdr (`#213` / `#228`)
-
-Zellij 0.46 and newer reads the status record (`idle`, `working`, `blocked`) that Talaria already sends, so no code is needed.
-Watch it once in a real pane, together with I-050, then close this entry.
-
 ### Hermes group chats
 
 #### Read the group chats of Hermes, then post in them (`#885`)
@@ -51,25 +26,13 @@ Retry, discard and answering approvals come after that. Part 1 depends on nobody
 
 - Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
 
-#### A screen for shell hooks (#217)
-
-Event, command, allowed or not, runnable or not; add and remove after asking. Hermes has the routes. `/config` does not show
-hooks. M.
-
-### Workflows and swarms
-
-#### The keys below the list of runs
-
-The list of all workflow runs names the arrows, `enter` and `esc` at its bottom, whatever a person bound. The view of one run
-names the bound keys. S.
-
-### Records and tests
-
-#### I-130. Comments that call finished code a stub
-
-Five of them. With the next change beside each. S.
-
 ## Waits for the owner
+
+### Talaria in a Zellij that a person uses
+
+The owner used the inline view in Zellij 0.46.2 with v0.9.9-rc.3, without a problem. The rest a machine tried in private sessions of Zellij
+0.46.0: the workspace, O, and the states of the pane. Nobody has looked at those in a Zellij of their own, with their keys, theme and layout. Look at the workspace, press O on a session, and leave an approval open to see how
+Zellij shows it. S.
 
 ### Dashboard pages for a remote Hermes
 

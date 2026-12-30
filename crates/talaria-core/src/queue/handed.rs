@@ -228,21 +228,18 @@ pub(crate) fn bring_back(state: &mut SessionState, texts: Vec<String>) {
     state.queue.handed.unread.extend(texts);
 }
 
+/// The prompts that a stored message was made of, by the ids of their submissions.
+pub(crate) fn submissions(metadata: Option<&Value>) -> impl Iterator<Item = &str> {
+    let one = metadata.and_then(|metadata| metadata["submission_id"].as_str());
+    let several = metadata.and_then(|metadata| metadata["submission_ids"].as_array());
+    one.into_iter()
+        .chain(several.into_iter().flatten().filter_map(Value::as_str))
+}
+
 /// The transcript of a snapshot shows a steer.
 pub(crate) fn stored(state: &mut SessionState, content: &str, metadata: Option<&Value>) {
-    let mut submissions: Vec<String> = Vec::new();
-    if let Some(metadata) = metadata {
-        submissions.extend(metadata["submission_id"].as_str().map(str::to_owned));
-        let several = metadata["submission_ids"].as_array();
-        submissions.extend(
-            several
-                .into_iter()
-                .flatten()
-                .filter_map(|id| id.as_str().map(str::to_owned)),
-        );
-    }
     state.queue.handed.rows.push(Row {
-        submissions,
+        submissions: submissions(metadata).map(str::to_owned).collect(),
         text: content.to_owned(),
     });
 }

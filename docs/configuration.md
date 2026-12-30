@@ -384,6 +384,9 @@ configure_yes = ["y"]
 configure_no = ["n"]
 configure_open_next = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
 configure_close = ["esc"]
+hooks_add = ["ctrl+n"]
+hooks_remove = ["ctrl+d"]
+hooks_reload = ["ctrl+r"]
 [editor]
 command = ""
 open_command = ""
@@ -556,10 +559,19 @@ come as with `"always"`; the same holds after Ctrl+Z or an editor. Many terminal
 alerts always come. With it, the pane counts: in front means that Talaria's pane is the active one in the window in front.
 
 `[panes]` controls O in `/fleet` and `/agents`: `multiplexer` is `auto`, `herdr`, `tmux`,
-or `off`; auto prefers Herdr. `direction` is `auto`, `right`, or `down`; auto splits right
+`zellij` or `off`. `auto` takes the first of Herdr, tmux and Zellij that Talaria runs inside. Talaria can't see
+which one is inside the other, so if you run Zellij inside tmux or Herdr, set `multiplexer = "zellij"`.
+`direction` is `auto`, `right`, or `down`; auto splits right
 when the pane is at least 120 columns and twice as wide as it is tall, otherwise down.
 `focus = false` keeps focus in the current pane. The new pane runs this Talaria binary's
 `attach` command in a shell, so an error stays visible. A subagent must have a session id.
+
+The pane starts in the folder of its session, and that of a subagent in the folder of the session it works for. If that folder is
+gone or not known, it is the folder that Talaria was started in. A session on a remote gateway is opened with `--remote`, and no folder
+is set. Closing the pane doesn't end the session. If no pane could be opened, Talaria says why and shows the whole command, in as many
+rows as it needs. A row that ends with `\` goes on in the next one: copy all of them, and the shell takes them as one command.
+Zellij has to be 0.46 or newer. More about it is in [Talaria inside Zellij](terminal-ui.md#zellij).
+
 These actions are `fleet_open_in_pane` and `agents_open_in_pane` and can be rebound or unbound.
 
 `talaria attach [--profile <name>] [--no-ensure] [--record <path>] [--] <SESSION>` resumes by
@@ -645,6 +657,7 @@ search or install input, printable keys enter text, Backspace deletes, Enter sub
 Esc cancels. These input keys stay fixed even if overlay commands are rebound.
 
 `/cron` manages scheduled jobs; see the [terminal guide](terminal-ui.md#scheduled-jobs).
+`/hooks` lists, adds and removes [shell hooks](terminal-ui.md#shell-hooks).
 
 `/config` opens the current Hermes profile's settings. `/config <text>` opens a filter;
 each word must match the setting's key, description or category. Left and Right switch
@@ -1178,8 +1191,8 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 410 action names. The default block holds 375 of them: 374 set to their default
-keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 147 names that
+`[keys]` accepts 413 action names. The default block holds 378 of them: 377 set to their default
+keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 150 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
 The block leaves out the other 35:
@@ -1189,7 +1202,7 @@ The block leaves out the other 35:
 
 [Keybindings](keybindings.md) lists 254 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for those of the capabilities screen, the scheduled
-jobs screen and the Learned tab, so the two pages together cover all 410.
+jobs screen, the page of shell hooks and the Learned tab, so the two pages together cover all 413.
 
 ### `editor`
 
@@ -1394,7 +1407,7 @@ For `talaria fleet list`, see [exit codes](formats/exit-codes.md).
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
-| `multiplexer` | string | auto | auto, herdr, tmux, off | auto |
+| `multiplexer` | string | auto | auto, herdr, tmux, zellij, off | auto |
 | `direction` | string | auto | auto, right, down | auto |
 | `focus` | boolean | false | true or false | false |
 

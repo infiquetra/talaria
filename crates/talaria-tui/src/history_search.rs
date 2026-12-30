@@ -169,7 +169,8 @@ impl HistorySearch {
     }
 }
 
-/// The search box as a live section. Stub.
+/// The search box as a live section: the scope, the words so far and up to five matches. In fewer
+/// than 20 columns there is one match and no frame.
 #[derive(Debug)]
 pub struct HistorySection<'a> {
     search: &'a HistorySearch,

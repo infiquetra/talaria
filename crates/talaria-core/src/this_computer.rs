@@ -61,6 +61,7 @@ pub enum OnlyHere {
     Kanban,
     Configure,
     Fleet,
+    Hooks,
     /// The Skills tab of `/capabilities`.
     Skills,
     /// The Toolsets tab of `/capabilities`.
@@ -104,6 +105,7 @@ impl OnlyHere {
             Self::Kanban => "The task board",
             Self::Configure => "The /configure page",
             Self::Fleet => "The fleet view",
+            Self::Hooks => "The page of shell hooks",
             Self::Skills => "The list of skills",
             Self::Toolsets => "The list of toolsets",
             Self::PluginCatalog => "The plugin catalog",
@@ -135,6 +137,7 @@ impl OnlyHere {
             Self::Kanban => "/kanban",
             Self::Configure => "/configure",
             Self::Fleet => "/fleet",
+            Self::Hooks => "/hooks",
             Self::Skills | Self::Toolsets | Self::PluginCatalog | Self::HubSources => {
                 "/capabilities"
             }
@@ -175,7 +178,7 @@ impl OnlyHere {
 }
 
 /// The slash commands whose page works with the Hermes on this computer only.
-pub const COMMANDS: [(&str, OnlyHere); 9] = [
+pub const COMMANDS: [(&str, OnlyHere); 10] = [
     ("config", OnlyHere::Settings),
     ("doctor", OnlyHere::HealthCheck),
     ("models", OnlyHere::ModelRoles),
@@ -185,6 +188,7 @@ pub const COMMANDS: [(&str, OnlyHere); 9] = [
     ("configure", OnlyHere::Configure),
     ("kanban", OnlyHere::Kanban),
     ("fleet", OnlyHere::Fleet),
+    ("hooks", OnlyHere::Hooks),
 ];
 
 #[cfg(test)]

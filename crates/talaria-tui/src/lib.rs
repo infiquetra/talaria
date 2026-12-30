@@ -21,6 +21,7 @@ mod footer;
 pub mod history;
 pub mod history_search;
 pub mod hivecode_plan;
+pub mod hooks_view;
 pub mod hosts;
 pub mod instructions_view;
 pub mod kanban_view;
