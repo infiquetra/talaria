@@ -1668,12 +1668,16 @@ fn auto_entry_forwards_requested_profile_to_probe_and_hermes_model() {
         gateway.wait_request("model.options", 0, WAIT).is_some(),
         "provider readiness was never checked"
     );
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    // The start also reads the lists of the other profiles, to say what finished meanwhile.
     let tickets = gateway.ticket_records();
+    let mut connections = tickets
+        .iter()
+        .filter(|ticket| ticket.purpose != "native-http")
+        .peekable();
     assert!(
-        !tickets.is_empty()
-            && tickets
-                .iter()
-                .all(|t| t.profile_id.ends_with("/profiles/fixture")),
+        connections.peek().is_some()
+            && connections.all(|ticket| ticket.profile_id.ends_with("/profiles/fixture")),
         "setup or live launch minted a ticket for the wrong profile: {tickets:?}"
     );
     let calls = fs::read_to_string(f.home().join("hermes.calls")).unwrap();
