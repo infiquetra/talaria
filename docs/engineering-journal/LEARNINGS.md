@@ -2,6 +2,31 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-30 — A room says that something changed about once a second, and one small read for each is enough
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, `/rooms` with two rooms, the calls counted in the flight recording. While a member waited for
+an approval, 15 seconds cost 15 `groups.state` and nothing else. With the page closed, 15 messages and their turns cost no
+call at all. A room of 620 events was read up to its first message with 20 calls of `groups.log`, the ones for new events included, and
+each of its 520 numbered messages was on the screen.
+
+**Rule.** Read for a change and only what is on the screen; put the changes that come during a read into one more read.
+
+## 2026-12-30 — After a kill, a room first claims that its member still answers
+
+**Evidence.** The same lab, the gateway killed with SIGKILL while a member answered, and started again. For some seconds
+`groups.state` had the member as `running`. Then the turn was `indeterminate` and the room blocked, for about a minute. Then the turn was
+`deferred`, the log had `turn.deferred` with `member_unavailable`, and the room went on. The log had nothing about the turn before that.
+
+**Rule.** Show what Hermes says at each moment, and don't call a turn lost before Hermes does. The log alone can't tell a stuck room.
+
+## 2026-12-30 — A member of a room has up to three names
+
+**Evidence.** The same lab, rooms whose members were made with a handle and without `display_name`. In the state of the room the member was `h1`; the
+actor of its message in the log had only `profile: two`, because Hermes writes `display_name` there only where the room has one. The first
+version of the page said "h1 needs your approval" above a message of "two".
+
+**Rule.** Take the name of a member from the list of members by its id, everywhere. Use the name in an event only for somebody who has left.
+
 ## 2026-12-29 — An open session chooses from the old list, and Hermes routes by the new one
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a session that began with named routes. After the way was changed to `default`, its next

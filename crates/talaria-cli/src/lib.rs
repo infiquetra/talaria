@@ -25,6 +25,7 @@ pub mod print;
 pub mod profiles_cmd;
 pub mod providers_wiring;
 pub mod remote;
+mod rooms_wiring;
 pub mod run;
 pub mod setup_cmd;
 pub mod startup_config;
