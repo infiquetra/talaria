@@ -1,7 +1,10 @@
 //! Mirrors of the model-role replies. The application converts them.
 
+use std::fmt;
+
 use serde_json::{Map, Value};
 
+use super::{RoutingPart, RoutingSave, RoutingView};
 use crate::models::Effort;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +75,7 @@ pub struct MoaConfigView {
     pub privacy_filter: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RawRoles {
     pub fallback_providers: Vec<Value>,
     pub fallback_model: Vec<Value>,
@@ -155,7 +158,7 @@ pub enum RoleRoute {
     Partial { provider: String, model: String },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct FallbackEntry {
     pub provider: String,
     pub model: String,
@@ -170,7 +173,7 @@ pub enum ChainMode {
     Own(Vec<FallbackEntry>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SubagentRoles {
     pub route: RoleRoute,
     pub effort: Option<Effort>,
@@ -200,6 +203,7 @@ pub enum Read {
     Auxiliary,
     Moa,
     Raw,
+    Routing,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -209,6 +213,9 @@ pub enum Loaded {
     Auxiliary(AuxView),
     Moa(MoaConfigView),
     Raw(RawRoles),
+    Routing(Box<RoutingView>),
+    /// The configuration came, and the ways of sub-agents did not.
+    NoRouting(RolesError),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +225,7 @@ pub enum ApplyStep {
     Helper { task: String },
     Fallbacks,
     Subagents,
+    Routing(RoutingPart),
     Moa,
 }
 
@@ -309,7 +317,7 @@ pub enum RolesInput {
 }
 
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum RolesEffect {
     LoadAll,
     Load {
@@ -330,10 +338,119 @@ pub enum RolesEffect {
         patch: Value,
     },
     SaveMoa(MoaConfigView),
+    SaveRouting(Box<RoutingSave>),
     ReadBack {
         section: Section,
     },
+    /// Close the page and show the plugins.
+    OpenPlugins,
     Close,
+}
+
+/// The names of the fields and nothing they hold: a value can be a key.
+struct Names<'a>(&'a Value);
+
+impl fmt::Debug for Names<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Value::Object(map) => f
+                .debug_map()
+                .entries(map.iter().map(|(name, value)| (name, Names(value))))
+                .finish(),
+            Value::Array(items) => f.debug_list().entries(items.iter().map(Names)).finish(),
+            Value::Null => f.write_str("null"),
+            _ => f.write_str("[set]"),
+        }
+    }
+}
+
+struct NamesOf<'a>(&'a Map<String, Value>);
+
+impl fmt::Debug for NamesOf<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.iter().map(|(name, value)| (name, Names(value))))
+            .finish()
+    }
+}
+
+struct NamesIn<'a>(&'a [Value]);
+
+impl fmt::Debug for NamesIn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.iter().map(Names)).finish()
+    }
+}
+
+impl fmt::Debug for RawRoles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawRoles")
+            .field("fallback_providers", &NamesIn(&self.fallback_providers))
+            .field("fallback_model", &NamesIn(&self.fallback_model))
+            .field("delegation", &NamesOf(&self.delegation))
+            .field("model_context_length", &self.model_context_length)
+            .field("agent_reasoning_effort", &self.agent_reasoning_effort)
+            .field("has_moa_presets", &self.has_moa_presets)
+            .finish()
+    }
+}
+
+impl fmt::Debug for FallbackEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FallbackEntry")
+            .field("provider", &self.provider)
+            .field("model", &self.model)
+            .field("was_string", &self.was_string)
+            .field("extra", &NamesOf(&self.extra))
+            .finish()
+    }
+}
+
+impl fmt::Debug for SubagentRoles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubagentRoles")
+            .field("route", &self.route)
+            .field("effort", &self.effort)
+            .field("chain", &self.chain)
+            .field("has_endpoint", &self.direct_endpoint.is_some())
+            .field("endpoint_keys", &NamesOf(&self.endpoint_keys))
+            .finish()
+    }
+}
+
+impl fmt::Debug for RolesEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LoadAll => f.write_str("LoadAll"),
+            Self::Load { read } => f.debug_struct("Load").field("read", read).finish(),
+            Self::LoadCatalog { refresh } => f
+                .debug_struct("LoadCatalog")
+                .field("refresh", refresh)
+                .finish(),
+            Self::FetchFresh { section } => f
+                .debug_struct("FetchFresh")
+                .field("section", section)
+                .finish(),
+            Self::Assign { step, assignment } => f
+                .debug_struct("Assign")
+                .field("step", step)
+                .field("assignment", assignment)
+                .finish(),
+            Self::PutConfig { step, patch } => f
+                .debug_struct("PutConfig")
+                .field("step", step)
+                .field("patch", &Names(patch))
+                .finish(),
+            Self::SaveMoa(config) => f.debug_tuple("SaveMoa").field(config).finish(),
+            Self::SaveRouting(save) => f.debug_tuple("SaveRouting").field(save).finish(),
+            Self::ReadBack { section } => f
+                .debug_struct("ReadBack")
+                .field("section", section)
+                .finish(),
+            Self::OpenPlugins => f.write_str("OpenPlugins"),
+            Self::Close => f.write_str("Close"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +498,14 @@ pub struct RoutePickerView {
     /// Every row, not only the ones that fit.
     pub rows: Vec<RowView>,
     pub status: Option<String>,
+}
+
+impl RowView {
+    /// A sentence ends in a line break. It wraps where it is drawn, and no key acts on it.
+    #[must_use]
+    pub fn prose(&self) -> Option<&str> {
+        self.text.strip_suffix('\n')
+    }
 }
 
 impl RoutePickerView {

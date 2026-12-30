@@ -15,6 +15,9 @@ use super::{
 };
 use crate::models::Effort;
 
+/// The most characters of a sentence for the agent.
+const SENTENCE: usize = 400;
+
 impl ModelRolesState {
     pub(super) fn on_key(&mut self, key: RolesKey) -> Vec<RolesEffect> {
         if !matches!(self.link, Link::Connected) {
@@ -87,6 +90,11 @@ impl ModelRolesState {
     // ----- the page -----
 
     fn browse_key(&mut self, key: &RolesKey) -> Vec<RolesEffect> {
+        if self.section == Section::Subagents
+            && let Some(effects) = self.routing_key(&self.current_kind(), key)
+        {
+            return effects;
+        }
         match key {
             RolesKey::Section(section) => self.switch_section(*section),
             RolesKey::NextSection | RolesKey::PrevSection => {
@@ -259,12 +267,18 @@ impl ModelRolesState {
             Kind::MoaAggregatorTemperature => {
                 self.open_input(InputTarget::AggregatorTemperature, String::new());
             }
-            Kind::None => {}
+            Kind::None
+            | Kind::WayBack
+            | Kind::Way
+            | Kind::AddRoute
+            | Kind::AddProfile
+            | Kind::Plugins
+            | Kind::Route(..) => {}
         }
         Vec::new()
     }
 
-    fn open_picker(&mut self, target: PickTarget, escape_disables_chain: bool) {
+    pub(super) fn open_picker(&mut self, target: PickTarget, escape_disables_chain: bool) {
         self.mode = Mode::Picker(PickerMode {
             target,
             step: PickerStep::Providers,
@@ -276,7 +290,7 @@ impl ModelRolesState {
         });
     }
 
-    fn open_input(&mut self, target: InputTarget, value: String) {
+    pub(super) fn open_input(&mut self, target: InputTarget, value: String) {
         self.mode = Mode::Input(InputMode {
             target,
             value,
@@ -284,7 +298,11 @@ impl ModelRolesState {
         });
     }
 
-    fn open_effort_choice(&mut self, target: ChoiceTarget, current: Option<Option<Effort>>) {
+    pub(super) fn open_effort_choice(
+        &mut self,
+        target: ChoiceTarget,
+        current: Option<Option<Effort>>,
+    ) {
         let selected = match current {
             Some(Some(level)) => text::EFFORT_CHOICES
                 .iter()
@@ -652,10 +670,20 @@ impl ModelRolesState {
                     self.notice = vec![text::NO_CHANGES.to_owned()];
                     return self.run_then(review.then);
                 }
+                let section = review.section;
                 let write = review.fresh;
+                // A list replaces the whole list, so it is read once more right before.
+                let looks_again = write && section == Section::Subagents && self.routing_pending();
+                if looks_again && review.go {
+                    self.mode = Mode::Review(review);
+                    return Vec::new();
+                }
                 review.go = true;
+                review.fresh = write && !looks_again;
                 self.mode = Mode::Review(review);
-                if write {
+                if looks_again {
+                    vec![RolesEffect::FetchFresh { section }]
+                } else if write {
                     self.begin_write()
                 } else {
                     Vec::new()
@@ -663,6 +691,16 @@ impl ModelRolesState {
             }
             RolesKey::Escape => Vec::new(),
             _ => {
+                let last = self.diff_lines(review.section).len().saturating_sub(1);
+                review.scroll = match key {
+                    RolesKey::Up => review.scroll.saturating_sub(1),
+                    RolesKey::Down => (review.scroll + 1).min(last),
+                    RolesKey::Home => 0,
+                    RolesKey::End => last,
+                    RolesKey::PageUp => review.scroll.saturating_sub(PAGE),
+                    RolesKey::PageDown => (review.scroll + PAGE).min(last),
+                    _ => review.scroll,
+                };
                 self.mode = Mode::Review(review);
                 Vec::new()
             }
@@ -674,7 +712,12 @@ impl ModelRolesState {
     fn input_key(&mut self, mut input: InputMode, key: &RolesKey) -> Vec<RolesEffect> {
         match key {
             RolesKey::Char(ch) => {
-                if !ch.is_control() && input.value.chars().count() < 64 {
+                let most = if matches!(input.target, InputTarget::Sentence(..)) {
+                    SENTENCE
+                } else {
+                    64
+                };
+                if !ch.is_control() && input.value.chars().count() < most {
                     input.value.push(*ch);
                 }
                 input.error = None;
@@ -683,7 +726,10 @@ impl ModelRolesState {
                 input.value.pop();
                 input.error = None;
             }
-            RolesKey::Escape => return Vec::new(),
+            RolesKey::Escape => {
+                self.edits.routing.draft = None;
+                return Vec::new();
+            }
             RolesKey::Enter => match self.submit_input(&input) {
                 Ok(()) => return Vec::new(),
                 Err(message) => input.error = Some(message),
@@ -696,7 +742,9 @@ impl ModelRolesState {
 
     fn submit_input(&mut self, input: &InputMode) -> Result<(), String> {
         let value = input.value.trim();
-        match input.target {
+        match &input.target {
+            InputTarget::RouteName(at) => self.route_named(at.as_ref(), value)?,
+            InputTarget::Sentence(list, at) => self.sentence_given(*list, at.as_ref(), value)?,
             InputTarget::Context => {
                 let number = if value.is_empty() {
                     0
@@ -807,6 +855,12 @@ impl ModelRolesState {
                 let wire = level.map(|level| level.as_wire().to_owned());
                 self.edit_selected_preset(|preset| preset.aggregator.reasoning_effort = wire);
             }
+            ChoiceTarget::Way(_)
+            | ChoiceTarget::Profile
+            | ChoiceTarget::Route(..)
+            | ChoiceTarget::RouteEffort(_) => {
+                self.routing_choice(&choice.target, choice.selected, word);
+            }
             ChoiceTarget::Fanout => match choice.selected {
                 0 => self.edit_selected_preset(|preset| preset.fanout = "user_turn".to_owned()),
                 1 => self.edit_selected_preset(|preset| preset.fanout = "per_iteration".to_owned()),
@@ -837,6 +891,7 @@ impl ModelRolesState {
                 self.back_to_providers(&mut picker);
             }
             RolesKey::Escape => {
+                self.edits.routing.draft = None;
                 if picker.escape_disables_chain {
                     self.sub_edit().chain = ChainMode::Disabled;
                 }
@@ -931,6 +986,9 @@ impl ModelRolesState {
         api_url: String,
     ) {
         match target {
+            PickTarget::Route(_) | PickTarget::NewRoute => {
+                self.route_picked(target, provider, model);
+            }
             PickTarget::Main => {
                 if self.main_route().as_ref() == Some(&(provider.clone(), model.clone())) {
                     self.edits.main_route = None;

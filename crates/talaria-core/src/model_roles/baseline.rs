@@ -117,17 +117,29 @@ impl ModelRolesState {
                 .fallbacks
                 .as_ref()
                 .is_some_and(|work| !same_chain(work, &self.fallback_base())),
-            Section::Subagents => self
-                .edits
-                .subagents
-                .as_ref()
-                .is_some_and(|work| !same_roles(work, &self.sub_base())),
+            Section::Subagents => self.one_route_pending() || self.routing_pending(),
             Section::Moa => self
                 .edits
                 .moa
                 .as_ref()
                 .is_some_and(|work| Some(work) != self.moa.value()),
         }
+    }
+
+    pub(super) fn one_route_pending(&self) -> bool {
+        self.edits
+            .subagents
+            .as_ref()
+            .is_some_and(|work| !same_roles(work, &self.sub_base()))
+    }
+
+    /// The one route has something to save: a change, or entries that Hermes ignores until then.
+    pub(super) fn one_route_changes(&self) -> bool {
+        self.one_route_pending()
+            || match self.sub_work().chain {
+                ChainMode::Own(entries) => entries.iter().any(|entry| entry.was_string),
+                _ => false,
+            }
     }
 
     pub(super) fn pending_section(&self) -> Option<Section> {
@@ -140,10 +152,7 @@ impl ModelRolesState {
         self.pending(section)
             || match section {
                 Section::Fallbacks => self.fallback_work().iter().any(|entry| entry.was_string),
-                Section::Subagents => match self.sub_work().chain {
-                    ChainMode::Own(entries) => entries.iter().any(|entry| entry.was_string),
-                    _ => false,
-                },
+                Section::Subagents => self.one_route_changes(),
                 Section::Moa => self.first_save(),
                 _ => false,
             }

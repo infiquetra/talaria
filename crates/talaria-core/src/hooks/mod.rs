@@ -20,6 +20,9 @@ pub use text::{Part, Shown, event_text, has_reference, seconds, trimmed, visible
 /// Said of a hook for which Hermes finds no executable file.
 pub const NO_FILE: &str =
     "Hermes finds no executable file for it. A command like `touch FILE` can run all the same.";
+/// Said below a list in which Hermes finds no executable file for a hook.
+pub const NO_FILE_IN_LIST: &str =
+    "Without an executable file: a command like `touch FILE` can run all the same.";
 /// What the page does not show.
 pub const NOT_SHOWN: &str =
     "Not shown here: hooks of plugins, and hooks.outbound in the configuration.";

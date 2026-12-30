@@ -42,6 +42,8 @@ mod control_query;
 mod control_verbs;
 #[path = "integration/cron_api.rs"]
 mod cron_api;
+#[path = "integration/delegation_rest.rs"]
+mod delegation_rest;
 #[path = "integration/fixture_scan.rs"]
 mod fixture_scan;
 #[path = "integration/fixtures_replay.rs"]

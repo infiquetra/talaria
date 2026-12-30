@@ -279,6 +279,8 @@ mod model_roles_fallbacks;
 mod model_roles_helpers;
 #[path = "integration/model_roles_moa.rs"]
 mod model_roles_moa;
+#[path = "integration/model_roles_routing.rs"]
+mod model_roles_routing;
 #[path = "integration/model_roles_state.rs"]
 mod model_roles_state;
 #[path = "integration/model_roles_subagents.rs"]

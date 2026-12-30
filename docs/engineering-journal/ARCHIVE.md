@@ -14,8 +14,18 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [the older part of a session](DECISIONS.md#older-history-is-put-in-only-where-both-parts-are-known-to-meet), for
 [what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
+[the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
 [panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
+
+### The prompt of a turn that began in the moment of the attach
+
+A snapshot whose started row has no stored message now shows that prompt above the answer. A stored message says by the ids of its
+submissions which prompts it was made of. One without an id counts as the same prompt when it is the newest and has the same words.
+
+### The keys below the list of runs
+
+The list of all runs names the bound keys, as the view of one run does, and now also the key that opens the results.
 
 ### I-058. Open a session in a new Zellij pane
 
@@ -172,6 +182,14 @@ warning when the commands of the session can't reach the worktree. Isolation ins
 
 [`/instructions`](../terminal-ui.md#instruction-files) lists them with what Hermes did with each, and Enter opens one. `/context` names the
 command. The entry said nothing about recordings: they held the full path of each file, and no longer do.
+
+### I-071. Models of delegated tasks
+
+[The section Subagents of `/models`](../model-roles.md#which-way-gives-a-sub-agent-its-model) says which way gives a sub-agent its model and
+whether it can run here, and edits named routes and profiles.
+[What is kept of a route, and what never moves on](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show).
+The entry named one plugin. The routes of the dashboard also have the way of the profiles, and both are there. Tried with a stand-in for the
+plugin, not with `advanced-delegation` itself. Keys of a route and the order of its fallbacks are not edited.
 
 ## Outcomes of 2026-12-28
 

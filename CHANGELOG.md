@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Give sub-agents different models by name](docs/model-roles.md#which-way-gives-a-sub-agent-its-model), in the section Subagents of `/models`. It says which way is in force and whether it can run here, and you add, change and remove named routes or choose profiles, each with a sentence that tells the agent when to use it. A save keeps what the page does not show, such as a key or fallbacks, and the review names it. A key never goes to another provider. Named routes need a plugin of Hermes.
 - [Open a session in a new Zellij pane](docs/terminal-ui.md#zellij) with O in `/fleet` and `/agents`, as in Herdr and tmux. `[panes] multiplexer = "zellij"` chooses it when Zellij runs inside one of them. Needs Zellij 0.46 or newer. The guide lists the keys that Zellij keeps for itself, and two ways out.
 - [See what finished while Talaria was closed](docs/terminal-ui.md#what-finished-while-talaria-was-closed). One line at the start says how many sessions finished since you closed it, and how many of them are in this folder. `/resume` marks them with `✓` and "finished", and `/fleet` says Done or Failed with the time from Hermes, until you open them. No bell, and no line when there is nothing.
 - [One line for several calls of the same tool of a tool server](docs/terminal-ui.md#several-calls-of-one-tool-of-a-tool-server), such as `Lab · echo · 12 calls`, instead of twelve lines. A call that failed, was stopped or carries a note about an approval keeps its own line. The transcript view still has every call. `[ui] fold_repeated_calls = false` turns it off.
@@ -93,6 +94,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- When you open a session just as a queued prompt starts to run, that prompt now stands above its answer. Before, the answer could stand there alone.
+- The list of all workflow runs names the keys that you bound, and the key that opens the results of a run.
 - After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.
 - When no pane could be opened, the notice shows the whole command to copy, also in a narrow window, and in tmux and Herdr too.
 - A pane that O opens starts in the folder of its session, not in the one that Talaria was started in. For a session on a remote gateway it goes to that gateway.

@@ -4,7 +4,9 @@
 use ratatui::{Terminal, backend::TestBackend, style::Style};
 use talaria_core::hivecode::authoring::{AuthoringProgress, AuthoringStage};
 use talaria_tui::live::LiveSection;
-use talaria_tui::theme::Motion;
+use talaria_tui::theme::{
+    ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, ThemeInputs, resolve,
+};
 use talaria_tui::workflow_view::{
     AuthoringDock, RunClock, WorkflowAgentDock, WorkflowDock, WorkflowTheme, WorkflowView,
 };
@@ -298,7 +300,7 @@ fn empty_picker_says_how_runs_start_and_lists_keys() {
         "Turn Hyper on with /hyper on.",
         "With Hyper on, a plain prompt goes to the talaria-workflows skill,",
         "and the agent proposes a workflow and asks before starting it.",
-        "esc close",
+        "Esc close",
     ] {
         assert!(screen.contains(phrase), "{phrase:?}:\n{screen}");
     }
@@ -306,6 +308,72 @@ fn empty_picker_says_how_runs_start_and_lists_keys() {
         !screen.contains("Runs start when"),
         "a prompt does not start a run by itself:\n{screen}"
     );
+}
+
+/// The last row inside the list of all runs, for a person with these keys.
+fn list_hints(runs: usize, bound: &[(&str, &[&str])]) -> String {
+    let directory = tempfile::tempdir().unwrap();
+    for run in 0..runs {
+        let folder = directory.path().join(format!("run-{run}"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("run.lock"), "").unwrap();
+    }
+    let picker = talaria_workflow::runner::ProgressPicker::load(directory.path());
+    assert_eq!(picker.rows().len(), runs);
+    let bound = bound.iter().map(|(name, keys)| {
+        let keys = keys.iter().map(|key| (*key).to_owned()).collect();
+        ((*name).to_owned(), keys)
+    });
+    let (keys, _) = talaria_tui::keys::KeyMap::from_entries(&bound.collect());
+    let area = ratatui::layout::Rect::new(0, 0, 70, 8);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    let theme = resolve(&ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: true,
+        polarity: (Polarity::Dark, PolaritySource::Default),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: Default::default(),
+    });
+    WorkflowView::render_picker_themed(
+        area,
+        &mut buffer,
+        &picker,
+        &WorkflowTheme::default(),
+        &theme.views,
+        &keys,
+    );
+    let row = area.bottom() - 2;
+    let row: String = (0..area.width).map(|x| buffer[(x, row)].symbol()).collect();
+    row.trim_matches(['│', '┃', ' ']).to_owned()
+}
+
+#[test]
+fn the_list_of_runs_names_the_keys_that_are_bound() {
+    assert_eq!(
+        list_hints(2, &[]),
+        "↑↓ select · Enter open · l results · Esc close"
+    );
+    assert_eq!(
+        list_hints(
+            2,
+            &[
+                ("workflow_down", &["n"]),
+                ("workflow_up", &["alt+p"]),
+                ("workflow_open", &["o"]),
+                ("workflow_results", &[]),
+                ("workflow_close", &["x"]),
+            ]
+        ),
+        "Alt+P/n select · o open · x close"
+    );
+}
+
+#[test]
+fn the_empty_list_of_runs_names_only_the_key_that_closes_it() {
+    assert_eq!(list_hints(0, &[("workflow_close", &["x"])]), "x close");
+    assert_eq!(list_hints(0, &[("workflow_close", &[])]), "");
 }
 
 #[test]

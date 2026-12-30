@@ -679,6 +679,7 @@ mod view_hooks {
                 picker,
                 &self.workflow_theme(),
                 &self.theme.views,
+                &crate::keys::KeyMap::defaults(),
             );
             self.theme
                 .views

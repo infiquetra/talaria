@@ -25,7 +25,7 @@ pub async fn read(rest: &RestClient, profile: &str) -> Result<HookList, String> 
     // Only a word above the list depends on it, so a failure is told there.
     let accepts_all = hooks_api::accepts_all(rest, profile).await.ok().flatten();
     let hooks = wire.hooks.into_iter().map(|hook| Hook {
-        summary: Command::new(&visible(&hide_secrets(&hook.command)).text),
+        summary: Command::new(&visible(&summary(&hook.command)).text),
         command: Command::new(&hook.command),
         event: hook.event,
         matcher: hook.matcher.filter(|matcher| !matcher.is_empty()),
@@ -38,6 +38,20 @@ pub async fn read(rest: &RestClient, profile: &str) -> Result<HookList, String> 
         events: wire.valid_events,
         accepts_all,
     })
+}
+
+/// A command for the list. One that seems to hold a key is told by the name of its program alone.
+fn summary(command: &str) -> String {
+    let shown = hide_secrets(command);
+    if shown == command {
+        return shown;
+    }
+    let program = command.split_whitespace().next().unwrap_or_default();
+    // A value can stand before the program, as in `KEY=… program`.
+    if program.contains('=') || hide_secrets(program) != program {
+        return shown;
+    }
+    format!("{program} [the rest is hidden: it looks like a key]")
 }
 
 /// Do what a question was about, if the list is still the one that it told of, and read the list

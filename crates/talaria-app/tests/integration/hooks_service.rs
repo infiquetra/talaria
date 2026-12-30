@@ -97,11 +97,23 @@ async fn methods(mock: &MockRest) -> Vec<String> {
 #[tokio::test]
 async fn the_list_hides_a_key_and_keeps_the_exact_command() {
     let command = format!("curl -H 'x-api-key: {KEY}' http://localhost");
-    let (_mock, rest, _) = hermes(vec![row("post_tool_call", &command, true)], 200).await;
+    let at_front = format!("API_KEY={KEY} notify");
+    let rows = [&command, &at_front, KEY, "notify --quiet"];
+    let rows = rows.map(|command| row("post_tool_call", command, true));
+    let (_mock, rest, _) = hermes(rows.to_vec(), 200).await;
     let list = read(&rest, "work").await.unwrap();
     assert_eq!(list.accepts_all, Some(false));
     assert_eq!(list.hooks[0].command.text(), command);
-    assert!(!list.hooks[0].summary.text().contains(KEY));
+    let summaries: Vec<_> = list.hooks.iter().map(|hook| hook.summary.text()).collect();
+    assert_eq!(
+        summaries,
+        [
+            "curl [the rest is hidden: it looks like a key]",
+            "[hidden: looked like a credential]",
+            "[hidden: looked like a credential]",
+            "notify --quiet",
+        ]
+    );
 }
 
 #[tokio::test]

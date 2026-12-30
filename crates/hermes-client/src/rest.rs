@@ -605,6 +605,8 @@ fn flight_route(path: &str) -> (&'static str, bool) {
                 ("/api/skills/", "/api/skills/*"),
                 ("/api/cron/", "/api/cron/*"),
                 ("/api/webhooks/", "/api/webhooks/*"),
+                // Named routes of sub-agents can hold a key: the route, never the body.
+                ("/api/delegation/", "/api/delegation/*"),
             ]
             .iter()
             .find(|(prefix, _)| route.starts_with(prefix))
@@ -786,6 +788,16 @@ mod tests {
             assert_eq!(
                 flight_route(&format!("/api/tools/toolsets/web/{route}")),
                 ("/[redacted]", false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_route_of_a_sub_agent_never_leaves_its_body() {
+        for route in ["routing", "backend", "backends/model_map"] {
+            assert_eq!(
+                flight_route(&format!("/api/delegation/{route}")),
+                ("/api/delegation/*", false)
             );
         }
     }

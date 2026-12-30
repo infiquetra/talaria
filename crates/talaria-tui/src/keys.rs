@@ -425,14 +425,14 @@ fn screen_description(name: &str) -> &'static str {
         "model_roles_effort" => "Set the reasoning effort of the selected role.",
         "model_roles_context" => "Set the main model's context-window override.",
         "model_roles_inherit" => "Set the selected helper or subagent setting back to inherit.",
-        "model_roles_add" => "Add a fallback, subagent fallback, preset or reference.",
-        "model_roles_remove" => "Remove the selected fallback, preset or reference.",
+        "model_roles_add" => "Add a fallback, named route, profile, preset or reference.",
+        "model_roles_remove" => "Remove the selected fallback, named route, preset or reference.",
         "model_roles_move_up" => "Move the selected fallback entry up the chain.",
         "model_roles_move_down" => "Move the selected fallback entry down the chain.",
         "model_roles_toggle" => {
             "Turn the selected Mixture of Agents preset or reference on or off."
         }
-        "model_roles_make_default" => "Make the selected Mixture of Agents preset the default.",
+        "model_roles_make_default" => "Make the selected preset or named route the default.",
         "model_roles_chain_mode" => {
             "Cycle the subagents' fallback mode: inherit, none or own chain."
         }

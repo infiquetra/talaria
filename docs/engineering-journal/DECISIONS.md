@@ -27,6 +27,33 @@ choose. It never says that a webhook works: nothing Hermes tells proves it.
 **Left out.** Making a webhook, because Hermes answers with its secret. The switch of the whole webhook part by `/api/webhooks/enable`,
 because it restarts the gateway; the row in `/messaging` does it. The webhooks of `config.yaml`, because no route lists them.
 
+### A key stays with the provider it was stored for, and the review names what the page does not show
+
+A save of named routes replaces the whole list in Hermes, and a route holds more than the page shows. Hermes shortens the key of a route in
+`GET /api/delegation/routing`, but `GET /api/config` has it in plain text.
+
+**Decision.**
+
+1. **What was read goes back.** Every route is sent as it was read, with only the fields that the person changed replaced. That holds for
+   fields that Talaria has never heard of. The old name goes along (`original_name`), so Hermes finds the key of a renamed route.
+2. **The review names the rest.** For a changed route it lists what stays, such as "its key, 1 fallback". Otherwise a person who changes a
+   name has to guess whether the key is still there. It also names what Hermes itself will drop.
+3. **Another provider gets no key and no address.** Hermes would send the stored key to the new provider. The page leaves out the
+   key, the address, and every field that can hold one of them: request settings, a protocol, and any field with an address in it or with a name
+   like a key. The review says so with the name of the old provider. Fallbacks and instructions stay: a fallback has a provider of its own.
+4. **A key that is a variable moves as the variable.** Hermes finds `${NAME}` again by the name of the route. For a renamed one it would write
+   the value into `config.yaml`, so Talaria sends the variable itself. LEARNINGS.md has the measurement.
+5. **Three looks.** One when the page opens, one when the review opens, and one directly before the write. The lists are compared
+   whole. After a lost answer Talaria looks again and says one of three things: saved, not saved, or something else.
+6. **The plain key goes no further than the decoder.** `config_without_routes` takes the routes out of the configuration before anything else
+   gets it, and keeps names of fields and of variables. The types that hold values print only the names of their fields.
+
+**Limits.** Hermes has no version of the list. A change between the last look and the write is lost, and a new key with the same shortened form
+isn't noticed. Hermes drops unknown keys beside the list and in entries of profiles.
+
+**Not chosen.** *Asking what to do with the key at a change of provider*: there is no case in which the old key is right. *A switch to
+named routes without a route*: Hermes takes it, and then the agent has nothing to choose from.
+
 ### A hook is allowed only by a person who has seen its whole command
 
 **Decision.** An allowed shell hook runs unasked from then on with the rights of the person. The question in `/hooks` is built for that:
@@ -594,9 +621,10 @@ lost sight of the other: a new size stayed unseen, or a key waited for the next 
 1. The program is built with the library's other reader, the feature `use-dev-tty`. It asks again for what it has not read, so neither
    waits. It reads the same terminal, and brings in one small crate that the tests had already.
 2. Each time the reader of keys wakes, it asks the system for the size, which is one call. If that is not the size it saw last, it sends the
-   change itself, and drops the report of the library that can follow, so a change is handled once. This is for a change that brings no
-   signal, such as one while a shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the
-   first look afterwards finds the new size. A size that can't be read changes nothing.
+   change itself. The library can report the same change a moment later. For one second as many of its reports are dropped as there were
+   changes, so each is handled once, also when two come close together. This is for a change that brings no signal, such as one while a
+   shell of its own job has the terminal. While an editor or a shell has it nothing is read, as before, and the first look afterwards finds
+   the new size. A size that can't be read changes nothing.
 3. The wait of 25 milliseconds is ours, on standard input. The library is asked only when something is there to read, for a few looks after
    each of its events, because it can hold more of them, and four times a second for a signal without a new size, with which a terminal asks
    to be drawn again. Left to wait itself, that reader goes round without sleeping for the last part of a millisecond of every wait,
