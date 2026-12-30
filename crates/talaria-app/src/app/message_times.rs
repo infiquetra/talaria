@@ -34,9 +34,13 @@ mod tests {
     use serde_json::{Value, json};
     use talaria_core::session::{Cell, SessionState};
 
-    /// A recent time in seconds: stored times that have not come yet are left out.
+    /// A recent time in seconds: stored times that have not come yet are left out. The clock is
+    /// read once, because a second can pass between two uses in one test.
     fn base() -> i64 {
-        (super::latest_stored_ms() - super::AHEAD_MS) / 1000 - 100_000
+        static BASE: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| {
+            (super::latest_stored_ms() - super::AHEAD_MS) / 1000 - 100_000
+        });
+        *BASE
     }
 
     fn snapshot(id: &str, rows: Value, sequence: u64) -> Value {
