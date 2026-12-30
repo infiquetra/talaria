@@ -2,10 +2,11 @@
 
 use serde_json::Value;
 
+use super::routing::{List, RoutingEdits, RoutingRun, RowRef};
 use super::{
     Assignment, AuxView, FallbackEntry, Loaded, MoaConfigView, PickerStep, RawRoles, Read,
-    RolesEffect, RolesError, RolesInfo, RolesInput, RolesView, RouteCatalog, Section, StaleSlot,
-    SubagentRoles,
+    RolesEffect, RolesError, RolesInfo, RolesInput, RolesView, RouteCatalog, RoutingView, Section,
+    StaleSlot, SubagentRoles,
 };
 use crate::models::Effort;
 
@@ -113,6 +114,7 @@ pub(super) struct Edits {
     pub helpers: Vec<HelperEdit>,
     pub fallbacks: Option<Vec<FallbackEntry>>,
     pub subagents: Option<SubagentRoles>,
+    pub routing: Box<RoutingEdits>,
     pub moa: Option<MoaConfigView>,
 }
 
@@ -122,6 +124,8 @@ pub(super) enum Then {
     Nothing,
     Section(Section),
     Reload,
+    /// Leave for the plugins.
+    Plugins,
     Close,
 }
 
@@ -139,6 +143,8 @@ pub(super) struct ReviewMode {
     pub then: Then,
     pub fresh: bool,
     pub go: bool,
+    /// How many of its lines are above the first one shown.
+    pub scroll: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +154,8 @@ pub(super) enum PickTarget {
     Helper(String),
     SubRoute,
     SubChain(Option<usize>),
+    Route(RowRef),
+    NewRoute,
     MoaReference(usize),
     MoaAggregator,
 }
@@ -173,6 +181,10 @@ pub(super) enum InputTarget {
     Timeout,
     ReferenceTemperature,
     AggregatorTemperature,
+    /// The name of a route, or of a new one.
+    RouteName(Option<RowRef>),
+    /// When the agent is to use a route or a profile, or a new one.
+    Sentence(List, Option<RowRef>),
 }
 
 #[derive(Clone, Debug)]
@@ -190,6 +202,12 @@ pub(super) enum ChoiceTarget {
     ReferenceEffort(usize),
     AggregatorEffort,
     Fanout,
+    /// The ways that are offered, by the names Hermes gives them.
+    Way(Vec<String>),
+    Profile,
+    /// What to change of a route.
+    Route(List, RowRef),
+    RouteEffort(RowRef),
 }
 
 #[derive(Clone, Debug)]
@@ -239,6 +257,7 @@ pub(super) struct Run {
     pub jobs: Vec<Job>,
     pub stale: Vec<StaleSlot>,
     pub failed: bool,
+    pub routing: Option<Box<RoutingRun>>,
 }
 
 impl Run {
@@ -253,6 +272,7 @@ impl Run {
             jobs: Vec::new(),
             stale: Vec::new(),
             failed: false,
+            routing: None,
         }
     }
 }
@@ -267,6 +287,8 @@ pub struct ModelRolesState {
     pub(super) aux: Load<AuxView>,
     pub(super) moa: Load<MoaConfigView>,
     pub(super) raw: Load<RawRoles>,
+    /// Which way gives a sub-agent its model. An older gateway has no answer to that.
+    pub(super) routing: Load<Box<RoutingView>>,
     pub(super) catalog: CatalogState,
     pub(super) cursor: [usize; 5],
     pub(super) scroll: [usize; 5],
@@ -294,6 +316,7 @@ impl ModelRolesState {
             aux: Load::Pending,
             moa: Load::Pending,
             raw: Load::Pending,
+            routing: Load::Pending,
             catalog: CatalogState::Pending,
             cursor: [0; 5],
             scroll: [0; 5],
@@ -312,6 +335,7 @@ impl ModelRolesState {
     }
 
     pub fn update(&mut self, input: RolesInput) -> Vec<RolesEffect> {
+        let place = (!matches!(input, RolesInput::Key(_))).then(|| self.place_in_subagents());
         let effects = match input {
             RolesInput::NotConnected => {
                 self.link = Link::NotConnected;
@@ -362,8 +386,44 @@ impl ModelRolesState {
                 self.on_read_back_failed(section, &error)
             }
         };
+        if let Some(place) = place {
+            self.back_to(place);
+        }
         self.settle();
         effects
+    }
+
+    /// Where a person stands in the section Subagents who has not moved yet: on the one route for
+    /// all while it is in force, so its keys work at once, and else on the first row.
+    fn home_in_subagents(&self, items: &[super::items::Item]) -> Option<usize> {
+        let one = self
+            .routing
+            .value()
+            .is_none_or(|routing| routing.way == super::routing::ONE_ROUTE);
+        items
+            .iter()
+            .position(|item| one && item.kind == super::items::Kind::SubRoute)
+            .or_else(|| items.iter().position(super::items::Item::selectable))
+    }
+
+    /// The row under the cursor of the section Subagents, whose rows change with each answer.
+    /// `None` where a person stands who has not moved yet.
+    fn place_in_subagents(&self) -> Option<super::items::Kind> {
+        let items = self.items(Section::Subagents);
+        let cursor = self.cursor[index_of(Section::Subagents)];
+        let here = items.get(cursor).filter(|item| item.selectable())?;
+        (self.home_in_subagents(&items) != Some(cursor)).then(|| here.kind.clone())
+    }
+
+    fn back_to(&mut self, place: Option<super::items::Kind>) {
+        let items = self.items(Section::Subagents);
+        let row = match place {
+            Some(kind) => items.iter().position(|item| item.kind == kind),
+            None => self.home_in_subagents(&items),
+        };
+        if let Some(row) = row {
+            self.cursor[index_of(Section::Subagents)] = row;
+        }
     }
 
     pub fn view(&self) -> RolesView {
@@ -396,15 +456,18 @@ impl ModelRolesState {
                 }
                 self.raw = Load::Ready(raw);
             }
+            Loaded::Routing(routing) => self.routing = Load::Ready(routing),
+            Loaded::NoRouting(error) => self.on_load_failed(Read::Routing, &error),
         }
     }
 
-    fn on_load_failed(&mut self, read: Read, error: &RolesError) {
+    pub(super) fn on_load_failed(&mut self, read: Read, error: &RolesError) {
         let route = match read {
             Read::Info => "model information",
             Read::Auxiliary => "helper models",
             Read::Moa => "Mixture of Agents settings",
             Read::Raw => "the profile configuration",
+            Read::Routing => "the ways of sub-agents",
         };
         let missing = match error {
             RolesError::NotFound { route } => Some(super::text::unavailable(route)),
@@ -416,6 +479,7 @@ impl ModelRolesState {
             Read::Auxiliary => set_bad(&mut self.aux, missing, lines),
             Read::Moa => set_bad(&mut self.moa, missing, lines),
             Read::Raw => set_bad(&mut self.raw, missing, lines),
+            Read::Routing => set_bad(&mut self.routing, missing, lines),
         }
     }
 
@@ -424,6 +488,7 @@ impl ModelRolesState {
         if !matches!(self.link, Link::Connected) {
             return;
         }
+        self.tidy_routing();
         for section in SECTIONS {
             let index = index_of(section);
             let items = self.items(section);

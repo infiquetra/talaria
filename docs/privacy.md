@@ -141,6 +141,10 @@ receives it when submitted. Set `[history] save = false` to stop reading and
 writing the file. In-session recall remains available. To clear old entries,
 close Talaria and remove that file.
 
+**Routes of sub-agents.** `/models` reads the named routes of your Hermes and keeps them in memory while the page is
+open. If one holds a key, the page shows `[key set]`. No part of a key is on the screen, in a file of Talaria or in a
+flight recording.
+
 **Models and workflows.** `~/.talaria/models.json` stores favourites, defaults
 and the five most recent model switches per profile. Switching models updates
 the recent list even if you skip saving a default. Hyper saves session modes in

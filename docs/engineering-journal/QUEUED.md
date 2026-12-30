@@ -8,13 +8,6 @@ Sizes: S is less than half a day for a person, M a few days, L more.
 
 ## Can be built now
 
-### Conversations and their transcript
-
-#### I-071. Models of delegated tasks
-
-With the catalogue plugin `advanced-delegation` each delegated task can have its own model. `/api/delegation/*` reads and sets the
-routes, and Talaria shows none of them. M.
-
 ### Hermes group chats
 
 #### Read the group chats of Hermes, then post in them (`#885`)

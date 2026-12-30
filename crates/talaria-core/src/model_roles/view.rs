@@ -2,8 +2,8 @@
 
 use super::items::{Item, Kind, every_row, window};
 use super::state::{
-    CatalogState, ChoiceTarget, InputTarget, Link, Mode, ModelRolesState, PickTarget, PickerMode,
-    Prompt, SECTIONS, index_of,
+    CatalogState, ChoiceTarget, InputTarget, Link, Load, Mode, ModelRolesState, PickTarget,
+    PickerMode, Prompt, SECTIONS, index_of,
 };
 use super::{
     ChainMode, DiffLine, ModalView, PickerStep, RoleRoute, RolesView, RoutePickerView, RouteRow,
@@ -72,7 +72,15 @@ impl ModelRolesState {
         let index = index_of(section);
         let items = self.items(section);
         let in_detail = section == Section::Moa && self.focus_detail;
-        view.rows = window(&items, self.cursor[index], self.scroll[index], !in_detail);
+        // The sentences of this section take a height that only the screen knows.
+        view.rows = if section == Section::Subagents
+            && !matches!(self.routing, Load::Unavailable { .. })
+            && matches!(self.status(section), super::items::Status::Ready)
+        {
+            every_row(&items, self.cursor[index])
+        } else {
+            window(&items, self.cursor[index], self.scroll[index], !in_detail)
+        };
         if section == Section::Moa && self.moa_work().is_some() {
             let detail = self.detail_items();
             view.detail = Some(window(
@@ -138,7 +146,7 @@ impl ModelRolesState {
                 return vec!["a apply  d discard  Esc stay".to_owned()];
             }
             Mode::Prompt(_) => return vec!["y yes  n no  Esc cancel".to_owned()],
-            Mode::Review(_) => return vec![text::REVIEW_FOOTER.to_owned()],
+            Mode::Review(_) => return vec![self.review_footer()],
             Mode::Input(_) => return vec!["Enter accept  Esc cancel".to_owned()],
             Mode::Choice(_) => return vec!["Up Down choose  Enter accept  Esc cancel".to_owned()],
             Mode::Picker(picker) => {
@@ -164,6 +172,9 @@ impl ModelRolesState {
             Section::Helpers => {
                 "Enter open  e effort  i inherit  R reset stale  Ctrl+S review  u discard  Ctrl+R reload  Esc close  ? keys"
             }
+            Section::Subagents if matches!(self.routing, Load::Ready(_)) => {
+                "Enter change  a add  x remove  e effort  D default  i inherit  m chain  Ctrl+S review  u discard  Ctrl+R reload  Esc close  ? keys"
+            }
             Section::Subagents => {
                 "Enter change  e effort  i inherit  m chain  a add  x remove  Ctrl+S review  u discard  Ctrl+R reload  Esc close  ? keys"
             }
@@ -178,6 +189,14 @@ impl ModelRolesState {
         out
     }
 
+    fn review_footer(&self) -> String {
+        if self.routing_pending() {
+            text::LONG_REVIEW_FOOTER.to_owned()
+        } else {
+            text::REVIEW_FOOTER.to_owned()
+        }
+    }
+
     fn modal_view(&self) -> Option<ModalView> {
         match &self.mode {
             Mode::Browse | Mode::Applying | Mode::Picker(_) => None,
@@ -186,12 +205,18 @@ impl ModelRolesState {
             }),
             Mode::Review(review) => {
                 let mut lines = self.diff_lines(review.section);
+                let sentence = |key: String| DiffLine {
+                    key,
+                    before: String::new(),
+                    after: String::new(),
+                };
                 if lines.is_empty() {
-                    lines.push(DiffLine {
-                        key: text::NO_CHANGES.to_owned(),
-                        before: String::new(),
-                        after: String::new(),
-                    });
+                    lines.push(sentence(text::NO_CHANGES.to_owned()));
+                }
+                let above = review.scroll.min(lines.len() - 1);
+                if above > 0 {
+                    lines.drain(..above);
+                    lines.insert(0, sentence(format!("↑ {above} more")));
                 }
                 Some(ModalView::Review {
                     title: format!(
@@ -200,11 +225,13 @@ impl ModelRolesState {
                         self.profile
                     ),
                     lines,
-                    footer: text::REVIEW_FOOTER.to_owned(),
+                    footer: self.review_footer(),
                 })
             }
             Mode::Input(input) => {
-                let label = match input.target {
+                let label = match &input.target {
+                    InputTarget::RouteName(_) => "Name of the route: ",
+                    InputTarget::Sentence(..) => "When to use it: ",
                     InputTarget::Context => "Context window in tokens (0 or empty for auto): ",
                     InputTarget::PresetName => "Name: ",
                     InputTarget::FanoutEvery => {
@@ -225,7 +252,10 @@ impl ModelRolesState {
                 })
             }
             Mode::Choice(choice) => {
-                let title = match choice.target {
+                let title = match &choice.target {
+                    ChoiceTarget::Way(_) => "Which way gives a sub-agent its model",
+                    ChoiceTarget::Profile => "Which profile",
+                    ChoiceTarget::Route(..) => "Change",
                     ChoiceTarget::Fanout => "Advisors run",
                     _ => "Effort",
                 };
@@ -281,6 +311,7 @@ impl ModelRolesState {
                 .into_iter()
                 .find(|slot| &slot.task == task)
                 .map(|slot| (slot.provider, slot.model)),
+            PickTarget::Route(at) => self.route_of(at),
             PickTarget::SubRoute => match self.sub_work().route {
                 RoleRoute::Pinned { provider, model } => Some((provider, model)),
                 _ => None,

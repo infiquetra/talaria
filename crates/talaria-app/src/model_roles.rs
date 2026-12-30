@@ -1,12 +1,14 @@
 //! Runs one model-role effect and turns the reply into inputs.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use hermes_client::{
     AssignScope, AssignmentReply, AuxiliaryModels, EffortField, MoaConfig, MoaPreset, MoaSlot,
     ModelAssignment, ModelInfo, NamedPreset, RestClient, RestError, RouteFields, assign_model,
-    auxiliary_models, config_read, config_write, moa_config, model_info, model_options, save_moa,
+    auxiliary_models, config_without_routes, config_write, moa_config, model_info, model_options,
+    save_moa,
 };
 use hermes_contract::schemas::ModelOptionsResult;
 use serde_json::{Map, Value};
@@ -18,6 +20,8 @@ use talaria_core::model_roles::{
 
 use crate::local_hermes::LocalHermes;
 
+mod routing;
+
 /// What the page needs in order to read and write one profile.
 pub struct ModelRolesService {
     profile: String,
@@ -25,6 +29,9 @@ pub struct ModelRolesService {
     rest: Option<RestClient>,
     served_profiles: Vec<String>,
     saved_default: Option<(String, String)>,
+    /// Where to look for a gateway that started again, and the way to it once it was found.
+    local: Option<LocalHermes>,
+    found_again: Mutex<Option<Arc<RestClient>>>,
 }
 
 /// How to build the service for one open page.
@@ -55,7 +62,16 @@ impl ModelRolesService {
             rest: open.rest,
             served_profiles: open.served_profiles,
             saved_default: None,
+            local: None,
+            found_again: Mutex::new(None),
         }
+    }
+
+    /// After a save of the ways of sub-agents, a gateway that went away is looked for anew.
+    #[must_use]
+    pub(crate) fn looking_through(mut self, local: LocalHermes) -> Self {
+        self.local = Some(local);
+        self
     }
 
     /// Talaria's own saved default for the page's profile, sent with every full load.
@@ -82,26 +98,39 @@ impl ModelRolesService {
                 profile: self.profile.clone(),
             }];
         }
-        let Some(rest) = self.rest.as_ref() else {
+        let again = self
+            .found_again
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(rest) = again.as_deref().or(self.rest.as_ref()) else {
             return vec![RolesInput::NotConnected];
         };
         match effect {
             RolesEffect::LoadAll => {
-                let (info, auxiliary, moa, raw) = tokio::join!(
+                let (info, auxiliary, moa, [raw, routing]) = tokio::join!(
                     read_one(rest, Read::Info),
                     read_one(rest, Read::Auxiliary),
                     read_one(rest, Read::Moa),
-                    read_one(rest, Read::Raw),
+                    routing::read_both(rest),
                 );
                 vec![
                     info,
                     auxiliary,
                     moa,
                     raw,
+                    routing,
                     RolesInput::SavedDefault(self.saved_default.clone()),
                 ]
             }
             RolesEffect::Load { read } => vec![read_one(rest, read).await],
+            RolesEffect::FetchFresh {
+                section: Section::Subagents,
+            } => vec![routing::fetch(rest, false).await],
+            RolesEffect::ReadBack {
+                section: Section::Subagents,
+            } => vec![self.routing_when_back(rest).await],
+            RolesEffect::SaveRouting(save) => vec![routing::save(rest, &save).await],
             RolesEffect::FetchFresh { section } => vec![fetch(rest, section, false).await],
             RolesEffect::ReadBack { section } => vec![fetch(rest, section, true).await],
             RolesEffect::Assign { step, assignment } => {
@@ -142,7 +171,7 @@ impl ModelRolesService {
                     },
                 }]
             }
-            RolesEffect::Close => Vec::new(),
+            RolesEffect::OpenPlugins | RolesEffect::Close => Vec::new(),
         }
     }
 }
@@ -167,7 +196,11 @@ async fn load(rest: &RestClient, read: Read) -> Result<Loaded, RestError> {
         Read::Info => Loaded::Info(info_view(model_info(rest).await?)),
         Read::Auxiliary => Loaded::Auxiliary(aux_view(auxiliary_models(rest).await?)),
         Read::Moa => Loaded::Moa(moa_view(moa_config(rest).await?)),
-        Read::Raw => Loaded::Raw(raw_view(&config_read(rest, false).await?)),
+        Read::Raw => Loaded::Raw(raw_view(&config_without_routes(rest).await?.0)),
+        Read::Routing => {
+            let (_, routing) = routing::load_both(rest).await;
+            routing?
+        }
     })
 }
 
@@ -177,7 +210,8 @@ fn reads_for(section: Section, read_back: bool) -> Vec<Read> {
         Section::Main if read_back => vec![Read::Info, Read::Auxiliary, Read::Raw],
         Section::Main => vec![Read::Auxiliary, Read::Raw],
         Section::Helpers => vec![Read::Auxiliary],
-        Section::Fallbacks | Section::Subagents => vec![Read::Raw],
+        Section::Fallbacks => vec![Read::Raw],
+        Section::Subagents => vec![Read::Raw, Read::Routing],
         Section::Moa if read_back => vec![Read::Moa, Read::Raw],
         Section::Moa => vec![Read::Moa],
     }
@@ -522,6 +556,7 @@ pub(crate) async fn service_through(
             rest,
             served_profiles: gateway.profiles(),
         })
-        .with_saved_default(saved_default),
+        .with_saved_default(saved_default)
+        .looking_through(local.clone()),
     ))
 }

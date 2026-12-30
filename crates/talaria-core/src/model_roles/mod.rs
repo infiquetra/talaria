@@ -12,6 +12,7 @@ mod main_role;
 mod moa;
 mod picker;
 mod review;
+mod routing;
 mod state;
 mod subagents;
 mod text;
@@ -24,6 +25,10 @@ pub use main_role::main_config_patch;
 pub use moa::{fanout_words, validate_moa};
 pub use picker::{PickerStep, RouteCatalog, RouteProvider, RouteRow, filter_routes};
 pub use review::review_lines;
+pub use routing::{
+    NAMED_ROUTES, ONE_ROUTE, PROFILE_ROUTES, RouteInFile, RouteList, RoutesInFile, RoutingPart,
+    RoutingSave, RoutingView, StoredRoute, WayView,
+};
 pub use state::ModelRolesState;
 pub use subagents::subagent_patch;
 pub use text::{

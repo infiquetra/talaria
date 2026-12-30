@@ -22,6 +22,7 @@ pub mod config_api;
 pub mod connect;
 pub mod control_verbs;
 pub mod cron_api;
+pub mod delegation_api;
 pub mod discovery;
 pub mod gateway_api;
 pub mod hooks_api;
@@ -59,6 +60,10 @@ pub use connect::{
     Closed, ConnectError, ConnectOptions, Connection, ConnectionParts, ExpectedIdentity, Handshake,
     HandshakeError, HandshakeOptions, HandshakeTimings, connect, connect_with, format_failure,
     handshake, handshake_with, ws_url,
+};
+pub use delegation_api::{
+    DelegationRouting, RouteEntry, RoutesInFile, config_without_routes, delegation_routing,
+    save_named_routes, save_profile_routes, select_delegation_way,
 };
 pub use discovery::{
     DiscoverOptions, DiscoveryError, Endpoint, EnsureError, EnsurePolicy, ExitKind, GatewayState,

@@ -6,7 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Clear, Widget};
 use talaria_core::model_roles::{DiffLine, ModalView, RolesView, RowView};
 
-use super::{Slot, columns, cut, paint, paint_rows, tail, window, wrap_words};
+use super::{Slot, columns, cut, paint, paint_rows, tail, window, wrap_all, wrap_words};
 use crate::chrome;
 use crate::history::sanitize;
 use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
@@ -268,9 +268,10 @@ fn draw_modal(modal: &ModalView, page: Rect, buf: &mut Buffer, views: &ViewStyle
             lines,
             footer,
         } => {
-            let shown = lines.len().min(most.saturating_sub(1));
+            let inner_width = page.width.min(DIALOG_WIDTH).saturating_sub(4);
+            let rows = diff_rows(lines, inner_width);
+            let shown = rows.len().min(most.saturating_sub(1));
             let inner = dialog_box(Some(title), shown + 1, page, buf, views);
-            let rows = diff_rows(lines);
             let slots = window(rows.len(), None, shown);
             let style = views.style(t::DIALOG_TEXT, Style::default());
             for (offset, slot) in slots.into_iter().enumerate() {
@@ -374,16 +375,29 @@ fn draw_modal(modal: &ModalView, page: Rect, buf: &mut Buffer, views: &ViewStyle
     }
 }
 
-/// One line per changed key. A line with neither a before nor an after value is a heading.
-fn diff_rows(lines: &[DiffLine]) -> Vec<String> {
+/// Each changed key with what it was and what it becomes. A line with neither is a heading or a
+/// sentence. Nothing is cut: what does not fit goes on in the next line, two columns in.
+fn diff_rows(lines: &[DiffLine], width: u16) -> Vec<String> {
     lines
         .iter()
-        .map(|line| {
-            if line.before.is_empty() && line.after.is_empty() {
+        .flat_map(|line| {
+            let text = if line.before.is_empty() && line.after.is_empty() {
                 line.key.clone()
             } else {
                 format!("{}  {} -> {}", line.key, line.before, line.after)
+            };
+            let text = sanitize(&text).into_owned();
+            if columns(&text) <= width {
+                return vec![text];
             }
+            let words = text.trim_start_matches(' ');
+            let indent = " ".repeat(text.len() - words.len());
+            let room = width.saturating_sub(columns(&indent) + 2);
+            wrap_all(words, room)
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| format!("{indent}{}{line}", if index > 0 { "  " } else { "" }))
+                .collect()
         })
         .collect()
 }

@@ -8063,6 +8063,10 @@ fn model_roles_effects(
         }
         return result;
     }
+    if matches!(effects.as_slice(), [RolesEffect::OpenPlugins]) {
+        close_model_roles(state);
+        return capabilities_command(state, "plugins");
+    }
     if effects.is_empty() {
         return Vec::new();
     }

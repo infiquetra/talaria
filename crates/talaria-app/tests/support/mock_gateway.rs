@@ -6687,6 +6687,7 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 if target.starts_with("/api/config")
                     || target.starts_with("/api/model")
                     || target == "/api/messaging/platforms?profile=fixture"
+                    || target.starts_with("/api/delegation/")
                     || target.starts_with("/api/memory")
                     || target.starts_with("/api/learning/")
                     || target.starts_with("/api/tools/toolsets")

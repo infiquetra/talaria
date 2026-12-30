@@ -11,7 +11,7 @@ use super::state::{
 use super::subagents::{chain_value, subagent_patch};
 use super::{
     ApplyReply, ApplyStep, AssignOutcome, AssignScopeView, Assignment, AuxSlot, ChainMode,
-    EffortChange, Loaded, RolesEffect, RolesError, Section, text,
+    EffortChange, Loaded, Read, RolesEffect, RolesError, Section, text,
 };
 
 pub(super) fn load_effects() -> Vec<RolesEffect> {
@@ -53,6 +53,7 @@ impl ModelRolesState {
                 Vec::new()
             }
             Then::Reload => self.reload(),
+            Then::Plugins => vec![RolesEffect::OpenPlugins],
             Then::Close => vec![RolesEffect::Close],
         }
     }
@@ -69,10 +70,14 @@ impl ModelRolesState {
         };
         match section {
             Section::Fallbacks => numbered(&self.fallback_work()),
-            Section::Subagents => match self.sub_work().chain {
-                ChainMode::Own(entries) => numbered(&entries),
-                _ => Vec::new(),
-            },
+            Section::Subagents => {
+                let mut problems = match self.sub_work().chain {
+                    ChainMode::Own(entries) => numbered(&entries),
+                    _ => Vec::new(),
+                };
+                problems.extend(self.routing_problems());
+                problems
+            }
             Section::Moa => {
                 if self.edits.moa.is_none() && !self.first_save() {
                     return Vec::new();
@@ -98,6 +103,7 @@ impl ModelRolesState {
             then,
             fresh: false,
             go: false,
+            scroll: 0,
         });
         vec![RolesEffect::FetchFresh { section }]
     }
@@ -149,6 +155,8 @@ impl ModelRolesState {
                 Loaded::Auxiliary(aux) => self.aux = super::state::Load::Ready(aux),
                 Loaded::Moa(moa) => self.moa = super::state::Load::Ready(moa),
                 Loaded::Raw(raw) => self.raw = super::state::Load::Ready(raw),
+                Loaded::Routing(routing) => self.routing = super::state::Load::Ready(routing),
+                Loaded::NoRouting(error) => self.on_load_failed(Read::Routing, &error),
             }
         }
     }
@@ -205,6 +213,7 @@ impl ModelRolesState {
                         .any(|key| base.delegation.get(key) != fresh.delegation.get(key))
                 })
             }
+            (Section::Subagents, Loaded::Routing(fresh)) => self.routing_conflict(fresh),
             (Section::Moa, Loaded::Moa(fresh)) => self.moa.value() != Some(fresh),
             _ => false,
         })
@@ -215,11 +224,18 @@ impl ModelRolesState {
     }
 
     pub(super) fn on_fresh(&mut self, section: Section, reads: &[Loaded]) -> Vec<RolesEffect> {
+        let has_routing = reads.iter().any(|read| matches!(read, Loaded::Routing(_)));
+        if self.routing_pending() && !has_routing {
+            let missing = RolesError::NotFound {
+                route: "/api/delegation/routing".to_owned(),
+            };
+            return self.on_fresh_failed(no_routing(reads).unwrap_or(&missing));
+        }
         let conflict = self.conflicts(section, reads);
         self.absorb(reads);
         if conflict {
             self.section = section;
-            self.notice = vec![text::CONFLICT.to_owned()];
+            self.notice = self.conflict_lines();
             if matches!(self.mode, Mode::Review(_)) {
                 self.mode = Mode::Browse;
             }
@@ -232,11 +248,17 @@ impl ModelRolesState {
             review.fresh = true;
             write = review.go;
         }
-        if write {
-            self.begin_write()
-        } else {
-            Vec::new()
+        if !write {
+            return Vec::new();
         }
+        // A way can have gone, and an entry with it, since the review was opened.
+        let problems = self.routing_problems();
+        if section == Section::Subagents && !problems.is_empty() {
+            self.notice = problems;
+            self.mode = Mode::Browse;
+            return Vec::new();
+        }
+        self.begin_write()
     }
 
     pub(super) fn on_fresh_failed(&mut self, error: &RolesError) -> Vec<RolesEffect> {
@@ -305,10 +327,17 @@ impl ModelRolesState {
                 {
                     map.insert("fallback_providers".to_owned(), chain_value(&work.chain));
                 }
-                vec![RolesEffect::PutConfig {
-                    step: ApplyStep::Subagents,
-                    patch,
-                }]
+                run.routing = self.routing_run();
+                if self.one_route_changes() {
+                    vec![RolesEffect::PutConfig {
+                        step: ApplyStep::Subagents,
+                        patch,
+                    }]
+                } else if run.routing.is_some() {
+                    vec![Self::next_routing(&mut run)]
+                } else {
+                    Vec::new()
+                }
             }
             Section::Moa => match self.moa_work() {
                 Some(config) => vec![RolesEffect::SaveMoa(config)],
@@ -354,7 +383,10 @@ impl ModelRolesState {
             }
             ApplyStep::Helper { task } => self.helper_applied(&task, reply),
             ApplyStep::Fallbacks => self.simple_applied(Section::Fallbacks),
-            ApplyStep::Subagents => self.simple_applied(Section::Subagents),
+            ApplyStep::Subagents | ApplyStep::Routing(_) => {
+                let run = self.run_for(Section::Subagents);
+                vec![Self::next_routing(run)]
+            }
             ApplyStep::Moa => {
                 if let ApplyReply::MoaSaved(config) = reply {
                     self.moa = super::state::Load::Ready(config);
@@ -489,6 +521,11 @@ impl ModelRolesState {
             ApplyStep::Helper { .. } => Section::Helpers,
             ApplyStep::Fallbacks => Section::Fallbacks,
             ApplyStep::Subagents => Section::Subagents,
+            ApplyStep::Routing(_) => {
+                self.run_for(Section::Subagents);
+                self.mode = Mode::Applying;
+                return self.routing_failed(error);
+            }
             ApplyStep::Moa => Section::Moa,
         };
         let mut lines = Vec::new();
@@ -628,8 +665,16 @@ impl ModelRolesState {
 
     pub(super) fn on_read_back(&mut self, section: Section, reads: &[Loaded]) -> Vec<RolesEffect> {
         self.absorb(reads);
-        let run = self.run.take_if(|run| run.section == section);
+        let has_sent_routing = self.run.as_ref().is_some_and(|run| run.routing.is_some());
+        if has_sent_routing && let Some(error) = no_routing(reads) {
+            return self.on_read_back_failed(section, error);
+        }
+        let mut run = self.run.take_if(|run| run.section == section);
         self.drop_satisfied(section, run.as_ref());
+        let told = run
+            .as_mut()
+            .map(|run| self.finish_routing(run))
+            .unwrap_or_default();
         if matches!(self.mode, Mode::Applying) {
             self.mode = Mode::Browse;
         }
@@ -637,9 +682,11 @@ impl ModelRolesState {
             return Vec::new();
         };
         if run.failed || self.pending(section) {
+            self.notice.extend(told);
             return Vec::new();
         }
         self.notice = vec![text::SAVED_NOTICE.to_owned()];
+        self.notice.extend(told);
         if section == Section::Main && !run.stale.is_empty() {
             self.mode = Mode::Prompt(Prompt::StaleOffer(run.stale));
             return Vec::new();
@@ -657,11 +704,13 @@ impl ModelRolesState {
         if let RolesError::SignIn = error {
             lines = super::errors::read_lines(error, "the current values");
         }
+        if let Some(told) = run.as_ref().and_then(|run| self.routing_unknown(run)) {
+            lines = told;
+        }
         self.notice = lines;
         if matches!(self.mode, Mode::Applying) {
             self.mode = Mode::Browse;
         }
-        let _ = run;
         Vec::new()
     }
 
@@ -767,4 +816,12 @@ fn helper_assignment(edit: &HelperEdit, slot: Option<&AuxSlot>) -> Assignment {
         base_url,
         confirmed: false,
     }
+}
+
+/// Why these reads say nothing about the ways of sub-agents.
+fn no_routing(reads: &[Loaded]) -> Option<&RolesError> {
+    reads.iter().find_map(|read| match read {
+        Loaded::NoRouting(error) => Some(error),
+        _ => None,
+    })
 }

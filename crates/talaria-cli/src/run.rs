@@ -1123,6 +1123,27 @@ fn asks_to_discard(review: &ReviewView<'_>) -> bool {
     )
 }
 
+/// Whether `/models` shows what it is about to save.
+fn has_roles_review(view: &View<'_>) -> bool {
+    use talaria_core::model_roles::ModalView;
+    view.model_roles
+        .as_ref()
+        .is_some_and(|roles| matches!(roles.modal, Some(ModalView::Review { .. })))
+}
+
+/// Pasted text goes into the open input of `/models` like typed text, on one line.
+fn pasted_roles(roles: &talaria_core::model_roles::RolesView, text: &str) -> Vec<UserAction> {
+    use talaria_core::model_roles::{ModalView, RolesInput, RolesKey};
+    if !matches!(roles.modal, Some(ModalView::Input { .. })) {
+        return Vec::new();
+    }
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    line.chars()
+        .take(400)
+        .map(|letter| UserAction::ModelRoles(RolesInput::Key(RolesKey::Char(letter))))
+        .collect()
+}
+
 /// The review's key for a key map action.
 fn review_action(action: Action) -> Option<ReviewKey> {
     Some(match action {
@@ -1424,6 +1445,8 @@ struct StartGuard {
     question: Option<Instant>,
     /// Since when a question about discarding a change is on the screen.
     discard: Option<Instant>,
+    /// Since when the review of a change in `/models` is on the screen.
+    roles_review: Option<Instant>,
     /// The approval got an Enter that did not count.
     is_too_soon: bool,
     /// The question before a session is stopped, ended or archived that is on the screen.
@@ -1515,9 +1538,17 @@ impl StartGuard {
     /// its first moment, so no key counts then. The key that opened it comes again while it is
     /// held: it says yes only as a press of its own, after a pause.
     fn answers_discard(&self, key: &Key, says_yes: bool, now: Instant) -> bool {
-        let is_read = self
-            .discard
-            .is_some_and(|shown| now >= shown + CONFIRMATION_GUARD);
+        self.answers(self.discard, key, says_yes, now)
+    }
+
+    /// Whether this key saves what the review of `/models` shows. The Enter that opened it comes
+    /// again while it is held.
+    fn saves_roles(&self, key: &Key, now: Instant) -> bool {
+        self.answers(self.roles_review, key, true, now)
+    }
+
+    fn answers(&self, shown: Option<Instant>, key: &Key, says_yes: bool, now: Instant) -> bool {
+        let is_read = shown.is_some_and(|shown| now >= shown + CONFIRMATION_GUARD);
         let is_new =
             key.kind == KeyKind::Press && self.before.is_none_or(|last| now >= last + HELD_KEY);
         is_read && (is_new || !says_yes)
@@ -5578,7 +5609,12 @@ impl<W: io::Write> TuiScreen<W> {
                     if key.kind == KeyKind::Release {
                         return Vec::new();
                     }
+                    let is_early =
+                        has_roles_review(view) && !self.start_guard.saves_roles(&key, now);
                     return talaria_tui::model_roles::route_model_roles(roles, &self.keymap, &key)
+                        .filter(|key| {
+                            !is_early || *key != talaria_core::model_roles::RolesKey::Enter
+                        })
                         .map(|key| {
                             vec![UserAction::ModelRoles(
                                 talaria_core::model_roles::RolesInput::Key(key),
@@ -6262,8 +6298,8 @@ impl<W: io::Write> TuiScreen<W> {
                 if view.doctor.is_some() {
                     return Vec::new();
                 }
-                if view.model_roles.is_some() {
-                    return Vec::new();
+                if let Some(roles) = &view.model_roles {
+                    return pasted_roles(roles, &text);
                 }
                 if view.processes_open {
                     return Vec::new();
@@ -7943,6 +7979,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let discard = self.start_guard.discard.take();
         if view.review.as_ref().is_some_and(asks_to_discard) {
             self.start_guard.discard = discard.or_else(|| Some(Instant::now()));
+        }
+        let roles_review = self.start_guard.roles_review.take();
+        if has_roles_review(view) {
+            self.start_guard.roles_review = roles_review.or_else(|| Some(Instant::now()));
         }
         let put_away = self.start_guard.put_away.take();
         self.workspace_private_visible = false;
@@ -20512,6 +20552,62 @@ mod tests {
             editor.key(to_input(InputCode::Down, false));
         }
         assert!(comes(&page, KeyCode::Enter, none, moment));
+    }
+
+    /// The Enter that opened the review of `/models` comes again while it is held.
+    #[tokio::test]
+    async fn a_held_enter_saves_nothing_in_models() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        use talaria_app::app::Screen;
+        use talaria_core::model_roles::{ModalView, ModelRolesState, RolesInput, RolesKey};
+
+        let (page, _) = ModelRolesState::new("fixture".into());
+        let mut roles = page.view();
+        roles.modal = Some(ModalView::Review {
+            title: "Review".into(),
+            lines: Vec::new(),
+            footer: String::new(),
+        });
+        let state = AppState::new("status");
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut view = state.view();
+        view.model_roles = Some(roles);
+        let mut now = Instant::now();
+        let mut comes = |code, kind, after: u64| {
+            screen.draw(&view);
+            let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind);
+            now += Duration::from_millis(after);
+            let event = crossterm::event::Event::Key(key);
+            match screen.input(super::ScreenInput::Terminal(event), &view, now)[..] {
+                [] => None,
+                [UserAction::ModelRoles(RolesInput::Key(ref key))] => Some(key.clone()),
+                ref other => panic!("{} other actions", other.len()),
+            }
+        };
+        let (enter, press) = (KeyCode::Enter, KeyEventKind::Press);
+        assert_eq!(comes(enter, press, 0), None);
+        for after in [660, 30, 30, 740] {
+            assert_eq!(comes(enter, press, after), None);
+        }
+        assert_eq!(comes(enter, KeyEventKind::Repeat, 5_000), None);
+        assert_eq!(comes(KeyCode::Down, press, 10), Some(RolesKey::Down));
+        assert_eq!(comes(enter, press, 5_000), Some(RolesKey::Enter));
+    }
+
+    #[tokio::test]
+    async fn pasted_text_goes_into_the_input_of_models_on_one_line() {
+        use talaria_core::model_roles::{ModalView, ModelRolesState};
+
+        let (page, _) = ModelRolesState::new("fixture".into());
+        let mut roles = page.view();
+        assert!(super::pasted_roles(&roles, "x").is_empty());
+        roles.modal = Some(ModalView::Input {
+            label: String::new(),
+            value: String::new(),
+            error: None,
+        });
+        assert_eq!(super::pasted_roles(&roles, "a\n b").len(), 3);
     }
 
     /// The key that opened the question comes again while it is held, and so can another one.

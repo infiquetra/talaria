@@ -101,6 +101,61 @@ shows the subagents' effort and their fallback chain.
 
 Other subagent limits (concurrency, depth, timeouts) are on the `/config` settings page.
 
+### Which way gives a sub-agent its model
+
+Hermes knows more than one way. The first line of the section says which one is in force and since when it counts:
+for new sessions. In an open session the agent keeps the choices that it began with. If one of them doesn't fit the way that is in force now,
+Hermes refuses that sub-agent and says so, until you start a new session with `/new`.
+
+| Way | What it means |
+|---|---|
+| One route for all | Every sub-agent uses the one route of this section |
+| Named routes | You keep a list of models, each with a name and a sentence. The agent reads the sentences and chooses one for each sub-agent |
+| Profiles | You choose from your profiles, each with a sentence. A sub-agent then works as that profile, with its keys, its skills and its rules |
+
+A plugin brings each of the last two, such as `advanced-delegation` for named routes. When none is switched on, the section says what
+it would bring and leads to the plugins in [`/capabilities`](terminal-ui.md#capabilities). Talaria installs nothing and
+switches nothing on.
+
+If the way in force can't run here, for example because its plugin is gone, the first line says so with the words of Hermes.
+Until that is put right, Hermes refuses every sub-agent. "Go back to one route for all" below it is one step. The routes stay
+stored.
+
+To change the way, press Enter on `Way`. Named routes and profiles can be chosen as soon as their list has an entry. A part that is not
+in force is dimmed and says so.
+
+### Named routes and profiles
+
+- `a` or "Add a named route" asks for a name, a model from the picker and the sentence that tells the agent when to use it.
+  A route without a sentence can't be saved.
+- Enter on a route changes its name, model, effort or sentence, makes it the default, or removes it. `e`, `D` and `x` do three of these
+  at once. The agent gets the default when it names no route.
+- "Add a profile" lists the profiles that you have.
+
+Everything waits for the review, as in the other sections. Hermes replaces the whole list with each save, so
+the review also says what stays:
+
+- A route can hold more than the page shows: a key, an address, fallbacks, a speed, instructions, and fields of a newer plugin. All of it
+  goes back as it was read, also when you rename the route. The review names it, and never shows a key.
+- If you give a route **another provider**, its key and its address are left out, because they belong to the old one. The
+  review says so with the name of the old provider. Other fields that can hold a key or an address are left out too.
+- If you remove the default, there is none any more. The review says so, and `D` on another route makes that one the default.
+- If a stored route has no sentence, or two have the same name, Hermes would refuse the list or mix up their keys. The page names
+  the route before anything is sent.
+
+Talaria reads the list again directly before it saves. If somebody else changed it, nothing is saved, and your changes stay
+on the page, on top of what Hermes holds now. If the answer to a save is lost, Talaria asks Hermes what it holds before it says
+anything.
+
+Some limits are those of Hermes:
+
+- It has no version of the list. A change by somebody else in the moment between the last look and the save can't be noticed, and
+  neither can a new key that looks the same when it is shortened.
+- It drops what it doesn't know beside the list, and extra fields in the entries of profiles. The review names them where Talaria can see
+  them.
+
+An older Hermes without these ways shows the section with the one route only.
+
 ## Mixture of Agents
 
 Mixture of Agents presets name several reference models that advise and one aggregator model
@@ -137,15 +192,15 @@ you see of the advisors in the chat.
 | `1` to `5`, Tab, Shift+Tab | Change section |
 | Up, Down, Home, End, PageUp, PageDown | Move the selection |
 | Left, Right | Move between the preset list and the detail pane (Mixture of Agents) |
-| Enter | Open the picker on a route row, or edit the selected detail |
+| Enter | Open the picker on a route row, or edit the selected detail, way or named route |
 | `e` | Effort |
 | `c` | Context-window override (Main) |
 | `i` | Back to inherit (Helpers, Subagents) |
-| `a` | Add an entry, a preset or a reference |
-| `x`, Delete | Remove the selected entry, preset or reference |
+| `a` | Add an entry, a named route, a profile, a preset or a reference |
+| `x`, Delete | Remove the selected entry, named route, profile, preset or reference |
 | `K`, `J`, Alt+Up, Alt+Down | Move a fallback entry |
 | Space | Turn a preset or reference on or off |
-| `D` | Make the selected preset the default |
+| `D` | Make the selected preset, named route or profile the default |
 | `m` | Cycle the subagent fallback mode |
 | `R` | Make the marked helpers follow the main model |
 | Ctrl+S | Review the section's changes and apply them |
@@ -176,7 +231,8 @@ changes pending asks `a` apply, `d` discard, or Esc stay.
 
 ## When changes apply
 
-Ctrl+S shows a review of exactly the keys that will change, before and after. Enter applies it.
+Ctrl+S shows a review of exactly the keys that will change, before and after. Enter applies it. An Enter that is still held
+from before does not count. Up and Down move through a long review.
 Talaria first reads the section again. If Hermes's values changed since the page opened, it says
 `Changed outside Talaria since you opened this page`, shows the new values and writes nothing.
 After a write it reads the values back, so the page always shows what Hermes holds.
