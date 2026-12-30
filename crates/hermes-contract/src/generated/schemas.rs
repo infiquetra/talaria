@@ -401,10 +401,13 @@ pub enum ApprovalAccessLevel {
     Read,
     #[serde(rename = "read_write")]
     ReadWrite,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalAccessLevel {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Read => f.write_str("read"),
             Self::ReadWrite => f.write_str("read_write"),
         }
@@ -474,10 +477,13 @@ pub enum ApprovalBoundaryMountsScope {
     Listed,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalBoundaryMountsScope {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Host => f.write_str("host"),
             Self::Device => f.write_str("device"),
             Self::Listed => f.write_str("listed"),
@@ -531,10 +537,13 @@ pub enum ApprovalBoundaryMountsSource {
     Configured,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalBoundaryMountsSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Verified => f.write_str("verified"),
             Self::Configured => f.write_str("configured"),
             Self::Unknown => f.write_str("unknown"),
@@ -592,10 +601,13 @@ pub enum ApprovalBoundaryNetworkSource {
     Configured,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalBoundaryNetworkSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Verified => f.write_str("verified"),
             Self::Configured => f.write_str("configured"),
             Self::Unknown => f.write_str("unknown"),
@@ -649,7 +661,7 @@ pub struct ApprovalCancelledPayload {
     PartialEq,
     PartialOrd,
 )]
-pub enum ApprovalChoice {
+pub enum SentApprovalChoice {
     #[serde(rename = "once")]
     Once,
     #[serde(rename = "session")]
@@ -659,13 +671,61 @@ pub enum ApprovalChoice {
     #[serde(rename = "deny")]
     Deny,
 }
-impl ::std::fmt::Display for ApprovalChoice {
+#[doc = "`ApprovalChoice`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalChoice {
+    #[serde(rename = "once")]
+    Once,
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "always")]
+    Always,
+    #[serde(rename = "deny")]
+    Deny,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentApprovalChoice {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Once => f.write_str("once"),
             Self::Session => f.write_str("session"),
             Self::Always => f.write_str("always"),
             Self::Deny => f.write_str("deny"),
+        }
+    }
+}
+impl ::std::fmt::Display for ApprovalChoice {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::Once => f.write_str("once"),
+            Self::Session => f.write_str("session"),
+            Self::Always => f.write_str("always"),
+            Self::Deny => f.write_str("deny"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentApprovalChoice {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "once" => Ok(Self::Once),
+            "session" => Ok(Self::Session),
+            "always" => Ok(Self::Always),
+            "deny" => Ok(Self::Deny),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -681,9 +741,23 @@ impl ::std::str::FromStr for ApprovalChoice {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentApprovalChoice {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for ApprovalChoice {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentApprovalChoice {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -728,10 +802,13 @@ pub enum ApprovalEffectAction {
     Draft,
     #[serde(rename = "delete")]
     Delete,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalEffectAction {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Send => f.write_str("send"),
             Self::Draft => f.write_str("draft"),
             Self::Delete => f.write_str("delete"),
@@ -796,10 +873,13 @@ pub enum ApprovalKind {
     Schedule,
     #[serde(rename = "schedule_edit")]
     ScheduleEdit,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Command => f.write_str("command"),
             Self::Access => f.write_str("access"),
             Self::Network => f.write_str("network"),
@@ -933,7 +1013,7 @@ pub struct ApprovalRespondResult {
 pub struct ApprovalResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub all: ::std::option::Option<bool>,
-    pub choice: ApprovalChoice,
+    pub choice: SentApprovalChoice,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub include: ::std::option::Option<::std::vec::Vec<i64>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -984,10 +1064,13 @@ pub enum ApprovalSaveRuleStatus {
     ProfileGone,
     #[serde(rename = "not_saved")]
     NotSaved,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ApprovalSaveRuleStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Saved => f.write_str("saved"),
             Self::AlreadyCovered => f.write_str("already_covered"),
             Self::AlreadySaved => f.write_str("already_saved"),
@@ -1099,10 +1182,13 @@ pub enum ArgumentMode {
     Text,
     #[serde(rename = "mixed")]
     Mixed,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ArgumentMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Options => f.write_str("options"),
             Self::Text => f.write_str("text"),
             Self::Mixed => f.write_str("mixed"),
@@ -1200,10 +1286,13 @@ pub enum AttachedMediaResultKind {
     Audio,
     #[serde(rename = "video")]
     Video,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for AttachedMediaResultKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Audio => f.write_str("audio"),
             Self::Video => f.write_str("video"),
         }
@@ -1284,10 +1373,13 @@ pub enum AutoReloadCardKind {
     Distinct,
     #[serde(rename = "none")]
     None,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for AutoReloadCardKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Canonical => f.write_str("canonical"),
             Self::Distinct => f.write_str("distinct"),
             Self::None => f.write_str("none"),
@@ -1341,10 +1433,13 @@ pub enum Availability {
     Unavailable,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Availability {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Verified => f.write_str("verified"),
             Self::Configured => f.write_str("configured"),
             Self::Unavailable => f.write_str("unavailable"),
@@ -1453,10 +1548,13 @@ pub enum BatteryCategory {
     Critical,
     #[serde(rename = "dim")]
     Dim,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for BatteryCategory {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Good => f.write_str("good"),
             Self::Warn => f.write_str("warn"),
             Self::Bad => f.write_str("bad"),
@@ -1825,6 +1923,7 @@ pub enum Body {
     DenyAllBody(ConnectorPolicyDenyAllBody),
     AllowBody(ConnectorPolicyAllowBody),
     DenyBody(ConnectorPolicyDenyBody),
+    NotInContract(::serde_json::Value),
 }
 impl ::std::convert::From<ConnectorPolicyUnrestrictedBody> for Body {
     fn from(value: ConnectorPolicyUnrestrictedBody) -> Self {
@@ -1898,10 +1997,13 @@ pub enum BotDeliveryState {
     WaitingOnYou,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for BotDeliveryState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Claimed => f.write_str("claimed"),
             Self::Working => f.write_str("working"),
@@ -1997,10 +2099,13 @@ pub enum BotRelayDeliverResultTargetState {
     WaitingClarify,
     #[serde(rename = "paused")]
     Paused,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for BotRelayDeliverResultTargetState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Idle => f.write_str("idle"),
             Self::Working => f.write_str("working"),
             Self::WaitingApproval => f.write_str("waiting_approval"),
@@ -2416,10 +2521,13 @@ pub enum CanonicalBotCancelResultStatus {
     Stopping,
     #[serde(rename = "finished")]
     Finished,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalBotCancelResultStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Stopping => f.write_str("stopping"),
             Self::Finished => f.write_str("finished"),
@@ -2569,10 +2677,13 @@ pub enum CanonicalConfigGetResultOptionsItem {
     Cold,
     #[serde(rename = "ultrafast")]
     Ultrafast,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalConfigGetResultOptionsItem {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Normal => f.write_str("normal"),
             Self::Fast => f.write_str("fast"),
             Self::Auto => f.write_str("auto"),
@@ -2706,10 +2817,13 @@ pub enum CanonicalCorrectionAckStatus {
     Redirected,
     #[serde(rename = "rejected")]
     Rejected,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalCorrectionAckStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Redirected => f.write_str("redirected"),
             Self::Rejected => f.write_str("rejected"),
@@ -2986,8 +3100,8 @@ pub struct CanonicalListParams {
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub query: ::std::option::Option<::std::string::String>,
-    #[serde(default = "defaults::canonical_list_params_scope")]
-    pub scope: Scope,
+    #[serde(default = "defaults::sent_canonical_list_params_scope")]
+    pub scope: SentScope,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -3002,7 +3116,7 @@ impl ::std::default::Default for CanonicalListParams {
             picker: Default::default(),
             profile: Default::default(),
             query: Default::default(),
-            scope: defaults::canonical_list_params_scope(),
+            scope: defaults::sent_canonical_list_params_scope(),
             title: Default::default(),
             workspace: Default::default(),
         }
@@ -3075,10 +3189,13 @@ pub enum CanonicalPendingAdmissionControlsItem {
     Steer,
     #[serde(rename = "replace")]
     Replace,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalPendingAdmissionControlsItem {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Steer => f.write_str("steer"),
             Self::Replace => f.write_str("replace"),
         }
@@ -3174,10 +3291,13 @@ pub enum CanonicalPendingPromptApprovalKind {
     Schedule,
     #[serde(rename = "schedule_edit")]
     ScheduleEdit,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalPendingPromptApprovalKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Command => f.write_str("command"),
             Self::Access => f.write_str("access"),
             Self::Network => f.write_str("network"),
@@ -3231,10 +3351,13 @@ pub enum CanonicalPendingPromptKind {
     Approval,
     #[serde(rename = "clarify")]
     Clarify,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalPendingPromptKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Approval => f.write_str("approval"),
             Self::Clarify => f.write_str("clarify"),
         }
@@ -3648,10 +3771,13 @@ pub enum CanonicalSessionInfoEditApprovalPolicy {
     WorkspaceSession,
     #[serde(rename = "session")]
     Session,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalSessionInfoEditApprovalPolicy {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Ask => f.write_str("ask"),
             Self::WorkspaceSession => f.write_str("workspace_session"),
             Self::Session => f.write_str("session"),
@@ -3885,10 +4011,13 @@ pub enum CanonicalSnapshotInfoEditApprovalPolicy {
     WorkspaceSession,
     #[serde(rename = "session")]
     Session,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CanonicalSnapshotInfoEditApprovalPolicy {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Ask => f.write_str("ask"),
             Self::WorkspaceSession => f.write_str("workspace_session"),
             Self::Session => f.write_str("session"),
@@ -4058,10 +4187,13 @@ pub enum CatalogAppState {
     AppNotRunning,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CatalogAppState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Present => f.write_str("present"),
             Self::MissingApp => f.write_str("missing_app"),
             Self::AppNotRunning => f.write_str("app_not_running"),
@@ -4138,10 +4270,13 @@ pub enum CatalogScanStatus {
     Warnings,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CatalogScanStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Passed => f.write_str("passed"),
             Self::Warnings => f.write_str("warnings"),
             Self::Failed => f.write_str("failed"),
@@ -4199,10 +4334,13 @@ pub enum CatalogTier {
     Verified,
     #[serde(rename = "community")]
     Community,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CatalogTier {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Official => f.write_str("official"),
             Self::Verified => f.write_str("verified"),
             Self::Community => f.write_str("community"),
@@ -4361,10 +4499,13 @@ pub enum ClarifyLockStatus {
     Ok,
     #[serde(rename = "expired")]
     Expired,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ClarifyLockStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Ok => f.write_str("ok"),
             Self::Expired => f.write_str("expired"),
         }
@@ -5046,10 +5187,13 @@ pub enum ConnectionActor {
     BackendWatcher,
     #[serde(rename = "clock")]
     Clock,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectionActor {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::User => f.write_str("user"),
             Self::BackendWatcher => f.write_str("backend_watcher"),
             Self::Clock => f.write_str("clock"),
@@ -5087,7 +5231,7 @@ pub struct ConnectionAnswer {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub said: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub settled_by: ::std::option::Option<ConnectionSettleReason>,
+    pub settled_by: ::std::option::Option<SentConnectionSettleReason>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub targets: ::std::vec::Vec<ConnectionAnswerTarget>,
 }
@@ -5213,7 +5357,7 @@ impl<'de> ::serde::Deserialize<'de> for ConnectionId {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ConnectionOperationParams {
     pub op_id: ::std::string::String,
-    pub owner: Owner,
+    pub owner: SentOwner,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
 }
@@ -5331,7 +5475,7 @@ pub struct ConnectionRequestPayload {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ConnectionRespondParams {
     pub op_id: ::std::string::String,
-    pub owner: Owner,
+    pub owner: SentOwner,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub result: ConnectionAnswer,
@@ -5355,7 +5499,7 @@ pub struct ConnectionRespondResult {
     PartialEq,
     PartialOrd,
 )]
-pub enum ConnectionSettleReason {
+pub enum SentConnectionSettleReason {
     #[serde(rename = "all_resolved")]
     AllResolved,
     #[serde(rename = "continue")]
@@ -5365,13 +5509,61 @@ pub enum ConnectionSettleReason {
     #[serde(rename = "interrupt")]
     Interrupt,
 }
-impl ::std::fmt::Display for ConnectionSettleReason {
+#[doc = "``tools/connectors/contract.py::SettleReason``."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ConnectionSettleReason {
+    #[serde(rename = "all_resolved")]
+    AllResolved,
+    #[serde(rename = "continue")]
+    Continue,
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "interrupt")]
+    Interrupt,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentConnectionSettleReason {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::AllResolved => f.write_str("all_resolved"),
             Self::Continue => f.write_str("continue"),
             Self::Deadline => f.write_str("deadline"),
             Self::Interrupt => f.write_str("interrupt"),
+        }
+    }
+}
+impl ::std::fmt::Display for ConnectionSettleReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::AllResolved => f.write_str("all_resolved"),
+            Self::Continue => f.write_str("continue"),
+            Self::Deadline => f.write_str("deadline"),
+            Self::Interrupt => f.write_str("interrupt"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentConnectionSettleReason {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "all_resolved" => Ok(Self::AllResolved),
+            "continue" => Ok(Self::Continue),
+            "deadline" => Ok(Self::Deadline),
+            "interrupt" => Ok(Self::Interrupt),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -5387,9 +5579,23 @@ impl ::std::str::FromStr for ConnectionSettleReason {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentConnectionSettleReason {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for ConnectionSettleReason {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentConnectionSettleReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -5429,10 +5635,13 @@ pub enum ConnectionTargetAction {
     Reconnect,
     #[serde(rename = "remove")]
     Remove,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectionTargetAction {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Authorize => f.write_str("authorize"),
             Self::Connect => f.write_str("connect"),
             Self::Disable => f.write_str("disable"),
@@ -5504,10 +5713,13 @@ pub enum ConnectionTargetKind {
     Plugin,
     #[serde(rename = "skill")]
     Skill,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectionTargetKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Connector => f.write_str("connector"),
             Self::Mcp => f.write_str("mcp"),
             Self::Plugin => f.write_str("plugin"),
@@ -5571,10 +5783,13 @@ pub enum ConnectionTargetLaunchKind {
     Remote,
     #[serde(rename = "stdio")]
     Stdio,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectionTargetLaunchKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Remote => f.write_str("remote"),
             Self::Stdio => f.write_str("stdio"),
         }
@@ -5632,10 +5847,13 @@ pub enum ConnectionTargetState {
     Expired,
     #[serde(rename = "not_connected")]
     NotConnected,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectionTargetState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Pending => f.write_str("pending"),
             Self::Initiated => f.write_str("initiated"),
             Self::Connected => f.write_str("connected"),
@@ -5747,10 +5965,13 @@ pub enum ConnectorAccountStatus {
     Revoked,
     #[serde(rename = "inactive")]
     Inactive,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorAccountStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Pending => f.write_str("pending"),
             Self::Active => f.write_str("active"),
             Self::Failed => f.write_str("failed"),
@@ -6002,10 +6223,13 @@ pub enum ConnectorErrorReason {
     InvalidPolicy,
     #[serde(rename = "ALIAS_TAKEN")]
     AliasTaken,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorErrorReason {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::InvalidParams => f.write_str("INVALID_PARAMS"),
             Self::NotOwner => f.write_str("NOT_OWNER"),
             Self::UnsupportedRuntime => f.write_str("UNSUPPORTED_RUNTIME"),
@@ -6508,10 +6732,13 @@ pub enum ConnectorPolicyLayerKind {
     Role,
     #[serde(rename = "member")]
     Member,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorPolicyLayerKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Org => f.write_str("org"),
             Self::Role => f.write_str("role"),
             Self::Member => f.write_str("member"),
@@ -6655,10 +6882,13 @@ pub enum ConnectorRowConnectionStatus {
     Revoked,
     #[serde(rename = "inactive")]
     Inactive,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorRowConnectionStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Pending => f.write_str("pending"),
             Self::Active => f.write_str("active"),
             Self::Failed => f.write_str("failed"),
@@ -6718,10 +6948,13 @@ pub enum ConnectorToolFacet {
     Destructive,
     #[serde(rename = "unclassified")]
     Unclassified,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorToolFacet {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Read => f.write_str("read"),
             Self::Write => f.write_str("write"),
             Self::Destructive => f.write_str("destructive"),
@@ -6807,10 +7040,13 @@ pub enum ConnectorToolsSource {
     Network,
     #[serde(rename = "revalidated")]
     Revalidated,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorToolsSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Cache => f.write_str("cache"),
             Self::Network => f.write_str("network"),
             Self::Revalidated => f.write_str("revalidated"),
@@ -6855,7 +7091,7 @@ pub struct ConnectorsConnectParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub connection_id: ::std::option::Option<ConnectorsConnectParamsConnectionId>,
     pub connectors: ::std::vec::Vec<ConnectorsItem>,
-    pub owner: Owner,
+    pub owner: SentOwner,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(default)]
@@ -7000,10 +7236,13 @@ pub enum ConnectorsConnectResultStatus {
     Initiated,
     #[serde(rename = "settled")]
     Settled,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ConnectorsConnectResultStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Initiated => f.write_str("initiated"),
             Self::Settled => f.write_str("settled"),
         }
@@ -7088,7 +7327,7 @@ impl<'de> ::serde::Deserialize<'de> for ConnectorsItem {
 #[doc = "`ConnectorsListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ConnectorsListParams {
-    pub owner: Owner,
+    pub owner: SentOwner,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
 }
@@ -7154,10 +7393,13 @@ pub enum CorrectionStatus {
     Redirected,
     #[serde(rename = "rejected")]
     Rejected,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for CorrectionStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Redirected => f.write_str("redirected"),
             Self::Rejected => f.write_str("rejected"),
@@ -8400,10 +8642,13 @@ pub enum DispatchType {
     Skill,
     #[serde(rename = "prefill")]
     Prefill,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for DispatchType {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Exec => f.write_str("exec"),
             Self::Alias => f.write_str("alias"),
             Self::Plugin => f.write_str("plugin"),
@@ -8731,6 +8976,7 @@ pub enum Effective {
     DenyAll(ConnectorPolicyEffectiveDenyAll),
     Allow(ConnectorPolicyEffectiveAllow),
     Deny(ConnectorPolicyEffectiveDeny),
+    NotInContract(::serde_json::Value),
 }
 impl ::std::convert::From<ConnectorPolicyEffectiveUnrestricted> for Effective {
     fn from(value: ConnectorPolicyEffectiveUnrestricted) -> Self {
@@ -8886,10 +9132,13 @@ pub enum ExecutionState {
     Unknown,
     #[serde(rename = "terminal")]
     Terminal,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ExecutionState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Idle => f.write_str("idle"),
             Self::Running => f.write_str("running"),
             Self::Waiting => f.write_str("waiting"),
@@ -9049,17 +9298,57 @@ pub struct ForeignSessionRow {
     PartialEq,
     PartialOrd,
 )]
-pub enum ForeignSource {
+pub enum SentForeignSource {
     #[serde(rename = "claude")]
     Claude,
     #[serde(rename = "codex")]
     Codex,
 }
-impl ::std::fmt::Display for ForeignSource {
+#[doc = "`ForeignSource`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ForeignSource {
+    #[serde(rename = "claude")]
+    Claude,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentForeignSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Claude => f.write_str("claude"),
             Self::Codex => f.write_str("codex"),
+        }
+    }
+}
+impl ::std::fmt::Display for ForeignSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::Claude => f.write_str("claude"),
+            Self::Codex => f.write_str("codex"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentForeignSource {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -9073,9 +9362,23 @@ impl ::std::str::FromStr for ForeignSource {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentForeignSource {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for ForeignSource {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentForeignSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -9224,10 +9527,13 @@ pub enum FreeTierNoticePlacement {
     LimitCard,
     #[serde(rename = "tray")]
     Tray,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for FreeTierNoticePlacement {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::LimitCard => f.write_str("limit_card"),
             Self::Tray => f.write_str("tray"),
         }
@@ -9279,10 +9585,13 @@ pub enum FreeTierNoticeTone {
     Danger,
     #[serde(rename = "success")]
     Success,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for FreeTierNoticeTone {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Neutral => f.write_str("neutral"),
             Self::Warning => f.write_str("warning"),
             Self::Danger => f.write_str("danger"),
@@ -9440,6 +9749,7 @@ pub struct GoalSnapshot {
 pub enum GoalSnapshotWaitBarrier {
     Until(WaitBarrierUntil),
     Target(WaitBarrierTarget),
+    NotInContract(::serde_json::Value),
 }
 impl ::std::convert::From<WaitBarrierUntil> for GoalSnapshotWaitBarrier {
     fn from(value: WaitBarrierUntil) -> Self {
@@ -9504,7 +9814,7 @@ impl<'de> ::serde::Deserialize<'de> for Grant {
 #[doc = "`GroupsApproveParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct GroupsApproveParams {
-    pub choice: ApprovalChoice,
+    pub choice: SentApprovalChoice,
     pub execution_generation: i64,
     pub member_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10124,10 +10434,13 @@ pub enum Host {
     ToolHost,
     #[serde(rename = "device")]
     Device,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Host {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::ToolHost => f.write_str("tool_host"),
             Self::Device => f.write_str("device"),
         }
@@ -10213,8 +10526,8 @@ pub struct I18nCatalogParams {
     pub lang: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
-    #[serde(default = "defaults::i18n_catalog_params_surface")]
-    pub surface: LocaleSurface,
+    #[serde(default = "defaults::sent_i18n_catalog_params_surface")]
+    pub surface: SentLocaleSurface,
 }
 #[doc = "``messages`` is ONLY the pack + user-overlay layer for that surface (flat dotted keys); the\nclient merges it over its bundled ``en``/``<lang>``. ``lang`` is the canonical id the request\nresolved to (``pt-BR`` → ``pt-br``; an unknown id resolves to ``en`` with an empty layer)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -10338,10 +10651,13 @@ pub enum ImageRenderResultMode {
     Unicode,
     #[serde(rename = "off")]
     Off,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ImageRenderResultMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Kitty => f.write_str("kitty"),
             Self::Unicode => f.write_str("unicode"),
             Self::Off => f.write_str("off"),
@@ -10550,10 +10866,13 @@ pub enum InstallPhase {
     PythonPackages,
     #[serde(rename = "loading_tools")]
     LoadingTools,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for InstallPhase {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Downloading => f.write_str("downloading"),
             Self::PythonPackages => f.write_str("python_packages"),
             Self::LoadingTools => f.write_str("loading_tools"),
@@ -10603,10 +10922,13 @@ pub enum InterruptStatus {
     Interrupted,
     #[serde(rename = "not_interrupted")]
     NotInterrupted,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for InterruptStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Interrupted => f.write_str("interrupted"),
             Self::NotInterrupted => f.write_str("not_interrupted"),
         }
@@ -10963,10 +11285,13 @@ pub enum LeaseHolder {
     Agent,
     #[serde(rename = "human")]
     Human,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for LeaseHolder {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Agent => f.write_str("agent"),
             Self::Human => f.write_str("human"),
         }
@@ -11066,10 +11391,13 @@ pub enum LiveSessionStatus {
     Streaming,
     #[serde(rename = "resuming")]
     Resuming,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for LiveSessionStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Idle => f.write_str("idle"),
             Self::Starting => f.write_str("starting"),
             Self::Waiting => f.write_str("waiting"),
@@ -11148,7 +11476,7 @@ pub struct LlmOneshotResult {
     PartialEq,
     PartialOrd,
 )]
-pub enum LocaleSurface {
+pub enum SentLocaleSurface {
     #[serde(rename = "core")]
     Core,
     #[serde(rename = "tui")]
@@ -11156,12 +11484,56 @@ pub enum LocaleSurface {
     #[serde(rename = "desktop")]
     Desktop,
 }
-impl ::std::fmt::Display for LocaleSurface {
+#[doc = "`LocaleSurface`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum LocaleSurface {
+    #[serde(rename = "core")]
+    Core,
+    #[serde(rename = "tui")]
+    Tui,
+    #[serde(rename = "desktop")]
+    Desktop,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentLocaleSurface {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Core => f.write_str("core"),
             Self::Tui => f.write_str("tui"),
             Self::Desktop => f.write_str("desktop"),
+        }
+    }
+}
+impl ::std::fmt::Display for LocaleSurface {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::Core => f.write_str("core"),
+            Self::Tui => f.write_str("tui"),
+            Self::Desktop => f.write_str("desktop"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentLocaleSurface {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "core" => Ok(Self::Core),
+            "tui" => Ok(Self::Tui),
+            "desktop" => Ok(Self::Desktop),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -11176,9 +11548,23 @@ impl ::std::str::FromStr for LocaleSurface {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentLocaleSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for LocaleSurface {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentLocaleSurface {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -11243,10 +11629,13 @@ pub enum MachineFactsResultNvidiaPlatform {
     DgxSpark,
     #[serde(rename = "discrete")]
     Discrete,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for MachineFactsResultNvidiaPlatform {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::RtxSpark => f.write_str("rtx_spark"),
             Self::DgxSpark => f.write_str("dgx_spark"),
             Self::Discrete => f.write_str("discrete"),
@@ -11411,10 +11800,13 @@ pub enum McpOauthPollStatus {
     Approved,
     #[serde(rename = "error")]
     Error,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for McpOauthPollStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Pending => f.write_str("pending"),
             Self::Approved => f.write_str("approved"),
             Self::Error => f.write_str("error"),
@@ -11499,10 +11891,13 @@ pub enum McpRuntimeStatus {
     Lazy,
     #[serde(rename = "configured")]
     Configured,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for McpRuntimeStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Connected => f.write_str("connected"),
             Self::Disabled => f.write_str("disabled"),
             Self::Connecting => f.write_str("connecting"),
@@ -11589,10 +11984,13 @@ pub enum McpServerSource {
     Config,
     #[serde(rename = "plugin")]
     Plugin,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for McpServerSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Config => f.write_str("config"),
             Self::Plugin => f.write_str("plugin"),
         }
@@ -12231,10 +12629,13 @@ pub enum NotificationClearPayloadScope {
     Session,
     #[serde(rename = "account")]
     Account,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for NotificationClearPayloadScope {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Session => f.write_str("session"),
             Self::Account => f.write_str("account"),
         }
@@ -12306,10 +12707,13 @@ pub enum NousUsageBarKind {
     Plan,
     #[serde(rename = "topup")]
     Topup,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for NousUsageBarKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Plan => f.write_str("plan"),
             Self::Topup => f.write_str("topup"),
         }
@@ -12516,10 +12920,13 @@ pub enum OnboardingOutcome {
     Replaced,
     #[serde(rename = "deleted")]
     Deleted,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for OnboardingOutcome {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Done => f.write_str("done"),
             Self::Skipped => f.write_str("skipped"),
             Self::Replaced => f.write_str("replaced"),
@@ -12715,10 +13122,13 @@ pub enum Operation {
     Evaluate,
     #[serde(rename = "close")]
     Close,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Operation {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Open => f.write_str("open"),
             Self::Evaluate => f.write_str("evaluate"),
             Self::Close => f.write_str("close"),
@@ -12991,13 +13401,31 @@ impl ::std::convert::TryFrom<::std::string::String> for Outcome {
 #[doc = "`Owner`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
+pub enum SentOwner {
+    SessionOwner(SessionOwner),
+    AccountOwner(AccountOwner),
+}
+#[doc = "`Owner`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
 pub enum Owner {
     SessionOwner(SessionOwner),
     AccountOwner(AccountOwner),
+    NotInContract(::serde_json::Value),
+}
+impl ::std::convert::From<SessionOwner> for SentOwner {
+    fn from(value: SessionOwner) -> Self {
+        Self::SessionOwner(value)
+    }
 }
 impl ::std::convert::From<SessionOwner> for Owner {
     fn from(value: SessionOwner) -> Self {
         Self::SessionOwner(value)
+    }
+}
+impl ::std::convert::From<AccountOwner> for SentOwner {
+    fn from(value: AccountOwner) -> Self {
+        Self::AccountOwner(value)
     }
 }
 impl ::std::convert::From<AccountOwner> for Owner {
@@ -13117,10 +13545,13 @@ pub enum PaymentMethodKind {
     Link,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PaymentMethodKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Card => f.write_str("card"),
             Self::Link => f.write_str("link"),
             Self::Unknown => f.write_str("unknown"),
@@ -13894,10 +14325,13 @@ pub enum PluginCatalogLookupStatus {
     Unknown,
     #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PluginCatalogLookupStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Found => f.write_str("found"),
             Self::InvalidName => f.write_str("invalid_name"),
             Self::Unknown => f.write_str("unknown"),
@@ -14012,10 +14446,13 @@ pub enum PluginRestartTarget {
     Gateway,
     #[serde(rename = "backend")]
     Backend,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PluginRestartTarget {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Gateway => f.write_str("gateway"),
             Self::Backend => f.write_str("backend"),
         }
@@ -14100,10 +14537,13 @@ pub enum PluginServerState {
     UnsupportedGpu,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PluginServerState {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Connected => f.write_str("connected"),
             Self::AppNotRunning => f.write_str("app_not_running"),
             Self::HermesNotConnected => f.write_str("hermes_not_connected"),
@@ -14193,10 +14633,13 @@ pub enum PluginSettingFieldType {
     Secret,
     #[serde(rename = "json")]
     Json,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PluginSettingFieldType {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::String => f.write_str("string"),
             Self::Number => f.write_str("number"),
             Self::Boolean => f.write_str("boolean"),
@@ -14279,10 +14722,13 @@ pub enum PluginUpdateAllStatus {
     Failed,
     #[serde(rename = "needs_review")]
     NeedsReview,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PluginUpdateAllStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Updated => f.write_str("updated"),
             Self::Current => f.write_str("current"),
             Self::Failed => f.write_str("failed"),
@@ -14622,10 +15068,13 @@ pub enum Policy {
     Off,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Policy {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Unrestricted => f.write_str("unrestricted"),
             Self::On => f.write_str("on"),
             Self::Off => f.write_str("off"),
@@ -14887,10 +15336,13 @@ pub enum ProcessKillStatus {
     NotFound,
     #[serde(rename = "error")]
     Error,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ProcessKillStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Killed => f.write_str("killed"),
             Self::AlreadyExited => f.write_str("already_exited"),
             Self::NotFound => f.write_str("not_found"),
@@ -15989,10 +16441,13 @@ pub enum PromptReceiptResultSteerEvidence {
     NeedsConfirmation,
     #[serde(rename = "unknown")]
     Unknown,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PromptReceiptResultSteerEvidence {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Consumed => f.write_str("consumed"),
             Self::NeedsConfirmation => f.write_str("needs_confirmation"),
             Self::Unknown => f.write_str("unknown"),
@@ -16049,10 +16504,13 @@ pub enum PromptRecheckDetachedHoldResultStatus {
     Dead,
     #[serde(rename = "unverified")]
     Unverified,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PromptRecheckDetachedHoldResultStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Alive => f.write_str("alive"),
             Self::Dead => f.write_str("dead"),
             Self::Unverified => f.write_str("unverified"),
@@ -16115,10 +16573,13 @@ pub enum PromptResponseResultStatus {
     Resolved,
     #[serde(rename = "already_resolved")]
     AlreadyResolved,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PromptResponseResultStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Resolved => f.write_str("resolved"),
             Self::AlreadyResolved => f.write_str("already_resolved"),
         }
@@ -16238,10 +16699,13 @@ pub enum PromptSubmitStatus {
     Redirected,
     #[serde(rename = "cancelled")]
     Cancelled,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for PromptSubmitStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Streaming => f.write_str("streaming"),
             Self::Queued => f.write_str("queued"),
             Self::Steered => f.write_str("steered"),
@@ -16318,10 +16782,13 @@ pub enum ProviderAuthChangedPayloadStatus {
     Stale,
     #[serde(rename = "absent")]
     Absent,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ProviderAuthChangedPayloadStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Healthy => f.write_str("healthy"),
             Self::Stale => f.write_str("stale"),
             Self::Absent => f.write_str("absent"),
@@ -16405,10 +16872,13 @@ pub enum ProviderLimitScope {
     Account,
     #[serde(rename = "models")]
     Models,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ProviderLimitScope {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Account => f.write_str("account"),
             Self::Models => f.write_str("models"),
         }
@@ -16496,10 +16966,13 @@ pub enum ProviderUsageDisplayMode {
     LowOnly,
     #[serde(rename = "persistent")]
     Persistent,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ProviderUsageDisplayMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::LowOnly => f.write_str("low_only"),
             Self::Persistent => f.write_str("persistent"),
         }
@@ -16572,10 +17045,13 @@ pub enum ProviderUsageWindowScope {
     Account,
     #[serde(rename = "model")]
     Model,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ProviderUsageWindowScope {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Account => f.write_str("account"),
             Self::Model => f.write_str("model"),
         }
@@ -16693,10 +17169,13 @@ pub enum Reason {
     Throttled,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Reason {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Throttled => f.write_str("throttled"),
             Self::Failed => f.write_str("failed"),
         }
@@ -16835,10 +17314,13 @@ pub enum ReloadMcpSession {
     Unchanged,
     #[serde(rename = "busy")]
     Busy,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ReloadMcpSession {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Applied => f.write_str("applied"),
             Self::Unchanged => f.write_str("unchanged"),
             Self::Busy => f.write_str("busy"),
@@ -16890,10 +17372,13 @@ pub enum ReloadMcpStatus {
     Cancelled,
     #[serde(rename = "reloaded")]
     Reloaded,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ReloadMcpStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::ConfirmRequired => f.write_str("confirm_required"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Reloaded => f.write_str("reloaded"),
@@ -17024,10 +17509,13 @@ pub enum ResumePhaseStatus {
     Complete,
     #[serde(rename = "failed")]
     Failed,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ResumePhaseStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Loading => f.write_str("loading"),
             Self::Complete => f.write_str("complete"),
             Self::Failed => f.write_str("failed"),
@@ -17455,10 +17943,13 @@ pub enum Routing {
     Lead,
     #[serde(rename = "auto")]
     Auto,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Routing {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Everyone => f.write_str("everyone"),
             Self::Lead => f.write_str("lead"),
             Self::Auto => f.write_str("auto"),
@@ -17513,10 +18004,13 @@ pub enum RowKind {
     Message,
     #[serde(rename = "compaction")]
     Compaction,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for RowKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Message => f.write_str("message"),
             Self::Compaction => f.write_str("compaction"),
         }
@@ -17601,17 +18095,57 @@ pub struct RuntimeDescribeResult {
     PartialEq,
     PartialOrd,
 )]
-pub enum Scope {
+pub enum SentScope {
     #[serde(rename = "live")]
     Live,
     #[serde(rename = "stored")]
     Stored,
 }
-impl ::std::fmt::Display for Scope {
+#[doc = "`Scope`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Scope {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "stored")]
+    Stored,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentScope {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Live => f.write_str("live"),
             Self::Stored => f.write_str("stored"),
+        }
+    }
+}
+impl ::std::fmt::Display for Scope {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::Live => f.write_str("live"),
+            Self::Stored => f.write_str("stored"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentScope {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "live" => Ok(Self::Live),
+            "stored" => Ok(Self::Stored),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -17625,9 +18159,23 @@ impl ::std::str::FromStr for Scope {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentScope {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for Scope {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentScope {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -17637,6 +18185,11 @@ impl ::std::convert::TryFrom<::std::string::String> for Scope {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+impl ::std::default::Default for SentScope {
+    fn default() -> Self {
+        SentScope::Live
     }
 }
 impl ::std::default::Default for Scope {
@@ -18419,7 +18972,7 @@ pub struct SessionForeignListParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub source: ::std::option::Option<ForeignSource>,
+    pub source: ::std::option::Option<SentForeignSource>,
 }
 #[doc = "``unreadable`` counts logs on this page that failed to parse."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -19301,10 +19854,13 @@ pub enum SetupBeat {
     Tour,
     #[serde(rename = "build")]
     Build,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for SetupBeat {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Name => f.write_str("name"),
             Self::Theme => f.write_str("theme"),
             Self::Layout => f.write_str("layout"),
@@ -20836,10 +21392,13 @@ pub enum State {
     Unknown,
     #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for State {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Ready => f.write_str("ready"),
             Self::Limited => f.write_str("limited"),
             Self::Unknown => f.write_str("unknown"),
@@ -20895,10 +21454,13 @@ pub enum Status {
     Unknown,
     #[serde(rename = "terminal")]
     Terminal,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Status {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Started => f.write_str("started"),
             Self::Unknown => f.write_str("unknown"),
@@ -20956,10 +21518,13 @@ pub enum SteerStatus {
     Queued,
     #[serde(rename = "rejected")]
     Rejected,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for SteerStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Rejected => f.write_str("rejected"),
         }
@@ -21007,10 +21572,13 @@ pub enum Step {
     Preferences,
     #[serde(rename = "model")]
     Model,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for Step {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Preferences => f.write_str("preferences"),
             Self::Model => f.write_str("model"),
         }
@@ -21289,10 +21857,13 @@ pub enum SubagentStatus {
     Timeout,
     #[serde(rename = "interrupted")]
     Interrupted,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for SubagentStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Queued => f.write_str("queued"),
             Self::Running => f.write_str("running"),
             Self::Completed => f.write_str("completed"),
@@ -21381,10 +21952,13 @@ pub enum SubscriptionChangeEffect {
     NoOp,
     #[serde(rename = "blocked")]
     Blocked,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for SubscriptionChangeEffect {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::ChargeNow => f.write_str("charge_now"),
             Self::Scheduled => f.write_str("scheduled"),
             Self::NoOp => f.write_str("no_op"),
@@ -21446,10 +22020,13 @@ pub enum SubscriptionContext {
     Personal,
     #[serde(rename = "team")]
     Team,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for SubscriptionContext {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Personal => f.write_str("personal"),
             Self::Team => f.write_str("team"),
         }
@@ -21885,7 +22462,7 @@ pub struct ThemeApplyRequestParams {
     PartialEq,
     PartialOrd,
 )]
-pub enum ThemeMode {
+pub enum SentThemeMode {
     #[serde(rename = "light")]
     Light,
     #[serde(rename = "dark")]
@@ -21893,12 +22470,56 @@ pub enum ThemeMode {
     #[serde(rename = "system")]
     System,
 }
-impl ::std::fmt::Display for ThemeMode {
+#[doc = "`ThemeMode`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ThemeMode {
+    #[serde(rename = "light")]
+    Light,
+    #[serde(rename = "dark")]
+    Dark,
+    #[serde(rename = "system")]
+    System,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
+}
+impl ::std::fmt::Display for SentThemeMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Light => f.write_str("light"),
             Self::Dark => f.write_str("dark"),
             Self::System => f.write_str("system"),
+        }
+    }
+}
+impl ::std::fmt::Display for ThemeMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
+            Self::Light => f.write_str("light"),
+            Self::Dark => f.write_str("dark"),
+            Self::System => f.write_str("system"),
+        }
+    }
+}
+impl ::std::str::FromStr for SentThemeMode {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            "system" => Ok(Self::System),
+            _ => Err("invalid value".into()),
         }
     }
 }
@@ -21913,9 +22534,23 @@ impl ::std::str::FromStr for ThemeMode {
         }
     }
 }
+impl ::std::convert::TryFrom<&str> for SentThemeMode {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 impl ::std::convert::TryFrom<&str> for ThemeMode {
     type Error = self::error::ConversionError;
     fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SentThemeMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
 }
@@ -21961,10 +22596,13 @@ pub enum ThemePicker {
     Accent,
     #[serde(rename = "layout")]
     Layout,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ThemePicker {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Accent => f.write_str("accent"),
             Self::Layout => f.write_str("layout"),
         }
@@ -22002,7 +22640,7 @@ pub struct ThemeValues {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub layout: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub mode: ::std::option::Option<ThemeMode>,
+    pub mode: ::std::option::Option<SentThemeMode>,
 }
 #[doc = "`Threshold`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -22157,10 +22795,13 @@ pub enum ToolLabelKind {
     Mcp,
     #[serde(rename = "tool")]
     Tool,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for ToolLabelKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Connector => f.write_str("connector"),
             Self::Mcp => f.write_str("mcp"),
             Self::Tool => f.write_str("tool"),
@@ -22439,10 +23080,13 @@ pub enum TourPreset {
     Quick,
     #[serde(rename = "full")]
     Full,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for TourPreset {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Quick => f.write_str("quick"),
             Self::Full => f.write_str("full"),
         }
@@ -22622,10 +23266,13 @@ pub enum TurnStatus {
     Error,
     #[serde(rename = "interrupted")]
     Interrupted,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for TurnStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Complete => f.write_str("complete"),
             Self::Error => f.write_str("error"),
             Self::Interrupted => f.write_str("interrupted"),
@@ -22650,57 +23297,6 @@ impl ::std::convert::TryFrom<&str> for TurnStatus {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for TurnStatus {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-#[doc = "`Type`"]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum Type {
-    #[serde(rename = "session")]
-    Session,
-    #[serde(rename = "pid")]
-    Pid,
-}
-impl ::std::fmt::Display for Type {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Session => f.write_str("session"),
-            Self::Pid => f.write_str("pid"),
-        }
-    }
-}
-impl ::std::str::FromStr for Type {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "session" => Ok(Self::Session),
-            "pid" => Ok(Self::Pid),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for Type {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for Type {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -22867,10 +23463,13 @@ pub enum UsageBarKind {
     Plan,
     #[serde(rename = "topup")]
     Topup,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for UsageBarKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Plan => f.write_str("plan"),
             Self::Topup => f.write_str("topup"),
         }
@@ -23757,10 +24356,13 @@ pub enum VoiceRecordStatus {
     Stopped,
     #[serde(rename = "busy")]
     Busy,
+    #[serde(untagged)]
+    NotInContract(crate::word::Word),
 }
 impl ::std::fmt::Display for VoiceRecordStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::NotInContract(word) => ::std::fmt::Display::fmt(&word, f),
             Self::Recording => f.write_str("recording"),
             Self::Stopped => f.write_str("stopped"),
             Self::Busy => f.write_str("busy"),
@@ -23923,7 +24525,58 @@ pub struct WaitBarrierTarget {
     pub reason: ::std::string::String,
     pub target: Target,
     #[serde(rename = "type")]
-    pub type_: Type,
+    pub type_: WaitBarrierTargetType,
+}
+#[doc = "`WaitBarrierTargetType`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum WaitBarrierTargetType {
+    #[serde(rename = "session")]
+    Session,
+    #[serde(rename = "pid")]
+    Pid,
+}
+impl ::std::fmt::Display for WaitBarrierTargetType {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Session => f.write_str("session"),
+            Self::Pid => f.write_str("pid"),
+        }
+    }
+}
+impl ::std::str::FromStr for WaitBarrierTargetType {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "session" => Ok(Self::Session),
+            "pid" => Ok(Self::Pid),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WaitBarrierTargetType {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for WaitBarrierTargetType {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 #[doc = "`WaitBarrierUntil`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -24326,6 +24979,9 @@ pub mod defaults {
     pub(super) fn canonical_list_params_scope() -> super::Scope {
         super::Scope::Live
     }
+    pub(super) fn sent_canonical_list_params_scope() -> super::SentScope {
+        super::SentScope::Live
+    }
     pub(super) fn clarify_lock_params_answer() -> ::serde_json::Value {
         ::serde_json::from_str::<::serde_json::Value>("\"\"").unwrap()
     }
@@ -24385,6 +25041,9 @@ pub mod defaults {
     }
     pub(super) fn i18n_catalog_params_surface() -> super::LocaleSurface {
         super::LocaleSurface::Core
+    }
+    pub(super) fn sent_i18n_catalog_params_surface() -> super::SentLocaleSurface {
+        super::SentLocaleSurface::Core
     }
     pub(super) fn image_render_params_terminal() -> super::Terminal {
         super::Terminal::Unicode

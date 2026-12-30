@@ -520,7 +520,7 @@ fn on_result(
             admission_id.clone(),
             submission_id.clone(),
             receipt,
-            result.status == Status::Queued,
+            result.status,
         ),
         QueueAction::Remove => {
             let id = admission_id.clone().unwrap_or(receipt);
@@ -682,7 +682,7 @@ fn replaced(
     old: Option<AdmissionId>,
     submission_id: Option<SubmissionId>,
     receipt: AdmissionId,
-    queued: bool,
+    status: Status,
 ) -> Vec<Effect> {
     let text = submission_id.as_ref().and_then(|key| sent_text(state, key));
     if let Some(old) = old {
@@ -732,11 +732,11 @@ fn replaced(
         state.queue.plan = Some(plan);
         return vec![effect];
     }
-    finish_plan(state, &plan, queued)
+    finish_plan(state, &plan, status)
 }
 
 /// The last step answered. Check the order, then interrupt when send-now asked for it.
-fn finish_plan(state: &mut SessionState, plan: &MovePlan, last_queued: bool) -> Vec<Effect> {
+fn finish_plan(state: &mut SessionState, plan: &MovePlan, last: Status) -> Vec<Effect> {
     state.queue.plan = None;
     state.queue.in_flight = None;
     state.queue.verify = Some(plan.target.clone());
@@ -744,14 +744,17 @@ fn finish_plan(state: &mut SessionState, plan: &MovePlan, last_queued: bool) -> 
     let Some(generation) = plan.then_interrupt else {
         return Vec::new();
     };
-    if last_queued && running_generation(state) == Some(generation) {
+    if last == Status::Queued && running_generation(state) == Some(generation) {
         return interrupt_now(state);
     }
-    note(
-        state,
-        NoticeKind::System,
-        notices::TURN_ENDED_FIRST.to_string(),
-    );
+    let text = match last {
+        // Whether the prompt waits is not known, so nothing is stopped for it.
+        Status::NotInContract(_) => notices::CHANGE_UNCONFIRMED,
+        Status::Queued | Status::Started | Status::Terminal | Status::Unknown => {
+            notices::TURN_ENDED_FIRST
+        }
+    };
+    note(state, NoticeKind::System, text.to_string());
     Vec::new()
 }
 
@@ -845,7 +848,12 @@ fn on_cancel_receipt(
             take_row(state, &id);
             note(state, NoticeKind::System, notices::NOT_IN_QUEUE.to_string());
         }
-        _ => {}
+        (Status::NotInContract(_), _) => note(
+            state,
+            NoticeKind::System,
+            notices::CHANGE_UNCONFIRMED.to_string(),
+        ),
+        (Status::Queued | Status::Unknown, _) => {}
     }
     Vec::new()
 }
@@ -1087,8 +1095,9 @@ fn steer_answer(
             );
             resubmit(state, &text, id)
         }
-        CanonicalCorrectionAckStatus::Rejected => {
-            // A plain rejection can follow a delivery. Sending it again could run it twice.
+        CanonicalCorrectionAckStatus::Rejected | CanonicalCorrectionAckStatus::NotInContract(_) => {
+            // A plain rejection can follow a delivery, and a word this client does not know says
+            // nothing about it. Sending the text again could run it twice.
             note(
                 state,
                 NoticeKind::System,
@@ -1153,7 +1162,8 @@ pub fn steer_disposition(event: &Event) -> Option<SteerDisposition> {
                 CanonicalCorrectionAckStatus::Rejected if ack.delivered == Some(false) => {
                     SteerDisposition::NotDelivered
                 }
-                CanonicalCorrectionAckStatus::Rejected => SteerDisposition::Uncertain,
+                CanonicalCorrectionAckStatus::Rejected
+                | CanonicalCorrectionAckStatus::NotInContract(_) => SteerDisposition::Uncertain,
             })
         }
         Event::SteerResult(CanonicalCorrectionResult::VoiceStopped(_)) => {
@@ -1402,7 +1412,7 @@ fn reconcile_replace(state: &mut SessionState, call: &InFlight) -> Vec<Effect> {
             call.admission_id.clone(),
             call.submission_id.clone(),
             receipt,
-            true,
+            Status::Queued,
         );
     }
     let (Some(old), Some(key), Some(text)) = (

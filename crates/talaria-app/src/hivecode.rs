@@ -474,6 +474,7 @@ impl HivecodeService {
         let end = match turn {
             TurnState::Finished(TurnOutcome::Completed) => AuthoringEnd::Completed,
             TurnState::Finished(TurnOutcome::Interrupted) => AuthoringEnd::Interrupted,
+            TurnState::Finished(TurnOutcome::Unknown) => AuthoringEnd::Unknown,
             // The state that a session comes back with has no turn. A plan is there or not.
             TurnState::Idle if authoring.interactive_plan => AuthoringEnd::Completed,
             _ => AuthoringEnd::Failed,

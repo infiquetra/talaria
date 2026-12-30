@@ -737,6 +737,8 @@ pub mod notice {
             }
             (AuthoringEnd::Interrupted, None, _) if started => started_then_stopped("interrupted"),
             (AuthoringEnd::Failed, None, _) if started => started_then_stopped("the turn failed"),
+            (AuthoringEnd::Unknown, None, _) if started => started_then_stopped("the turn ended"),
+            (AuthoringEnd::Unknown, None, _) => stopped("the turn ended"),
             (AuthoringEnd::Interrupted, None, _) => stopped("interrupted"),
             (AuthoringEnd::Failed, None, _) => stopped("the turn failed"),
             (_, None, script) if started => format!(

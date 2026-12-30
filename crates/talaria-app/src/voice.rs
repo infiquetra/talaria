@@ -79,7 +79,7 @@ pub enum RecordSettlement {
     Busy,
     /// The gateway answered with an error that does not say the microphone is closed.
     Error { code: i64 },
-    /// No readable reply arrived.
+    /// No reply arrived that says what the microphone does.
     Lost,
 }
 
@@ -92,6 +92,10 @@ impl RecordSettlement {
     #[must_use]
     pub fn of(start: bool, reply: &Result<VoiceRecordResult, CallError>) -> Self {
         match (start, reply) {
+            // The word says nothing about the microphone.
+            (_, Ok(reply)) if matches!(reply.status, VoiceRecordStatus::NotInContract(_)) => {
+                Self::Lost
+            }
             (true, Ok(reply)) if reply.status == VoiceRecordStatus::Recording => Self::Started,
             (true, Ok(_)) => Self::StartRefused,
             (true, Err(CallError::Rpc(error))) if START_REFUSALS.contains(&error.code) => {
@@ -481,6 +485,17 @@ mod tests {
         Err(CallError::Rpc(RpcError::from_value(
             &json!({"code": code, "message": "refused"}),
         )))
+    }
+
+    /// Neither a recording nor a free microphone is claimed.
+    #[test]
+    fn a_status_that_is_not_known_says_nothing_about_the_microphone() {
+        for start in [true, false] {
+            assert_eq!(
+                RecordSettlement::of(start, &answered("warming_up")),
+                RecordSettlement::Lost
+            );
+        }
     }
 
     fn unanswered() -> Result<VoiceRecordResult, CallError> {

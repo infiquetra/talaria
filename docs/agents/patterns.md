@@ -291,7 +291,9 @@ Copy the unescaped `frame` value of one recorded line into the test as a raw str
 recording and line; never copy the `{"frame": ..., "t_ms": ...}` wrapper or type a frame from
 memory. Decode, assert, re-encode, and compare as `serde_json::Value`, never as strings: recordings
 use Python's separators. Keep unmodelled fields with `#[serde(flatten)]`, skip absent options when
-encoding, and never put `deny_unknown_fields` on a wire type: Hermes adds fields often. Real tests
+encoding, and never put `deny_unknown_fields` on a wire type: Hermes adds fields often. It adds words
+too: the generated enums that Hermes sends end in `NotInContract(word)`. Match it by name rather than
+with `_`, show the word or say nothing, and never let it stand for a known one. Real tests
 read `fixtures/frames/` through the replay source in `crates/hermes-client` and decode into
 `hermes-contract`'s generated types; there, an event's `params` requires `type`, `session_id`,
 `payload`, `replay_epoch` and `seq`. Test each real decoder this way on every event kind it handles.

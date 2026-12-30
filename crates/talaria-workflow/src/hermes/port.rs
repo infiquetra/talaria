@@ -656,7 +656,9 @@ fn parse_receipt(method: &str, value: Value, submit: bool) -> Result<Receipt, Po
         Some("started") => AdmissionState::Started,
         Some("unknown") => AdmissionState::Unknown,
         Some("terminal") => AdmissionState::Terminal,
-        _ => {
+        // A state of a newer Hermes: how the turn stands is not known, so the run asks a person.
+        Some(_) => AdmissionState::Unknown,
+        None => {
             return Err(refusal(
                 "unreadable_result",
                 None,
@@ -1211,6 +1213,21 @@ mod tests {
             .unwrap();
         assert_eq!(split.tokens.counted, 1569);
         assert_eq!(split.tokens.cache_read, 1601);
+    }
+
+    #[test]
+    fn a_turn_in_a_state_that_is_not_known_is_neither_running_nor_over() {
+        let receipt = |status: Value| {
+            let value = json!({
+                "admission_id": "a", "authority_epoch": 1, "execution_generation": 1,
+                "outcome": null, "ref": {"profile_id": "p", "session_id": "s"},
+                "sequence": 1, "status": status,
+            });
+            parse_receipt("prompt.receipt", value, false).map(|receipt| receipt.status)
+        };
+        assert_eq!(receipt(json!("on_hold")).unwrap(), AdmissionState::Unknown);
+        assert_eq!(receipt(json!("queued")).unwrap(), AdmissionState::Queued);
+        assert!(receipt(json!(null)).is_err());
     }
 
     #[test]

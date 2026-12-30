@@ -344,10 +344,14 @@ impl McpService {
                         options,
                     )
                     .await;
-                if result
-                    .as_ref()
-                    .is_ok_and(|reply| reply.ok && reply.status != McpOauthPollStatus::Pending)
-                {
+                // A status this client does not know is not an end, so the flow can still be cancelled.
+                if result.as_ref().is_ok_and(|reply| {
+                    let open = matches!(
+                        reply.status,
+                        McpOauthPollStatus::Pending | McpOauthPollStatus::NotInContract(_)
+                    );
+                    reply.ok && !open
+                }) {
                     let mut sign_ins = self.sign_ins();
                     let key = (name.clone(), flow);
                     sign_ins.open.remove(&key);

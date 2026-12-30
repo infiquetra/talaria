@@ -869,7 +869,10 @@ impl HeadlessRun {
                         "Hermes asked this headless turn a question; Talaria skipped it.".into(),
                     );
                 }
-                _ => {}
+                other => self.warn(format!(
+                    "Hermes asked this headless turn for {}, which talaria -p cannot answer.",
+                    piece(other)
+                )),
             }
         }
         if foreign && !self.started && self.phase == Phase::Waiting && !self.cancel_sent {
@@ -1693,6 +1696,29 @@ mod tests {
         assert!(effects.contains(&HeadlessEffect::SkipClarify {
             execution_generation: 7,
             prompt_id: "c-1".to_string(),
+        }));
+    }
+
+    #[test]
+    fn an_approval_of_a_new_kind_is_declined_like_any_other() {
+        let mut run = HeadlessRun::new("hello".to_string());
+        let _ = run.step(opened());
+        let _ = run.step(HeadlessInput::SubmitReplied(SubmitReply::Admitted {
+            admission_id: "adm-1".to_string(),
+            status: "started".to_string(),
+            execution_generation: Some(7),
+        }));
+        let effects = run.step(event(
+            Some("adm-1"),
+            "approval.request",
+            json!({
+                "prompt_id": "p-1", "execution_generation": 7, "approval_kind": "spend",
+                "choices": ["once", "deny"],
+            }),
+        ));
+        assert!(effects.contains(&HeadlessEffect::DenyApproval {
+            execution_generation: 7,
+            prompt_id: "p-1".to_string(),
         }));
     }
 

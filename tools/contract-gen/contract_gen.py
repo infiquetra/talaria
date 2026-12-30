@@ -291,12 +291,13 @@ def preprocess_schemas(contract):
     if "SessionMutateResult" in schemas:
         schemas["SessionMutateResult"]["additionalProperties"] = {}
     # Architecture ruling for section 4.1: only discriminator const properties
-    # become singleton enums, with local titles removed to avoid type collapse.
+    # become singleton enums. Local titles are removed, so that no other field shares
+    # the type: these word lists stay closed (see read_new_words).
     for name, prop in discriminator_properties(contract):
         value = schemas[name]["properties"][prop]
         if "const" in value:
             value["enum"] = [value.pop("const")]
-            value.pop("title", None)
+        value.pop("title", None)
     return document
 
 
@@ -810,16 +811,33 @@ def profile_methods(contract):
                    if any(has_profile(param.get("schema", {})) for param in entry.get("params", []))})
 
 
-def render_methods(entries):
+def render_methods(entries, twice=(), server=False):
+    """`twice` has the types with a closed form of their own for what Talaria sends."""
+    def form(schema, is_sent):
+        name = rust_type_name(schema)
+        return "Sent" + name if is_sent and name in twice else name
+
     chunks = []
     for entry in sorted(entries, key=lambda e: e["name"]):
         name = entry["name"]
         chunks.append('pub mod %s {\npub const NAME: &str = %s;\npub type Params = crate::schemas::%s;\npub type Result = crate::schemas::%s;\npub struct Marker;\nimpl crate::method::Method for Marker {\nconst NAME: &\'static str = NAME;\ntype Params = Params;\ntype Result = Result;\n}\n}\n' %
-                      (snake_case(name), json.dumps(name), rust_type_name(entry["params"][0]["schema"]), rust_type_name(entry["result"]["schema"])))
+                      (snake_case(name), json.dumps(name), form(entry["params"][0]["schema"], not server), form(entry["result"]["schema"], server)))
     return "".join(chunks)
 
 
-def render_events(contract, server=False):
+def render_each_method(contract):
+    """A macro that names the module of every method, for the tests that go over the whole contract."""
+    modules = ["methods::{}::{}".format(transport, snake_case(entry["name"]))
+               for transport, catalogue in (("canonical", "x-canonical-methods"), ("legacy", "methods"))
+               for entry in contract[catalogue]]
+    modules += ["server_requests::" + snake_case(entry["name"]) for entry in contract["x-server-requests"]]
+    return ("/// `each_method!(take)` calls `take!` with the module of every method and server request.\n"
+            "#[macro_export]\nmacro_rules! each_method {\n    ($take:ident) => {\n        $take! {\n"
+            + "".join("            {},\n".format(module) for module in sorted(modules))
+            + "        }\n    };\n}\n")
+
+
+def render_events(contract, server=False, twice=()):
     entries = contract["x-server-requests" if server else "x-notifications"]
     variants, required = {}, {}
     for entry in entries:
@@ -842,7 +860,7 @@ def render_events(contract, server=False):
         text += "(" + json.dumps(name) + ", &[" + ",".join(json.dumps(f) for f in fields) + "]),\n"
     text += "];\n"
     if server:
-        text += render_methods(entries)
+        text += render_methods(entries, twice, server)
     return text
 
 
@@ -953,6 +971,106 @@ def read_times_leniently(schemas):
     return schemas
 
 
+# A type name in generated source: not part of a path, a string or the name of an enum variant.
+TYPE_NAME = r"(?<![:\w\"`])(?<!^    )({})(?![\w\"])"
+NEW_WORD = "NotInContract"
+
+
+def items_of(source):
+    """The top-level items of generated source: the type each belongs to, whether it defines it, and its text."""
+    items, lines = [], []
+    for line in source.splitlines(keepends=True):
+        lines.append(line)
+        if not re.match(r"\}$|[^\s#].*;$|pub .*\}$", line):
+            continue
+        text, lines = "".join(lines), []
+        definition = re.search(r"^pub (?:struct|enum) (\w+)", text, re.M)
+        owner = definition or re.search(r"^impl\b.*?(\w+) \{$", text, re.M)
+        items.append((owner and owner.group(1), bool(definition), text))
+    return items + [(None, False, "".join(lines))]
+
+
+def read_new_words(schemas, contract):
+    """Let every word list that Hermes sends read a word that the contract does not have.
+
+    Such an enum gains a last variant with the word as Hermes sent it. A union whose
+    members a word tells apart gains one with the whole value instead. Those words stay closed, or the
+    first member would take every value. What Talaria sends stays closed: a type that goes both ways
+    gets a second, closed form with Sent before its name. Returns the source and the names of these types.
+    """
+    items = items_of(schemas)
+    defined = {owner: re.sub(r"^ *#\[.*?\]\n", "", text, flags=re.M | re.S)
+               for owner, is_definition, text in items if is_definition}
+    any_type = re.compile(TYPE_NAME.format(r"[A-Z]\w*"), re.M)
+    uses = {name: {used for used in any_type.findall(text) if used in defined and used != name}
+            for name, text in defined.items()}
+
+    def reached(names):
+        seen, pending = set(), list(names)
+        while pending:
+            name = pending.pop()
+            if name in uses and name not in seen:
+                seen.add(name)
+                pending.extend(uses[name])
+        return seen
+
+    roots = {True: set(), False: set()}
+    for catalogue in CATALOGUES:
+        for entry in contract[catalogue]:
+            is_call = catalogue in CATALOGUES[:2]
+            roots[is_call].update(pascal_case(name) for name in references(entry.get("params", [])))
+            roots[not is_call].update(pascal_case(name) for name in references(entry.get("result", {})))
+    sent, received = reached(roots[True]), reached(roots[False])
+
+    told_apart = set()
+    for name, prop in discriminator_properties(contract):
+        if pascal_case(name) not in defined:
+            continue
+        field = re.search(r"^    pub {}_?: (\w+),$".format(re.escape(prop)), defined[pascal_case(name)], re.M)
+        if not field:
+            raise ContractError("no word list tells {}.{} apart; update read_new_words".format(name, prop))
+        told_apart.add(field.group(1))
+    holders = {name for name, used in uses.items() if used & told_apart}
+    opened = {}
+    for name, text in defined.items():
+        if not text.startswith("pub enum") or name in told_apart or name in sent - received:
+            continue
+        payloads = re.findall(r"^    \w+\((.*)\),$", text, re.M)
+        if not payloads:
+            opened[name] = "#[serde(untagged)]\n    {}(crate::word::Word)".format(NEW_WORD)
+        elif set(payloads) <= holders:
+            opened[name] = "{}(::serde_json::Value)".format(NEW_WORD)
+        if name in opened and re.search(r"^    {}\b".format(NEW_WORD), text, re.M):
+            raise ContractError("{} has a word that reads as {}; rename the variant".format(name, NEW_WORD))
+
+    twice = {name for name in sent & received if reached([name]) & set(opened)}
+    in_two_forms = re.compile(TYPE_NAME.format("|".join(sorted(twice)) or "(?!)"), re.M)
+    default_of = re.compile(r"( +pub\(super\) fn )(\w+)(\(\) -> super::)(?:{})\b.*?\n    \}}\n".format(
+        "|".join(sorted(twice)) or "(?!)"), re.S)
+    defaults = {match.group(2) for match in default_of.finditer(schemas)}
+
+    def as_sent(text):
+        text = re.sub(r"\bdefaults::(\w+)", lambda match: "defaults::{}{}".format(
+            "sent_" if match.group(1) in defaults else "", match.group(1)), text)
+        return in_two_forms.sub(r"Sent\1", text)
+
+    result = []
+    for owner, is_definition, text in items:
+        if owner in twice:
+            result.append(as_sent(text))
+        elif owner in sent - received:
+            text = as_sent(text)
+        if owner in opened and is_definition:
+            text = "{}    {},\n}}\n".format(text.rstrip()[:-1], opened[owner])
+        elif owner in opened and "::std::fmt::Display for" in text:
+            text = text.replace("match *self {", "match *self {{\n            Self::{}(word) => ::std::fmt::Display::fmt(&word, f),".format(NEW_WORD), 1)
+        result.append(text)
+    super_name = re.compile(r"super::({})\b".format("|".join(sorted(twice)) or "(?!)"))
+    source = default_of.sub(lambda match: match.group(0) + super_name.sub(
+        r"super::Sent\1", match.group(0).replace("fn ", "fn sent_", 1)), "".join(result))
+    return source, twice
+
+
 def generate(contract_path=CONTRACT, out=OUT, hermes_checkout=None, pin=None, owner_file=OWNER_FILE):
     raw = Path(contract_path).read_bytes()
     contract = json.loads(raw.decode("utf-8-sig"))
@@ -971,7 +1089,7 @@ def generate(contract_path=CONTRACT, out=OUT, hermes_checkout=None, pin=None, ow
             env["RUSTFMT"] = shutil.which("rustfmt")
         run(["cargo", "typify", temp / "all.json", *TYPIFY_ARGUMENTS, "-o", temp / "schemas.rs"], env=env)
         schemas = (temp / "schemas.rs").read_text()
-        schemas = postprocess_schemas_rs(schemas)
+        schemas, twice = read_new_words(postprocess_schemas_rs(schemas), contract)
         if len(schemas.splitlines()) > 300000:
             raise ContractError("generated schemas exceed 300000 lines; review what typify now emits")
         canonical = {e["name"] for e in contract["x-canonical-methods"]}
@@ -982,11 +1100,12 @@ def generate(contract_path=CONTRACT, out=OUT, hermes_checkout=None, pin=None, ow
                 if transport == "canonical" or (name not in canonical and native_method(name, owners)):
                     native += "impl NativeMethod for crate::methods::{}::{}::Marker {{}}\n".format(transport, snake_case(name))
         files = {
-            "mod.rs": "pub mod schemas;\npub mod methods;\npub mod native;\npub mod events;\npub mod server_requests;\npub mod profile_methods;\n",
+            "mod.rs": "mod each_method;\npub mod schemas;\npub mod methods;\npub mod native;\npub mod events;\npub mod server_requests;\npub mod profile_methods;\n",
             "profile_methods.rs": "pub const PROFILE_METHODS: &[&str] = &[\n" + "".join("    {},\n".format(json.dumps(name)) for name in profile_methods(contract)) + "];\n",
+            "each_method.rs": render_each_method(contract),
             "schemas.rs": schemas,
-            "methods.rs": "pub mod legacy {\n" + render_methods(contract["methods"]) + "}\npub mod canonical {\n" + render_methods(contract["x-canonical-methods"]) + "}\n",
-            "events.rs": render_events(contract), "server_requests.rs": render_events(contract, True), "native.rs": native,
+            "methods.rs": "pub mod legacy {\n" + render_methods(contract["methods"], twice) + "}\npub mod canonical {\n" + render_methods(contract["x-canonical-methods"], twice) + "}\n",
+            "events.rs": render_events(contract), "server_requests.rs": render_events(contract, True, twice), "native.rs": native,
         }
         for name, contents in files.items():
             allowances = ""

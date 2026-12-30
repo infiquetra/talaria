@@ -11,6 +11,7 @@ use super::{
     TurnState,
 };
 use hermes_contract::events::Notification;
+use hermes_contract::word::Word;
 use serde_json::Value;
 
 /// Apply a live event with the elapsed milliseconds from the application clock.
@@ -839,6 +840,9 @@ fn session(
                 state.reclaim(nonblank(payload, "stored_session_id"));
             }
         }
+        _ if super::prompts::settles(state, name, payload) => {
+            super::prompts::session(state, name, payload);
+        }
         _ if !unknown || hermes_contract::events::is_known_undrawn(name) => {}
         _ => {
             let safe = if !name.is_empty()
@@ -1022,12 +1026,12 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
         finish_turn(state, TurnOutcome::Interrupted, live_ms);
         return;
     }
-    let (outcome, unknown) = match payload.get("status") {
-        None | Some(Value::Null) => (TurnOutcome::Completed, false),
-        Some(Value::String(status)) if status == "complete" => (TurnOutcome::Completed, false),
-        Some(Value::String(status)) if status == "interrupted" => (TurnOutcome::Interrupted, false),
-        Some(Value::String(status)) if status == "error" => (TurnOutcome::Failed, false),
-        _ => (TurnOutcome::Failed, true),
+    let outcome = match payload.get("status").unwrap_or(&Value::Null) {
+        Value::Null => TurnOutcome::Completed,
+        status if status == "complete" => TurnOutcome::Completed,
+        status if status == "interrupted" => TurnOutcome::Interrupted,
+        status if status == "error" => TurnOutcome::Failed,
+        _ => TurnOutcome::Unknown,
     };
     state.seal_reasoning();
     if !state.had_reasoning
@@ -1064,12 +1068,21 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
             super::cell::mark_unanswered_reasoning_except(&mut state.cells[start..], &sealed);
         }
         TurnOutcome::Interrupted => {}
+        TurnOutcome::Unknown => {
+            complete_text(state, payload);
+            let said = serde_json::from_value::<Word>(payload["status"].clone());
+            let said = said.map_or_else(|_| String::new(), |word| format!(": {word}"));
+            state.notice(
+                NoticeKind::Diagnostic,
+                format!("Hermes ended the turn{said}."),
+                None,
+            );
+        }
         TurnOutcome::Failed => {
             // Hermes marks an error reply partial when its text is the answer produced before
             // the failure, not the error itself. Keep it ahead of the notice unless this turn
             // already shows a reply.
-            if !unknown
-                && payload["partial"] == Value::Bool(true)
+            if payload["partial"] == Value::Bool(true)
                 && let Some(reply) = nonblank(payload, "text")
             {
                 let start = state.turn_start.min(state.cells.len());
@@ -1083,13 +1096,9 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
             let detail = payload["error_surface"]
                 .as_object()
                 .map(|value| Value::Object(value.clone()));
-            let kind = if unknown {
-                ErrorKind::Unknown
-            } else {
-                ErrorKind::for_layer(payload["error_surface"]["layer"].as_str())
-            };
+            let kind = ErrorKind::for_layer(payload["error_surface"]["layer"].as_str());
             state.classify_next_notice(kind);
-            if !unknown && safety_refusal(payload) {
+            if safety_refusal(payload) {
                 // The readable text explains the refusal; `error` holds only the provider's code
                 // and detail. A partial text is the answer, already drawn above.
                 let text = nonblank(payload, "text")
@@ -1097,32 +1106,25 @@ fn complete(state: &mut SessionState, payload: &Value, live_ms: Option<u64>) {
                     .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
                 state.refusal_notice(text.to_owned(), detail);
             } else {
-                if !unknown {
-                    state.failed_turn = Some((
-                        state.next_id(),
-                        FailedTurn {
-                            recording: None,
-                            kind,
-                            surface: detail.clone(),
-                            billing: payload
-                                .get("billing")
-                                .filter(|value| value.is_object())
-                                .cloned(),
-                            observed_from_start: state.observed_from_start
-                                && !state.resumed_running,
-                            tool_events: state.tool_events,
-                            queued_behind: state.has_waiting_prompt(),
-                        },
-                    ));
-                }
-                let text = if unknown {
-                    "Hermes ended the turn with a status this version of Talaria does not recognise."
-                } else {
-                    nonblank(payload, "error")
-                        .or_else(|| nonblank(payload, "text"))
-                        .or_else(|| nonblank(payload, "failure_reason"))
-                        .unwrap_or("Hermes could not finish the turn.")
-                };
+                state.failed_turn = Some((
+                    state.next_id(),
+                    FailedTurn {
+                        recording: None,
+                        kind,
+                        surface: detail.clone(),
+                        billing: payload
+                            .get("billing")
+                            .filter(|value| value.is_object())
+                            .cloned(),
+                        observed_from_start: state.observed_from_start && !state.resumed_running,
+                        tool_events: state.tool_events,
+                        queued_behind: state.has_waiting_prompt(),
+                    },
+                ));
+                let text = nonblank(payload, "error")
+                    .or_else(|| nonblank(payload, "text"))
+                    .or_else(|| nonblank(payload, "failure_reason"))
+                    .unwrap_or("Hermes could not finish the turn.");
                 state.notice(NoticeKind::Error, text.to_owned(), detail);
             }
         }
@@ -1138,7 +1140,7 @@ fn finish_turn(state: &mut SessionState, outcome: TurnOutcome, live_ms: Option<u
     state.seal_read_run();
     state.fold_council(Some(outcome));
     if let Some(now) = live_ms
-        && outcome != TurnOutcome::Failed
+        && matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted)
     {
         let elapsed = state
             .turn_started_ms

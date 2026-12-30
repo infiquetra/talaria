@@ -12,6 +12,8 @@ pub(super) struct SignIn {
     pub failures: u8,
     pub paste: bool,
     pub callback: bool,
+    /// The state of the sign-in in the word of Hermes, when this client does not know it.
+    pub said: Option<hermes_contract::word::Word>,
 }
 pub fn over_ssh(var: impl Fn(&str) -> Option<String>) -> bool {
     ["SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"]
@@ -81,6 +83,7 @@ pub(super) fn start(state: &mut McpState, name: String) -> Vec<McpEffect> {
         failures: 0,
         paste: false,
         callback: false,
+        said: None,
     }));
     state.notice = None;
     vec![McpEffect::StartSignIn { name }]
@@ -256,8 +259,14 @@ pub(super) fn polled(
         }
     } else if let Ok(reply) = result {
         signin.failures = 0;
+        signin.said = None;
         match reply.status {
             McpOauthPollStatus::Pending => None,
+            // Neither done nor failed as far as this client can tell, so it keeps asking.
+            McpOauthPollStatus::NotInContract(word) => {
+                signin.said = Some(word);
+                None
+            }
             McpOauthPollStatus::Approved => {
                 changed(state);
                 state.installed_hint.remove(&name);

@@ -310,11 +310,21 @@ fn council_of_a_turn_stopped_elsewhere_while_the_answer_streams_names_no_writer(
     );
 }
 
+/// The reply stands below, so "no final answer" would be a guess.
+#[test]
+fn council_of_a_turn_that_ended_in_a_new_way_says_nothing_about_its_answer() {
+    let mut turn = Turn::new();
+    turn.round("custom:agg").send(
+        "message.complete",
+        json!({"status": "something new", "text": "?"}),
+    );
+    assert_eq!(turn.receipts(), ["council: 2 of 3 answered"]);
+}
+
 #[test]
 fn council_whose_aggregator_failed_says_no_final_answer() {
     for complete in [
         json!({"status": "error", "text": "The request was rejected.", "failure_reason": "format_error"}),
-        json!({"status": "something new", "text": "?"}),
         // Hermes completes this turn, with a notice of its own as the text.
         json!({"status": "complete", "text": "No reply this time.", "failure_reason": "empty_response"}),
         json!({"status": "complete", "text": ""}),

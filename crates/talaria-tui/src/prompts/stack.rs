@@ -46,7 +46,7 @@ enum Identity {
 #[derive(Clone)]
 enum Content {
     Connection(ConnectionContent),
-    Prompt(PromptCell),
+    Prompt(Box<PromptCell>),
     Masked(MaskedView),
     UsageLimit(UsageLimitCard),
 }
@@ -899,7 +899,7 @@ impl PromptStack {
                     .map(|cell| {
                         (
                             Identity::Prompt(cell.key.clone()),
-                            Content::Prompt((*cell).clone()),
+                            Content::Prompt(Box::new((*cell).clone())),
                         )
                     }),
             );
@@ -1903,13 +1903,12 @@ impl PromptSection<'_> {
             }
             Content::Prompt(cell) => (
                 if cell.kind == PromptKind::ServerRequest {
-                    cell.command.as_deref().unwrap_or_default()
+                    cell.command.as_deref().unwrap_or_default().to_owned()
                 } else if cell.kind == PromptKind::Approval {
-                    "Approval needed"
+                    approval_title(cell)
                 } else {
-                    "Question"
-                }
-                .to_owned(),
+                    "Question".to_owned()
+                },
                 None,
             ),
             Content::Masked(view) => {
@@ -1956,6 +1955,16 @@ impl PromptSection<'_> {
             Content::Prompt(cell) if cell.kind == PromptKind::ServerRequest => {
                 let method = cell.command.as_deref().unwrap_or_default();
                 rows.add(t::DIALOG_MUTED, "asked while you were away");
+                let reason = cell.context.reason();
+                for text in [&cell.question, &cell.description, &reason]
+                    .into_iter()
+                    .flatten()
+                {
+                    rows.capped(t::DIALOG_TEXT, text);
+                }
+                for choice in shown_approval_choices(&cell.choices) {
+                    rows.add(t::DIALOG_TEXT, &format!("  {choice}"));
+                }
                 if let Some(seconds) = recovered_limit_seconds(method) {
                     rows.add(t::DIALOG_MUTED, &format!("limit {seconds} s"));
                 }
@@ -1990,7 +1999,7 @@ impl PromptSection<'_> {
                 if cell.jobs.is_empty() {
                     if let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty()) {
                         rows.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
-                            append_approval_command(rows, command, width);
+                            append_approval_command(rows, cell, command, width);
                         });
                     }
                     if let Some(description) = &cell.description {
@@ -2420,7 +2429,7 @@ impl PromptSection<'_> {
             };
             single.capped(
                 t::DIALOG_TITLE,
-                &card_header("Approval needed", card, stack),
+                &card_header(&approval_title(cell), card, stack),
             );
             single.rows.truncate(1);
             if !single.rows.is_empty() && single.rows.len() <= remaining {
@@ -2477,9 +2486,17 @@ impl PromptSection<'_> {
         let place = stack.place(cell);
         let mut parts = if several {
             Vec::new()
+        } else if cell.context.kind.is_some() {
+            // Only the text of Hermes says what a yes to this kind means, such as what it costs.
+            vec![Part::Description, Part::Command]
         } else {
             vec![Part::Command, Part::Description]
         };
+        let mut unread = cell.context.kind.is_some()
+            && cell
+                .description
+                .as_ref()
+                .is_some_and(|text| !text.is_empty());
         let urgent = place.as_ref().is_some_and(|place| place.warning);
         parts.insert(if urgent { 0 } else { parts.len() }, Part::Place);
         for part in parts {
@@ -2501,13 +2518,16 @@ impl PromptSection<'_> {
             };
             match part {
                 Part::Command => single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
-                    append_approval_command(rows, text, width);
+                    append_approval_command(rows, cell, text, width);
                 }),
                 Part::Description => single.capped(t::DIALOG_TEXT, text),
                 Part::Place => {
                     let token = place.as_ref().map_or(t::DIALOG_TEXT, place_token);
                     single.sentences(token, text);
                 }
+            }
+            if matches!(part, Part::Description) {
+                unread &= single.rows.len() > remaining;
             }
             single.rows.truncate(remaining);
             remaining -= single.rows.len();
@@ -2530,6 +2550,10 @@ impl PromptSection<'_> {
         // Nobody may allow several jobs without seeing how many they are.
         let count = kept_count(cell);
         if several && !out.iter().any(|line| line.to_string().contains(&count)) {
+            stack.approval_confirm_blocked.set(true);
+        }
+        // Nor say yes to a kind this client does not know without the whole text about it.
+        if unread {
             stack.approval_confirm_blocked.set(true);
         }
         Some(out)
@@ -2947,7 +2971,26 @@ fn add_capped_prefixed(rows: &mut Vec<Line<'static>>, prefix: &str, body: &str, 
     add_capped(rows, &combined, width);
 }
 
-fn append_approval_command(rows: &mut Vec<Line<'static>>, command: &str, width: u16) {
+/// The title names a kind this client does not know, in the word of Hermes.
+fn approval_title(cell: &PromptCell) -> String {
+    cell.context.kind.map_or_else(
+        || "Approval needed".to_owned(),
+        |kind| format!("Approval needed: {kind}"),
+    )
+}
+
+fn append_approval_command(
+    rows: &mut Vec<Line<'static>>,
+    cell: &PromptCell,
+    command: &str,
+    width: u16,
+) {
+    // Of a kind this client does not know it cannot say that a shell would run it.
+    let first = if cell.context.kind.is_none() {
+        "$ "
+    } else {
+        "  "
+    };
     let (command, cut) = bounded_source(command, width);
     let inner = width.saturating_sub(2).max(1);
     let mut shown = Vec::new();
@@ -2960,7 +3003,7 @@ fn append_approval_command(rows: &mut Vec<Line<'static>>, command: &str, width: 
             capped_wrap(&approval_command_row(source), inner, room)
         };
         for line in wrapped {
-            let prefix = if shown.is_empty() { "$ " } else { "  " };
+            let prefix = if shown.is_empty() { first } else { "  " };
             shown.push(Line::from(format!("{prefix}{line}")));
         }
         hidden += extra;

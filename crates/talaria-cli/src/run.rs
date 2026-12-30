@@ -2770,7 +2770,8 @@ impl TurnZoneTracker {
                 }
                 talaria_core::session::TurnState::Finished(
                     talaria_core::session::TurnOutcome::Failed
-                    | talaria_core::session::TurnOutcome::Interrupted,
+                    | talaria_core::session::TurnOutcome::Interrupted
+                    | talaria_core::session::TurnOutcome::Unknown,
                 ) => {
                     self.phase = TurnZonePhase::Idle;
                     Some(1)

@@ -77,7 +77,8 @@ impl SteerAnswer {
                         CanonicalCorrectionAckStatus::Rejected if ack.delivered == Some(false) => {
                             SteerOutcome::NotTaken
                         }
-                        CanonicalCorrectionAckStatus::Rejected => SteerOutcome::Unknown,
+                        CanonicalCorrectionAckStatus::Rejected
+                        | CanonicalCorrectionAckStatus::NotInContract(_) => SteerOutcome::Unknown,
                     };
                     answer.ack = Some(ack);
                 }

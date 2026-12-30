@@ -6,11 +6,15 @@ use std::collections::BTreeSet;
 
 use hermes_contract::schemas::{
     GoalSnapshot, GoalSnapshotWaitBarrier, HeartbeatSnapshot, LoopSnapshot, SessionControlSnapshot,
-    Type as WaitTargetType,
+    WaitBarrierTargetType as WaitTargetType,
 };
 
 use super::present::PLAN_MODE_NOTE;
 use super::rows::rows;
+use crate::usage_report::clean;
+
+/// The longest word or reason that is kept of a wait this client does not know.
+const WAIT_TEXT: usize = 200;
 
 /// What reached the automation state.
 #[derive(Clone, Debug)]
@@ -261,6 +265,13 @@ pub enum WaitView {
     Pid {
         /// The process it waits on.
         target: String,
+        /// Why it waits.
+        reason: String,
+    },
+    /// Something this client does not know.
+    Other {
+        /// The word of Hermes for it.
+        what: String,
         /// Why it waits.
         reason: String,
     },
@@ -595,6 +606,15 @@ fn goal_view(goal: GoalSnapshot) -> Result<GoalView, DecodeError> {
             until_ms: epoch_ms(until.until_at, "goal.wait_barrier.until_at")?,
             reason: until.reason,
         }),
+        Some(GoalSnapshotWaitBarrier::NotInContract(value)) => {
+            let text = |name: &str| clean(value[name].as_str().unwrap_or_default(), WAIT_TEXT);
+            Some(WaitView::Other {
+                what: Some(text("type"))
+                    .filter(|word| !word.is_empty())
+                    .unwrap_or_else(|| "something else".to_owned()),
+                reason: text("reason"),
+            })
+        }
         Some(GoalSnapshotWaitBarrier::Target(target)) => {
             let (text, reason) = (target.target.to_string(), target.reason);
             Some(match target.type_ {

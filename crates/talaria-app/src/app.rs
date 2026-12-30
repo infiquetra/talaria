@@ -11324,7 +11324,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         } => {
             use hermes_contract::schemas::{
                 ConnectionAnswer, ConnectionAnswerStatus, ConnectionAnswerTarget,
-                ConnectionSettleReason,
+                SentConnectionSettleReason,
             };
             let Some(opened) = state
                 .opened
@@ -11352,7 +11352,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
             let result = if choice == ConnectionChoice::Continue {
                 ConnectionAnswer {
-                    settled_by: Some(ConnectionSettleReason::Continue),
+                    settled_by: Some(SentConnectionSettleReason::Continue),
                     ..ConnectionAnswer::default()
                 }
             } else {
@@ -23828,13 +23828,10 @@ fn apply<S: Screen>(
                 let call = fleet_steer::call(state, &key, effect);
                 executor.send_later(async move {
                     let answer = match call {
-                        Ok(call) => call.run().await,
+                        Ok(call) => Box::new(call.run().await),
                         Err(answer) => answer,
                     };
-                    AppMessage::FleetSteered {
-                        key,
-                        answer: Box::new(answer),
-                    }
+                    AppMessage::FleetSteered { key, answer }
                 });
             }
             AppEffect::CorrectionSteer { op, effect } => {
@@ -23949,6 +23946,13 @@ fn apply<S: Screen>(
                             if !error.message.trim().is_empty() =>
                         {
                             (Vec::new(), vec![error.message])
+                        }
+                        Ok(reply)
+                            if let hermes_contract::schemas::ClarifyLockStatus::NotInContract(
+                                word,
+                            ) = reply.status =>
+                        {
+                            (Vec::new(), vec![crate::prompts::unconfirmed(word)])
                         }
                         _ => (Vec::new(), vec![fallback.to_owned()]),
                     };
@@ -26501,7 +26505,7 @@ pub(crate) async fn run_foreground(
                 AppEffect::FleetSteer { key, effect } => {
                     let answer = match fleet_steer::call(state, &key, effect) {
                         Ok(call) => call.run().await,
-                        Err(answer) => answer,
+                        Err(answer) => *answer,
                     };
                     let outcome = match state.opened.as_mut() {
                         Some(opened) => answer.settle(&mut opened.state),
@@ -36832,6 +36836,8 @@ fn run_voice_effect(
                             R::Recording => RecordStatus::Recording,
                             R::Stopped => RecordStatus::Stopped,
                             R::Busy => RecordStatus::Busy,
+                            // It says nothing about the microphone, like an answer that is late.
+                            R::NotInContract(_) => return send(I::RecordUnanswered { start }),
                         };
                         send(I::RecordReply {
                             start,

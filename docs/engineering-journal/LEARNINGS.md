@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-30 — One new word kept a session from opening
+
+**Evidence.** Hermes at `95521a40` (after v1.1.1) has three places with a new word: `send_next` in `controls` of a waiting prompt, and `spend` in
+`ApprovalKind` and in `approval_kind` of a waiting question. The test puts a new word into every list of the v1.1.1 contract that Hermes sends:
+
+| | Places | Refused the whole answer |
+|---|---|---|
+| Before | 295 | 251 |
+| After | 295 | 0 |
+
+The other 44 are fixed words, which the generated types read as any text. `session.create` and `session.resume` were among the 251, with
+`unknown variant`, for one word in one waiting prompt. With the gateway of `95521a40` in the lab and a prompt waiting, `talaria --continue` ended with
+"the session reply did not decode", and the window that had the session open lost its queue. Now both show the queue, and steering and changing the
+waiting prompt work. A lab tool that calls Hermes's own `ask_spend` gave the `spend` card with its price, live and in a session that was opened later.
+
+**Mechanism.** serde refuses an unknown variant, and the error goes up to the outermost value. With an untagged union the message no longer even names
+the word: "data did not match any variant of untagged enum".
+
+**A trap.** `#[serde(untagged)]` on the last variant reads what is left, so the words that tell the members of a union apart must stay closed. Otherwise the
+first member takes every value. The union itself gets the variant instead.
+
+**Rule.** A list of words in an answer of another program is open. Decode it so, and test it with a word that nobody has yet.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.

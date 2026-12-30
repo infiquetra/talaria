@@ -26,7 +26,7 @@ use ratatui::{
 use std::borrow::Cow;
 pub use swarm::Motions as SwarmMotions;
 use talaria_core::background::format_elapsed;
-use talaria_core::subagents::RowState;
+use talaria_core::subagents::{RowState, SubagentRow};
 pub use talaria_workflow::progress::live::ProgressKey;
 use talaria_workflow::progress::{
     AgentNode, AgentState, RunState, format_money, format_tokens,
@@ -1405,7 +1405,7 @@ fn node_line(keys: Keys<'_>, node: &NodeKey) -> String {
             .agent(key)
             .and_then(|a| a.subagents.get(id))
             .map(|r| {
-                let (glyph, status) = subagent_status(&r.state, s.subagent_stopping(key, id));
+                let (glyph, status) = subagent_status(r, s.subagent_stopping(key, id));
                 format!("{glyph} {} · {status}", r.goal)
             })
             .unwrap_or_default(),
@@ -1430,11 +1430,14 @@ fn agent_status(agent: &AgentNode, keys: Keys<'_>) -> (char, Cow<'static, str>) 
     (glyph, status.into())
 }
 
-fn subagent_status(state: &RowState, stopping: bool) -> (char, &'static str) {
+fn subagent_status(row: &SubagentRow, stopping: bool) -> (char, Cow<'static, str>) {
     if stopping {
-        return ('◌', "stopping");
+        return ('◌', "stopping".into());
     }
-    let status = match state {
+    if let Some(word) = row.said {
+        return (row.state.glyph(), word.to_string().into());
+    }
+    let status = match row.state {
         RowState::Queued => "queued",
         RowState::Running => "running",
         RowState::Completed => "done",
@@ -1442,7 +1445,7 @@ fn subagent_status(state: &RowState, stopping: bool) -> (char, &'static str) {
         RowState::Interrupted => "interrupted",
         RowState::Gone => "gone",
     };
-    (state.glyph(), status)
+    (row.state.glyph(), status.into())
 }
 fn attention_suffix(count: usize) -> String {
     match count {

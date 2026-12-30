@@ -94,6 +94,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A newer Hermes can use words that this version of Talaria does not know. Before, one such word kept a session from opening, for example when a prompt was waiting in it. Now everything else is read, and the word is shown as Hermes wrote it, or nothing is said about it. It never counts as "done", "allowed" or "on".
+- Approvals of a new kind, such as Hermes asking before it spends money, are shown with their kind, the price and all that Hermes says. Only you answer them.
+- A turn that Hermes ended in a way that Talaria does not know keeps the agent's reply. Before, it was called failed and the reply was gone.
 - When you open a session just as a queued prompt starts to run, that prompt now stands above its answer. Before, the answer could stand there alone.
 - The list of all workflow runs names the keys that you bound, and the key that opens the results of a run.
 - After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.

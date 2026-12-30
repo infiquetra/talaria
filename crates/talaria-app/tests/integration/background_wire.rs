@@ -281,6 +281,11 @@ fn call_failures_map_onto_the_notes() {
             text: "still running".to_string(),
         }
     );
+    let word = serde_json::from_value(json!("stopping")).expect("a new word");
+    assert_eq!(
+        kill_outcome(Ok(kill_result(word, None))),
+        KillOutcome::Failed(CallFailure::Unknown)
+    );
     assert_eq!(
         kill_outcome(Err(CallError::NotConnected)),
         KillOutcome::Failed(CallFailure::NotSent)

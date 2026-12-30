@@ -48,7 +48,10 @@ impl SignIns {
         profile: &str,
         first_look: Option<&str>,
     ) -> Option<SignInNotice> {
-        if report.reason.as_deref() == Some(UNREACHABLE) {
+        // A status this client does not know says neither that it works nor that it stopped.
+        if report.reason.as_deref() == Some(UNREACHABLE)
+            || matches!(report.status, Status::NotInContract(_))
+        {
             return None;
         }
         let of = report.profile.as_deref().unwrap_or("default");
@@ -71,7 +74,7 @@ impl SignIns {
             Status::Healthy if here && was_stale && was_told => Some(SignInNotice::Works(format!(
                 "The sign-in to {label} works again."
             ))),
-            _ => None,
+            Status::Stale | Status::Healthy | Status::Absent | Status::NotInContract(_) => None,
         };
         let told = stale && (was_told || matches!(notice, Some(SignInNotice::Stopped(_))));
         self.known.insert(
@@ -158,6 +161,24 @@ mod tests {
         assert_eq!(tell("stale", None, 6.0), stopped(""));
         assert_eq!(tell("absent", None, 7.0), None);
         assert_eq!(tell("healthy", None, 8.0), None);
+    }
+
+    /// A status of a newer Hermes is no news, and what is known about the sign-in stays known.
+    #[test]
+    fn a_status_that_is_not_known_tells_nothing_and_forgets_nothing() {
+        let mut watch = SignIns::default();
+        let mut tell =
+            |status, at| watch.report(&report("openai-codex", status, None, at), "default", None);
+        assert_eq!(tell("resting", 1.0), None);
+        assert_eq!(tell("stale", 2.0), stopped(""));
+        assert_eq!(tell("resting", 3.0), None);
+        assert_eq!(tell("stale", 4.0), None);
+        assert_eq!(
+            tell("healthy", 5.0),
+            Some(SignInNotice::Works(
+                "The sign-in to OpenAI Codex works again.".into()
+            ))
+        );
     }
 
     /// Every start of Talaria takes a first look. A dead sign-in that this session does not use

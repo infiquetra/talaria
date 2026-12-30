@@ -788,6 +788,28 @@ fn dropped_total(records: &[Value]) -> usize {
         .sum()
 }
 
+/// A recording of a newer Hermes is worth something only with the words that it really sent.
+#[test]
+fn a_word_that_the_contract_does_not_list_is_recorded_as_it_came() {
+    let sink = Sink::default();
+    let recorder =
+        Recorder::from_writer(SharedBuf(Arc::clone(&sink)), options()).expect("from_writer");
+    let frame = json!({
+        "jsonrpc": "2.0", "method": "event",
+        "params": {"type": "approval.request", "session_id": "s1", "seq": 1, "payload": {
+            "approval_kind": "spend", "controls": ["replace", "send_next"],
+        }},
+    })
+    .to_string();
+    recorder.record_inbound(1, &frame);
+    recorder.finish().expect("finish");
+    let bytes = sink_bytes(&sink);
+    let records = parse_lines(&bytes);
+    let payload = &records[1]["frame"]["params"]["payload"];
+    assert_eq!(payload["approval_kind"], "spend");
+    assert_eq!(payload["controls"], json!(["replace", "send_next"]));
+}
+
 #[test]
 fn slow_writer_never_blocks_and_drops_are_recorded() {
     const CAPACITY: usize = 4;

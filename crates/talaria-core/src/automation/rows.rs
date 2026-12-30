@@ -148,6 +148,7 @@ fn goal_row(goal: &GoalView, now_ms: u64) -> Option<AutomationRow> {
                 WaitView::Until { reason, .. } => ("due now".to_owned(), reason),
                 WaitView::Session { target, reason } => (format!("on session {target}"), reason),
                 WaitView::Pid { target, reason } => (format!("on pid {target}"), reason),
+                WaitView::Other { what, reason } => (format!("on {what}"), reason),
             };
             let mut detail = vec![when];
             detail.extend(reason_part(Some(why)));

@@ -2,6 +2,38 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-30
+
+### A word that the contract does not have is read and kept, and never stands for one that it has
+
+Hermes adds words to its lists between two releases, and one new word made the whole answer unreadable
+([measured](LEARNINGS.md#2026-12-30--one-new-word-kept-a-session-from-opening)).
+
+**Decision.** The generator, not a person, opens every list of words that Hermes sends. The enum gets a last variant
+`NotInContract(Word)` with the word as it came. For a union whose members a word tells apart it holds the whole value.
+
+- **The compiler asks.** A `match` that names the words doesn't build without an answer for the new variant, also after the next `hermes-sync`.
+  So a `match` over such an enum has no `_`. `==` and `matches!` are not checked: there the unknown has to fall on the side that says less.
+- **What Talaria sends stays closed.** The generator reads from the parameters and results which way a type goes. A type that goes both ways has
+  two forms: `Scope` for what is read and `SentScope` for what is sent.
+- **The word can't come from Talaria.** `Word` has no constructor; only reading an answer makes one. It is kept once per word in memory, up to 4096
+  words, so the enums stay `Copy`. Shown, it is one line of at most 40 characters without control characters. Serialised, it is what Hermes sent.
+- **On screen** it stands as Hermes wrote it, or nothing is said. It is not a warning: a person can do nothing about it.
+- **Approvals.** The kind only reaches the card. No answer depends on it, and nothing in Talaria says yes by itself. A new kind is titled
+  "Approval needed: spend", its command has no `$` before it, and in a small window its description goes first, because only that says what a yes
+  means. While a part of the description is out of sight, Enter does not allow it.
+- **A waiting question that is no approval** is shown with all that Hermes says, and closes when Hermes says that it is over. It can't be answered
+  here: Hermes takes an answer only through the call of its kind, and there is none for a new one.
+- **A turn that ended in a new way** is neither completed nor failed. The session in front says "Hermes ended the turn: WORD." and gives no
+  alert. A session in the background stands in the group DONE of `/fleet`, as every one whose turn is over, with "finished" and not "completed". It
+  was "failed" before, and the text of the reply was thrown away.
+
+**Not chosen.** *A variant without the word*: the screen and a recording could not say what Hermes sent. *`String` for every list*: the compiler would no
+longer check the known words. *Dropping an entry that can't be read*: a waiting prompt or a question would be missing without a trace. *A list of the enums
+to open*: somebody would have to remember it.
+
+**Limits.** A new event still gives the line that names it. A list that stands in the documentation of a field and not in the contract isn't covered.
+
 ## 2026-12-29
 
 ### The page of webhooks says when an address does not answer, and never that it does
