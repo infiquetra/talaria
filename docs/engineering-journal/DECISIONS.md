@@ -4,6 +4,37 @@
 
 ## 2026-12-29
 
+### A pane counts as open when Zellij lists it, and no shell reads the command
+
+O in `/fleet` and `/agents` opens a session in a new pane. In Herdr and tmux Talaria makes a shell and types the command into it. Zellij can
+be asked the same way, but its answers prove little: a program that does not exist gives exit code 0 and a number, and so does typing into
+a pane that is gone.
+
+**Decision.**
+
+1. **One call makes the pane and starts Talaria.** The program is `/bin/sh` with a fixed script that runs its arguments and then becomes the
+   person's shell. Program, id and profile are arguments, so no shell reads them, and the check that refuses quotes and blanks stays in
+   front all the same. An error of Talaria stays readable, and `exit` closes the pane.
+2. **Then Talaria asks Zellij for its panes.** If the number is not there, or the list does not come, Talaria says so and shows the command.
+   After that it never tries again, because the first pane may still come.
+3. **A Zellij that does not answer costs five seconds, and the look at the panes at most two more.** All of it runs beside the reader of keys, so
+   nothing waits for it.
+4. **Zellij is told the session by name, and once more without it if there is none of that name.** A renamed session is found that way when it
+   is the only one. The first call opened nothing, so this makes no second pane.
+5. **The focus moves with a call of its own.** The option that puts a pane near another one does not give it the focus in 0.46.0.
+6. **The version is not asked for.** An older Zellij refuses `--no-focus` by name, opens nothing, and the notice says that it is too old.
+7. **Herdr, then tmux, then Zellij.** The variables don't say which one is inside the other, and whoever had panes before keeps them where
+   they were. A Zellij that was started inside tmux therefore gets the new pane in tmux, outside of itself. `multiplexer = "zellij"` is the way out.
+8. **The folder is that of the session, for all of them.** It was the launch folder of Talaria. A remote session gets none, because its
+   folder is on another computer, and its command names the remote.
+9. **A notice with a command is never cut.** It takes the rows that it needs, and a row that goes on ends with a backslash, so what is copied
+   from the screen runs. If there are too few rows, the sentence gives way.
+
+**Not taken.** Typing into the new pane, as in tmux: it needs a second call whose exit code says nothing, and the shell might not be ready.
+A plugin for Zellij: it asks the person for rights and has to be kept up.
+
+**Revisit when.** Zellij says in its variables what it runs in, or `new-pane` fails for a program that is not there.
+
 ### "Finished while Talaria was closed" is a claim about Hermes and about every window
 
 Hermes keeps no time at which a turn ended, and nothing in its answers says what time it is there. Talaria can also be open in several
@@ -2839,6 +2870,8 @@ Delegated to issue #615:
   integration builds the Linux archives and runs the workspace tests on Linux.
 - Zellij. ADR-0009 and ADR-0013 name it as a target, and no recorded session exists. Talaria has
   no Zellij support in `[panes]`. It is not promised unless #615 records a session that works.
+  Overtaken on 2026-12-29: `[panes]` [knows Zellij](#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command), and a
+  test runs the workspace in it. A session of a person is still not recorded.
 - Whether macOS archives are signed and notarised. The deferral of 2026-10-29 stands until #615
   decides. This entry takes no position.
 

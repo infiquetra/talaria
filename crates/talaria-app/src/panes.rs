@@ -1,5 +1,7 @@
 //! Plan and open a session in a new multiplexer pane.
 
+mod zellij;
+
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -7,8 +9,11 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
 
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::directory::rows::RowKey;
 use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::launch::RemoteTarget;
 
 /// The process environment a multiplexer detection reads.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +24,9 @@ pub struct PaneEnv {
     pub hc_terminal_id: Option<String>,
     pub tmux: Option<String>,
     pub tmux_pane: Option<String>,
+    pub zellij: Option<String>,
+    pub zellij_pane_id: Option<String>,
+    pub zellij_session_name: Option<String>,
 }
 
 impl PaneEnv {
@@ -32,6 +40,9 @@ impl PaneEnv {
             hc_terminal_id: std::env::var("HC_TERMINAL_ID").ok(),
             tmux: std::env::var("TMUX").ok(),
             tmux_pane: std::env::var("TMUX_PANE").ok(),
+            zellij: std::env::var("ZELLIJ").ok(),
+            zellij_pane_id: std::env::var("ZELLIJ_PANE_ID").ok(),
+            zellij_session_name: std::env::var("ZELLIJ_SESSION_NAME").ok(),
         }
     }
 }
@@ -42,6 +53,7 @@ pub enum MultiplexerSetting {
     Auto,
     Herdr,
     Tmux,
+    Zellij,
     Off,
 }
 
@@ -74,23 +86,38 @@ impl Default for PaneSettings {
 /// The detected multiplexer: its binary and the calling pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Multiplexer {
-    Herdr { bin: PathBuf, pane: String },
-    Hc { bin: PathBuf, terminal: String },
-    Tmux { bin: PathBuf, pane: String },
+    Herdr {
+        bin: PathBuf,
+        pane: String,
+    },
+    Hc {
+        bin: PathBuf,
+        terminal: String,
+    },
+    Tmux {
+        bin: PathBuf,
+        pane: String,
+    },
+    Zellij {
+        bin: PathBuf,
+        session: Option<String>,
+    },
 }
 
 impl Multiplexer {
-    /// `Herdr` or `tmux`, exactly as the outcome texts spell it.
+    /// `Herdr`, `tmux` or `Zellij`, exactly as the outcome texts spell it.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Multiplexer::Herdr { .. } | Multiplexer::Hc { .. } => "Herdr",
             Multiplexer::Tmux { .. } => "tmux",
+            Multiplexer::Zellij { .. } => "Zellij",
         }
     }
 }
 
-/// Detect the multiplexer from the environment and the setting.
+/// Detect the multiplexer from the environment and the setting. Which one runs inside the other is
+/// not in the variables, so the order is fixed: Herdr, tmux, Zellij.
 #[must_use]
 pub fn detect(env: &PaneEnv, setting: MultiplexerSetting) -> Option<Multiplexer> {
     fn present(s: &Option<String>) -> Option<&str> {
@@ -124,6 +151,17 @@ pub fn detect(env: &PaneEnv, setting: MultiplexerSetting) -> Option<Multiplexer>
         return Some(Multiplexer::Tmux {
             bin: "tmux".into(),
             pane: pane.into(),
+        });
+    }
+    if matches!(
+        setting,
+        MultiplexerSetting::Auto | MultiplexerSetting::Zellij
+    ) && present(&env.zellij).is_some()
+        && present(&env.zellij_pane_id).is_some()
+    {
+        return Some(Multiplexer::Zellij {
+            bin: "zellij".into(),
+            session: present(&env.zellij_session_name).map(Into::into),
         });
     }
     None
@@ -161,34 +199,74 @@ pub enum PaneRefusal {
 /// Pure (string checks only; never touches the file system):
 /// `'<exe>' attach '<session_id>' --profile '<profile>'`. Never returns BinaryGone.
 pub fn attach_command_line(exe: &Path, key: &RowKey) -> Result<String, PaneRefusal> {
-    let id_ok = |b: u8| b.is_ascii_alphanumeric() || b"._:@".contains(&b);
-    let profile_ok = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
-    let id = key.session_id.as_bytes();
-    let profile = key.profile.as_bytes();
-    if !(1..=200).contains(&id.len())
-        || !id_ok(id[0])
-        || !id.iter().all(|&b| id_ok(b) || b == b'-')
-        || !(1..=64).contains(&profile.len())
-        || !profile_ok(profile[0])
-        || !profile.iter().all(|&b| profile_ok(b) || b == b'.')
-    {
-        return Err(PaneRefusal::UnsafeArgument);
+    Ok(AttachCommand::new(exe, key, None)?.line)
+}
+
+/// The command that opens a session, as one line for a shell and as its words.
+struct AttachCommand {
+    line: String,
+    words: Vec<String>,
+}
+
+impl AttachCommand {
+    /// Check every part that did not come from Talaria itself. Nothing is repaired.
+    fn new(
+        exe: &Path,
+        key: &RowKey,
+        remote: Option<&RemoteTarget>,
+    ) -> Result<AttachCommand, PaneRefusal> {
+        let id_ok = |b: u8| b.is_ascii_alphanumeric() || b"._:@".contains(&b);
+        let profile_ok = |b: u8| b.is_ascii_alphanumeric() || b"_-".contains(&b);
+        let id = key.session_id.as_bytes();
+        let profile = key.profile.as_bytes();
+        let remote_name = remote.and_then(|remote| remote.remote_arg.as_deref());
+        if !(1..=200).contains(&id.len())
+            || !id_ok(id[0])
+            || !id.iter().all(|&b| id_ok(b) || b == b'-')
+            || !(1..=64).contains(&profile.len())
+            || !profile_ok(profile[0])
+            || !profile.iter().all(|&b| profile_ok(b) || b == b'.')
+            || remote_name.is_some_and(|name| {
+                name.is_empty() || name.starts_with('-') || !name.bytes().all(profile_ok)
+            })
+        {
+            return Err(PaneRefusal::UnsafeArgument);
+        }
+        let exe = exe.to_str().ok_or(PaneRefusal::UnsafeExePath)?;
+        if exe
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\'' | '\\'))
+        {
+            return Err(PaneRefusal::UnsafeExePath);
+        }
+        // `attach` asks the Hermes on this computer only.
+        let mut words = vec![exe];
+        match (remote, remote_name) {
+            (None, _) => words.push("attach"),
+            (Some(_), None) => words.push("--resume"),
+            (Some(_), Some(name)) => words.extend(["--remote", name, "--resume"]),
+        }
+        words.extend([key.session_id.as_str(), "--profile", key.profile.as_str()]);
+        let line = words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                if index > 0 && (word.starts_with("--") || *word == "attach" && index == 1) {
+                    (*word).to_owned()
+                } else {
+                    format!("'{word}'")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.len() > 1_000 {
+            return Err(PaneRefusal::TooLong { bytes: line.len() });
+        }
+        Ok(AttachCommand {
+            line,
+            words: words.into_iter().map(str::to_owned).collect(),
+        })
     }
-    let exe = exe.to_str().ok_or(PaneRefusal::UnsafeExePath)?;
-    if exe
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\'' | '\\'))
-    {
-        return Err(PaneRefusal::UnsafeExePath);
-    }
-    let line = format!(
-        "'{exe}' attach '{}' --profile '{}'",
-        key.session_id, key.profile
-    );
-    if line.len() > 1_000 {
-        return Err(PaneRefusal::TooLong { bytes: line.len() });
-    }
-    Ok(line)
 }
 
 /// One multiplexer call: the program and its arguments, run with no shell.
@@ -246,6 +324,9 @@ pub fn split_command(
             args.extend(["-t".into(), pane.into()]);
             (bin.clone(), args)
         }
+        Multiplexer::Zellij { bin, session } => {
+            return zellij::new_pane(bin, session.as_deref(), direction, cwd);
+        }
     };
     if let Some(cwd) = cwd {
         args.push(
@@ -262,6 +343,7 @@ pub fn split_command(
         Multiplexer::Herdr { .. } => args.push(if focus { "--focus" } else { "--no-focus" }.into()),
         Multiplexer::Hc { .. } => {}
         Multiplexer::Tmux { .. } => args.extend(["-P", "-F", "#{pane_id}"].map(Into::into)),
+        Multiplexer::Zellij { .. } => {}
     }
     CommandSpec {
         program,
@@ -270,7 +352,7 @@ pub fn split_command(
     }
 }
 
-/// Read the new pane id from split output: Herdr JSON or the tmux `%<n>` line.
+/// Read the new pane id from split output: Herdr JSON, the tmux `%<n>` line or `terminal_<n>`.
 #[must_use]
 pub fn parse_new_pane(m: &Multiplexer, stdout: &str) -> Option<String> {
     match m {
@@ -296,10 +378,12 @@ pub fn parse_new_pane(m: &Multiplexer, stdout: &str) -> Option<String> {
             (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
                 .then(|| id.to_owned())
         }
+        Multiplexer::Zellij { .. } => zellij::new_pane_id(stdout).map(str::to_owned),
     }
 }
 
-/// The typing calls for the new pane: one for either Herdr CLI, two for tmux.
+/// The typing calls for the new pane: one for either Herdr CLI, two for tmux. Nothing is typed in
+/// Zellij, which starts the command itself.
 #[must_use]
 pub fn type_commands(m: &Multiplexer, new_pane: &str, line: &str) -> Vec<CommandSpec> {
     let (bin, lists) = match m {
@@ -312,6 +396,7 @@ pub fn type_commands(m: &Multiplexer, new_pane: &str, line: &str) -> Vec<Command
                 vec!["send-keys", "-t", new_pane, "Enter"],
             ],
         ),
+        Multiplexer::Zellij { bin, .. } => (bin, Vec::new()),
     };
     lists
         .into_iter()
@@ -378,10 +463,15 @@ impl CommandRunner for SystemRunner {
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
                     Err(error) => {
+                        let stderr = if error.kind() == std::io::ErrorKind::NotFound {
+                            format!("the program {} was not found", spec.program.display())
+                        } else {
+                            error.to_string()
+                        };
                         return RunResult {
                             code: None,
                             stdout: String::new(),
-                            stderr: error.to_string(),
+                            stderr,
                             timed_out: false,
                         };
                     }
@@ -454,6 +544,8 @@ pub struct PaneRequest {
     pub title: String,
     pub exe: PathBuf,
     pub cwd: Option<PathBuf>,
+    /// The remote gateway that has the session. `None` is the Hermes on this computer.
+    pub remote: Option<RemoteTarget>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -466,12 +558,13 @@ pub enum PaneOutcome {
     },
     NoMultiplexer {
         command: String,
-        off: bool,
+        setting: MultiplexerSetting,
     },
     Refused(PaneRefusal),
     SplitFailed {
         multiplexer: &'static str,
         reason: String,
+        command: String,
     },
     TypeFailed {
         multiplexer: &'static str,
@@ -480,7 +573,7 @@ pub enum PaneOutcome {
     },
 }
 
-/// Split the current pane and type the attach line into the new shell.
+/// Open one new pane that attaches to the session. Nothing is tried a second time.
 pub async fn open_in_pane(
     runner: &dyn CommandRunner,
     env: &PaneEnv,
@@ -490,14 +583,15 @@ pub async fn open_in_pane(
     if std::fs::metadata(&request.exe).is_err() {
         return PaneOutcome::Refused(PaneRefusal::BinaryGone);
     }
-    let command = match attach_command_line(&request.exe, &request.key) {
-        Ok(command) => command,
+    let attach = match AttachCommand::new(&request.exe, &request.key, request.remote.as_ref()) {
+        Ok(attach) => attach,
         Err(reason) => return PaneOutcome::Refused(reason),
     };
+    let command = attach.line;
     let Some(mux) = detect(env, settings.multiplexer) else {
         return PaneOutcome::NoMultiplexer {
             command,
-            off: settings.multiplexer == MultiplexerSetting::Off,
+            setting: settings.multiplexer,
         };
     };
     let cwd = request
@@ -510,6 +604,20 @@ pub async fn open_in_pane(
         cwd,
         settings.focus,
     );
+    if let Multiplexer::Zellij { .. } = mux {
+        let name = display_title(&request.title);
+        let opened = zellij::open(runner, split, &name, &attach.words, settings.focus).await;
+        return match opened {
+            Ok(()) => PaneOutcome::Opened {
+                multiplexer: mux.name(),
+            },
+            Err(reason) => PaneOutcome::SplitFailed {
+                multiplexer: mux.name(),
+                reason,
+                command,
+            },
+        };
+    }
     let result = runner.run(&split, STEP_TIMEOUT).await;
     let pane = if result.code == Some(0) && !result.timed_out {
         parse_new_pane(&mux, &result.stdout)
@@ -520,6 +628,7 @@ pub async fn open_in_pane(
         return PaneOutcome::SplitFailed {
             multiplexer: mux.name(),
             reason: failure_reason(&result),
+            command,
         };
     };
     for spec in type_commands(&mux, &pane, &command) {
@@ -550,10 +659,11 @@ fn failure_reason(result: &RunResult) -> String {
             |code| format!("exit code {code}"),
         );
     }
-    format!(
-        "unexpected reply: {}",
-        sanitize(&result.stdout.chars().take(80).collect::<String>())
-    )
+    let said: String = result.stdout.trim().chars().take(80).collect();
+    if said.is_empty() {
+        return "it gave no answer".into();
+    }
+    format!("unexpected reply: {}", sanitize(&said))
 }
 
 /// The T1 notice, or None without a multiplexer.
@@ -562,21 +672,50 @@ pub fn opening_text(title: &str, multiplexer: Option<&'static str>) -> Option<St
     multiplexer.map(|mux| format!("Opening \"{}\" in a new {mux} pane…", display_title(title)))
 }
 
-/// The outcome notice for the fleet overlay or the main screen.
+/// The outcome in one line, for the fleet overlay or the main screen.
 #[must_use]
 pub fn outcome_text(title: &str, outcome: &PaneOutcome) -> String {
-    match outcome {
-        PaneOutcome::Opened { multiplexer } => format!("Opened \"{}\" in a new {multiplexer} pane.", display_title(title)),
-        PaneOutcome::NoMultiplexer { command, off: false } => format!("Not inside Herdr or tmux. To watch \"{}\" side by side, run this in another terminal: {command}", display_title(title)),
-        PaneOutcome::NoMultiplexer { command, off: true } => format!("Opening in a new pane is turned off ([panes] multiplexer = \"off\"). Run this in another terminal: {command}"),
-        PaneOutcome::SplitFailed { multiplexer, reason } => format!("{multiplexer} could not open a pane: {reason}."),
-        PaneOutcome::TypeFailed { multiplexer, reason, command } => format!("Opened a new {multiplexer} pane, but could not start Talaria in it: {reason}. Run this there: {command}"),
-        PaneOutcome::Refused(reason) => match reason {
+    outcome_notice(title, outcome).line()
+}
+
+/// The outcome, with the command to copy apart from the sentence.
+#[must_use]
+pub fn outcome_notice(title: &str, outcome: &PaneOutcome) -> CommandNotice {
+    let title = display_title(title);
+    let (text, command) = match outcome {
+        PaneOutcome::Opened { multiplexer } => {
+            (format!("Opened \"{title}\" in a new {multiplexer} pane."), "")
+        }
+        PaneOutcome::NoMultiplexer { command, setting } => {
+            let watch = format!("To watch \"{title}\" side by side, run this in another terminal:");
+            let text = match setting {
+                MultiplexerSetting::Off => "Opening in a new pane is turned off ([panes] multiplexer = \"off\"). Run this in another terminal:".into(),
+                MultiplexerSetting::Auto => format!("Not inside Herdr, tmux or Zellij. {watch}"),
+                MultiplexerSetting::Herdr => format!("Not inside Herdr ([panes] multiplexer = \"herdr\"). {watch}"),
+                MultiplexerSetting::Tmux => format!("Not inside tmux ([panes] multiplexer = \"tmux\"). {watch}"),
+                MultiplexerSetting::Zellij => format!("Not inside Zellij ([panes] multiplexer = \"zellij\"). {watch}"),
+            };
+            (text, command.as_str())
+        }
+        PaneOutcome::SplitFailed { multiplexer, reason, command } => {
+            let reason = reason.trim_end_matches(['.', '!']);
+            let stop = if reason.ends_with('?') { "" } else { "." };
+            (format!("{multiplexer} could not open a pane: {reason}{stop} Run this in another terminal:"), command.as_str())
+        }
+        PaneOutcome::TypeFailed { multiplexer, reason, command } => (
+            format!("Opened a new {multiplexer} pane, but could not start Talaria in it: {reason}. Run this there:"),
+            command.as_str(),
+        ),
+        PaneOutcome::Refused(reason) => (match reason {
             PaneRefusal::UnsafeArgument => "Cannot open this session in a pane: its id or profile has characters Talaria will not put on a command line.",
             PaneRefusal::UnsafeExePath => "Cannot open this session in a pane: the path of this Talaria binary has characters Talaria will not put on a command line.",
             PaneRefusal::TooLong { .. } => "Cannot open this session in a pane: the command would be longer than 1,000 bytes.",
             PaneRefusal::BinaryGone => "This Talaria binary is no longer on disk (it was rebuilt or moved). Restart Talaria, then try again.",
-        }.into(),
+        }.into(), ""),
+    };
+    CommandNotice {
+        text,
+        command: command.to_owned(),
     }
 }
 

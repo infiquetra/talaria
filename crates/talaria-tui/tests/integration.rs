@@ -386,3 +386,5 @@ mod workspace_render;
 mod workspace_terminal;
 #[path = "integration/workspace_tmux.rs"]
 mod workspace_tmux;
+#[path = "integration/workspace_zellij.rs"]
+mod workspace_zellij;

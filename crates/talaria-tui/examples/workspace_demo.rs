@@ -1,8 +1,10 @@
 //! Offline terminal fixture: `--workspace --lines N --interval-ms M`.
 //! `w` enters the workspace, `i` returns inline, `o` opens a picker, Esc closes it,
-//! and `q` restores the terminal and exits.
+//! and `q` restores the terminal and exits. `--answers FILE` writes down what the terminal said
+//! to the start questions.
 
 use std::io::{self, Stdout};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -14,7 +16,7 @@ use talaria_tui::history::PlainCellLines;
 use talaria_tui::live::{LiveSection, LiveView, PlainTextSection};
 use talaria_tui::pager::{Details, TranscriptEntry};
 use talaria_tui::terminal::{
-    InlineTerminal, TerminalGuard, probe_startup, spawn_input, terminal_size,
+    InlineTerminal, TerminalGuard, probe_startup_full, spawn_input, terminal_size,
 };
 use talaria_tui::workspace::{self, WorkspaceView};
 
@@ -22,6 +24,7 @@ struct Options {
     lines: u32,
     interval: Duration,
     workspace: bool,
+    answers: Option<PathBuf>,
 }
 
 fn options() -> Result<Options, String> {
@@ -29,11 +32,15 @@ fn options() -> Result<Options, String> {
         lines: 100,
         interval: Duration::from_millis(20),
         workspace: false,
+        answers: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--workspace" => result.workspace = true,
+            "--answers" => {
+                result.answers = Some(args.next().ok_or("--answers needs a file")?.into());
+            }
             "--lines" => {
                 result.lines = args
                     .next()
@@ -179,7 +186,12 @@ fn main() -> ExitCode {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let options = options().map_err(io::Error::other)?;
         let guard = TerminalGuard::acquire()?;
-        let probe = probe_startup(Duration::from_millis(200))?;
+        let started = Instant::now();
+        let full = probe_startup_full(Duration::from_millis(200))?;
+        if let Some(path) = &options.answers {
+            std::fs::write(path, format!("{full:#?}\nafter {:?}\n", started.elapsed()))?;
+        }
+        let probe = full.reply;
         let mut terminal =
             InlineTerminal::new(io::stdout(), terminal_size()?, 1, probe, guard.link())?;
         let outcome = run(&mut terminal, &options);

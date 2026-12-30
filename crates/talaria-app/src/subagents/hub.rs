@@ -12,6 +12,7 @@ use hermes_contract::schemas::{
     SubagentTailResult,
 };
 use serde_json::{Value, json};
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::directory::rows::RowKey;
 use talaria_core::subagents::transcript::Transcript;
 use talaria_core::subagents::{
@@ -357,6 +358,8 @@ pub struct SubagentHub {
     pause_known: Option<bool>,
     confirm_pause: bool,
     flash: Option<String>,
+    /// The last flash that is shown whole. It counts while `flash` still says it.
+    command: Option<Box<CommandNotice>>,
     batches: Vec<FinishedBatch>,
     status_inflight: bool,
     status_owner: Option<(RowKey, u64)>,
@@ -420,6 +423,15 @@ impl SubagentHub {
     }
     pub fn flash(&self) -> Option<&str> {
         self.flash.as_deref()
+    }
+    /// The flash in front, when it is one that is shown whole.
+    pub fn command_flash(&self) -> Option<&CommandNotice> {
+        let command = self.command.as_deref()?;
+        (self.flash()? == command.line()).then_some(command)
+    }
+    pub(crate) fn set_command_flash(&mut self, notice: CommandNotice) {
+        self.flash = Some(notice.line());
+        self.command = Some(Box::new(notice));
     }
     pub fn clear_flash(&mut self) {
         self.flash = None;
@@ -848,6 +860,7 @@ impl SubagentHub {
             pause_known: None,
             confirm_pause: false,
             flash: None,
+            command: None,
             batches: Vec::new(),
             status_inflight: false,
             status_owner: None,

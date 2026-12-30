@@ -1,5 +1,5 @@
-//! The review's git, `gh`, folder lookup, drafting, status and service. Step 0
-//! stubs. Issue #245.
+//! What `/changes` does outside the terminal: it runs git and `gh`, finds the folder of a
+//! session, drafts commit messages, posts findings and asks for the state of pull requests.
 
 pub mod draft;
 pub mod gh;

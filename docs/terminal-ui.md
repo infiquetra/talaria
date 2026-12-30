@@ -838,6 +838,52 @@ inline view and writes output finished during the workspace to native scrollback
 Finished output waits in memory until then; a process crash can lose that pending text.
 If a terminal or multiplexer consumes Alt+D, use the command.
 
+## Zellij
+
+Talaria works inside Zellij 0.46 and newer: in the inline view, in the workspace, and while you change the size of the pane.
+O in `/fleet` and `/agents` opens a session [in a new pane](configuration.md#panes) beside Talaria. Zellij shows the state of Talaria's
+pane: working, waiting for you, done or idle. [Running Talaria as a Herdr seat](herdr-seat.md) says when each is sent.
+
+Zellij keeps some keys for itself, and Talaria never sees them. These were pressed one by one in Zellij 0.46.0 with its default
+configuration, on Linux:
+
+| Key | What Zellij does | What you miss in Talaria | Instead |
+|---|---|---|---|
+| Ctrl+G | Lock its own keys | Open the editor; the scope in the model picker; edit a job | Alt+G for the editor |
+| Ctrl+O | Session mode | The transcript view; sign in to a tool server | |
+| Ctrl+T | Tab mode | The task list; test a provider or a tool server; run a job now | |
+| Ctrl+S | Scroll and search mode | Save or commit in every form | |
+| Ctrl+N | Resize mode | The next entry of a list; a new tool server, job or draft | Down in a list |
+| Ctrl+P | Pane mode | The previous entry of a list | Up |
+| Ctrl+H | Move mode | Delete a character | Backspace |
+| Ctrl+B, Ctrl+Q | tmux mode; ask whether to quit | nothing | |
+| Alt+P | Collect panes in a group. The next keys go nowhere until you press Esc | The model picker | `/model` |
+| Alt+L, Alt+Right | Focus the pane on the right, or the next tab | `/fleet`; the next word | `/fleet`; Ctrl+Right |
+| Alt+K, Alt+Up | Focus the pane above | Steer; select a queued prompt, or move a model up | `/steer`, `/queue`; K |
+| Alt+Down, Alt+J | Focus the pane below | Move a model down | J |
+| Alt+Left, Alt+H | Focus the pane on the left, or the tab before | The word before | Ctrl+Left, Alt+B |
+| Alt+I, Alt+O | Move the tab left or right | The menu bar | |
+| Alt+F | Show or hide floating panes | The next word | Ctrl+Right |
+| Alt+N | New pane | nothing | |
+| Alt with `=`, `+`, `-`, `[`, `]`, and Alt+Shift+P | Size, layouts, groups | nothing | |
+
+There are two ways out:
+
+- **Lock Zellij.** Press Ctrl+G, and every other key goes to Talaria. Ctrl+G again gives Zellij its keys back. With
+  `default_mode "locked"` in Zellij's `config.kdl` it starts like that. Zellij's own preset `unlock-first` is not enough: it still keeps
+  Alt+P and other keys with Alt.
+- **Give Talaria other keys** under [`[keys]`](configuration.md#keys). F5 to F8 and F10 to F12 reach it, for example:
+
+  ```toml
+  [keys]
+  transcript_open = ["f5"]
+  toggle_tasks = ["f6"]
+  model_picker = ["f7"]
+  toggle_menu_bar = ["f8"]
+  commit_submit = ["f10"]
+  fleet_view_open = ["f12"]
+  ```
+
 ## Model picker
 
 `/model` or Alt+P opens a temporary full-screen model picker. Escape restores the previous view

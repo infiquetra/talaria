@@ -14,8 +14,8 @@ use ratatui::backend::TestBackend;
 use talaria_app::app::{self, AppEffect, AppMessage, AppState, UserAction};
 use talaria_app::fleet_actions;
 use talaria_app::panes::{
-    CommandRunner, CommandSpec, PaneEnv, PaneOutcome, PaneRequest, PaneSettings, RunResult,
-    open_in_pane,
+    CommandRunner, CommandSpec, MultiplexerSetting, PaneEnv, PaneOutcome, PaneRequest,
+    PaneSettings, RunResult, open_in_pane,
 };
 use talaria_core::directory::rows::RowKey;
 use talaria_core::fleet::{FleetRow, Outcome, ProfileStatus, RowState};
@@ -149,6 +149,7 @@ fn herdr_test_env(dir: &tempfile::TempDir) -> PaneEnv {
         hc_terminal_id: None,
         tmux: None,
         tmux_pane: None,
+        ..PaneEnv::default()
     }
 }
 
@@ -188,6 +189,7 @@ fn direct_request() -> PaneRequest {
         title: "build api".to_owned(),
         exe: test_exe(),
         cwd: None,
+        remote: None,
         cols: 160,
         rows: 48,
     }
@@ -322,11 +324,11 @@ async fn no_multiplexer_shows_command_and_runs_nothing() {
         runner.calls().is_empty(),
         "no multiplexer, but the runner ran"
     );
-    let (command, off) = match outcome {
-        PaneOutcome::NoMultiplexer { command, off } => (command, off),
+    let (command, setting) = match outcome {
+        PaneOutcome::NoMultiplexer { command, setting } => (command, setting),
         other => panic!("expected no multiplexer, got {other:?}"),
     };
-    assert!(!off);
+    assert_eq!(setting, MultiplexerSetting::Auto);
     assert!(
         command.ends_with("attach 'local-ab' --profile 'fixture'"),
         "the shown command: {command:?}"
@@ -337,12 +339,12 @@ async fn no_multiplexer_shows_command_and_runs_nothing() {
             working.key.clone(),
             PaneOutcome::NoMultiplexer {
                 command: command.clone(),
-                off,
+                setting,
             },
         ),
     );
     let expected = format!(
-        "Not inside Herdr or tmux. To watch \"migrate\" side by side, run this in another terminal: {command}"
+        "Not inside Herdr, tmux or Zellij. To watch \"migrate\" side by side, run this in another terminal: {command}"
     );
     assert_eq!(
         app.fleet.as_ref().expect("overlay").notice(),
@@ -586,5 +588,175 @@ async fn agents_panel_receives_pane_notices_without_writing_under_the_overlay() 
     assert_eq!(
         app.subagents.as_ref().expect("panel").flash(),
         Some("Opened \"child task\" in a new Herdr pane.")
+    );
+}
+
+/// Run the pane work for `key` and give back what the multiplexer was asked for first.
+async fn first_call(app: &mut AppState, action: UserAction) -> CommandSpec {
+    let runner = Arc::new(FakeRunner::new(vec![ok("%7"), ok(""), ok("")]));
+    app.pane_env = PaneEnv {
+        tmux: Some("/tmp/tmux-1/default,1,0".to_owned()),
+        tmux_pane: Some("%1".to_owned()),
+        ..PaneEnv::default()
+    };
+    app.pane_runner = Some(runner.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.sender = Some(tx);
+    app::update(app, AppMessage::User(action));
+    let done = tokio::time::timeout(Duration::from_secs(60), rx.recv())
+        .await
+        .expect("the pane work ends")
+        .expect("an outcome");
+    app::update(app, done);
+    let calls = runner.calls();
+    let typed = calls.get(1).cloned();
+    let mut split = calls.into_iter().next().expect("a call");
+    split
+        .args
+        .extend(typed.into_iter().flat_map(|typed| typed.args));
+    split
+}
+
+fn folder_in(spec: &CommandSpec) -> Option<&std::path::Path> {
+    let at = spec.args.iter().position(|arg| arg == "-c")?;
+    spec.args.get(at + 1).map(std::path::Path::new)
+}
+
+fn open_action(id: &str) -> UserAction {
+    UserAction::OpenInPane {
+        key: key("fixture", id),
+        title: "a task".to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn the_pane_starts_in_the_folder_of_its_session() {
+    let launch = tempfile::tempdir().expect("a folder");
+    let project = tempfile::tempdir().expect("a folder");
+    let mut app = AppState::new("folders");
+    app.launch_folder = launch.path().to_owned();
+    let (_, mut session) = overlay();
+    let mut show = |app: &mut AppState, cwd: Option<String>| {
+        session.context.cwd = cwd;
+        let mut view = FleetViewState::new(None, NOW);
+        talaria_core::fleet_view::update(
+            &mut view,
+            FleetViewInput::Snapshot {
+                version: 1,
+                rows: vec![session.clone()],
+                queue: Vec::new(),
+                profiles: Vec::new(),
+                scope_note: None,
+                link_note: None,
+            },
+            PAGE,
+        );
+        app.fleet = Some(view);
+    };
+    let own = project.path().to_string_lossy().into_owned();
+    show(&mut app, Some(own));
+    let call = first_call(&mut app, open_action("s-work")).await;
+    assert_eq!(folder_in(&call), Some(project.path()));
+
+    // A folder that is gone, that is not whole, or that Hermes did not name: the launch folder.
+    let gone = project.path().join("gone").to_string_lossy().into_owned();
+    for cwd in [Some(gone), Some("relative".to_owned()), None] {
+        show(&mut app, cwd.clone());
+        let call = first_call(&mut app, open_action("s-work")).await;
+        assert_eq!(folder_in(&call), Some(launch.path()), "{cwd:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_subagent_starts_in_the_folder_of_the_session_it_works_for() {
+    use talaria_app::subagents::{SubagentHub, SubagentsConfig};
+    let launch = tempfile::tempdir().expect("a folder");
+    let project = tempfile::tempdir().expect("a folder");
+    let mut app = AppState::new("folders");
+    app.launch_folder = launch.path().to_owned();
+    let mut owner = row("fixture", "owner", "ship", RowState::Working);
+    owner.context.cwd = Some(project.path().to_string_lossy().into_owned());
+    let mut snapshot = crate::attention_fleet::triage_snapshot(&[]);
+    snapshot.rows = vec![owner];
+    app.fleet_snapshot = Some(Arc::new(snapshot));
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut hub = SubagentHub::new(SubagentsConfig::default(), tx);
+    hub.open_panel(key("fixture", "owner"));
+    app.subagents = Some(hub);
+    let call = first_call(&mut app, open_action("local-child")).await;
+    assert_eq!(folder_in(&call), Some(project.path()));
+}
+
+#[tokio::test]
+async fn a_session_on_a_remote_gateway_is_opened_there_and_takes_no_folder_from_here() {
+    let launch = tempfile::tempdir().expect("a folder");
+    let mut app = AppState::new("remote");
+    app.launch_folder = launch.path().to_owned();
+    app.resume_through(talaria_app::launch::RemoteTarget {
+        remote_arg: Some("mini".to_owned()),
+        cwd: None,
+    });
+    let call = first_call(&mut app, open_action("local-child")).await;
+    assert_eq!(folder_in(&call), None);
+    let line = call
+        .args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .find(|arg| arg.contains("local-child"))
+        .expect("the typed line");
+    assert!(
+        line.ends_with(" --remote 'mini' --resume 'local-child' --profile 'fixture'"),
+        "{line}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_pane_shows_the_whole_command_in_every_place() {
+    use talaria_app::subagents::{SubagentHub, SubagentsConfig};
+    const COMMAND: &str =
+        "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' --profile 'fixture'";
+    let refused = || {
+        AppMessage::PaneOpened(
+            key("fixture", "s-work"),
+            PaneOutcome::SplitFailed {
+                multiplexer: "Zellij",
+                reason: "No room for a new pane".to_owned(),
+                command: COMMAND.to_owned(),
+            },
+        )
+    };
+    let command_rows = [
+        "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' \\",
+        "--profile 'fixture'",
+    ];
+
+    // The conversation, in a window of 60 columns.
+    let mut app = AppState::new("notice");
+    app.pane_size = (60, 20);
+    let effects = app::update(&mut app, refused());
+    let text = committed(&effects);
+    let rows: Vec<&str> = text.lines().collect();
+    assert!(rows[0].starts_with("\u{b7} Zellij could not open a pane: No room"));
+    assert_eq!(rows[rows.len() - 2..], command_rows);
+    assert!(rows.iter().all(|row| row.chars().count() <= 60), "{rows:?}");
+
+    // The agents panel keeps the sentence and the command apart for the screen.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut hub = SubagentHub::new(SubagentsConfig::default(), tx);
+    hub.open_panel(key("fixture", "owner"));
+    app.subagents = Some(hub);
+    app::update(&mut app, refused());
+    let flash = app.subagents.as_ref().and_then(|hub| hub.command_flash());
+    assert_eq!(flash.expect("a flash").command, COMMAND);
+
+    // The fleet view.
+    let (fleet, _) = overlay();
+    app.fleet = Some(fleet);
+    app::update(&mut app, refused());
+    let rows = draw_rows(app.fleet.as_ref().expect("the view"), 60, 20);
+    assert_eq!(rows[17..19], command_rows, "{rows:#?}");
+    assert!(
+        rows[15].starts_with("Zellij could not open a pane"),
+        "{rows:#?}"
     );
 }

@@ -2590,3 +2590,55 @@ fn a_short_returned_results_notice_stays_one_row() {
         ["· Results returned · in transcript view"]
     );
 }
+
+#[test]
+fn a_refused_pane_shows_the_whole_command_in_a_narrow_panel() {
+    use talaria_core::command_notice::CommandNotice;
+    let tree = sample_tree();
+    let mut panel = AgentsPanel::new(key());
+    panel.set_command_flash(&CommandNotice {
+        text: "Zellij could not open a pane: No room for a new pane. Run this in another terminal:"
+            .to_owned(),
+        command: "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' --profile 'fixture'"
+            .to_owned(),
+    });
+    let paint = |height| {
+        texts(&panel.render(
+            &tree,
+            &header(on_with_caps()),
+            None,
+            60,
+            height,
+            clock_ms(9_000),
+        ))
+    };
+    let rows = paint(20);
+    let at = rows
+        .iter()
+        .position(|row| row.starts_with("Zellij could not"))
+        .expect("the notice");
+    assert_eq!(
+        rows[at..at + 4],
+        [
+            "Zellij could not open a pane: No room for a new pane. Run",
+            "this in another terminal:",
+            "'/usr/local/bin/talaria' attach '20261229_154200_ab12cd' \\",
+            "--profile 'fixture'",
+        ]
+    );
+    assert_eq!(rows.len(), at + 5, "the footer follows: {rows:#?}");
+    // A low window keeps the command and the footer.
+    let rows = paint(8);
+    assert_eq!(rows.len(), 8);
+    assert_eq!(rows[6], "--profile 'fixture'", "{rows:#?}");
+    panel.clear_flash();
+    let rows = texts(&panel.render(
+        &tree,
+        &header(on_with_caps()),
+        None,
+        60,
+        20,
+        clock_ms(9_000),
+    ));
+    assert!(!rows.join("\n").contains("Zellij"));
+}

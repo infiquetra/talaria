@@ -51,6 +51,7 @@ use talaria_core::capabilities::{
     CapEffect, CapError, CapInput, CapTab, CapView, CapabilitiesState, SessionRef as CapSessionRef,
 };
 use talaria_core::checklist::{Checklist, ChecklistCommit, ChecklistTracker};
+use talaria_core::command_notice::CommandNotice;
 use talaria_core::commands::local;
 use talaria_core::commands::{
     CommandOutcome, CommandsEffect, CommandsInput, CommandsState, LocalAction, LocalCommandTable,
@@ -7190,8 +7191,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     fleet.acknowledge(key);
                 }
             }
-            let text = crate::panes::outcome_text(&title, &outcome);
-            pane_notice(state, text)
+            pane_notice(state, crate::panes::outcome_notice(&title, &outcome))
         }
     };
     if let Some(session_id) = settled {
@@ -7934,21 +7934,39 @@ mod tool_verbosity_command_tests {
     }
 }
 
-/// The effect a local command asks for.
-fn pane_notice(state: &mut AppState, text: String) -> Vec<AppEffect> {
+/// Say what became of a pane where the person is: in the view in front, or in the conversation.
+fn pane_notice(state: &mut AppState, notice: CommandNotice) -> Vec<AppEffect> {
     if state.fleet.is_some() {
         fleet_input(
             state,
-            talaria_core::fleet_view::FleetViewInput::Notice(text),
+            talaria_core::fleet_view::FleetViewInput::Command(Box::new(notice)),
         )
     } else if let Some(hub) = state.subagents.as_mut()
         && hub.panel_key().is_some()
     {
-        hub.set_flash(text);
+        hub.set_command_flash(notice);
         vec![AppEffect::Redraw]
     } else {
-        vec![notice_lines(&text)]
+        // The mark in front of a notice takes two columns.
+        let width = usize::from(state.pane_size.0).saturating_sub(2).max(10);
+        let mut rows = notice.rows(width, usize::MAX);
+        if let Some(first) = rows.first_mut() {
+            first.insert_str(0, "\u{b7} ");
+        }
+        vec![AppEffect::CommitLines(rows)]
     }
+}
+
+/// The folder of the open session, when it is this one. It follows `/cd`; the fleet has the one
+/// from when the session was opened.
+pub(crate) fn folder_of_the_open_session(state: &AppState, key: &RowKey) -> Option<PathBuf> {
+    if foreground_row(state).as_ref() != Some(key) {
+        return None;
+    }
+    let opened = state.opened.as_ref()?;
+    (state.folder.cwd.as_ref())
+        .or(opened.info.cwd.as_ref())
+        .map(PathBuf::from)
 }
 
 /// Open the model roles page for the connection's profile.
@@ -11016,8 +11034,15 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let inputs = crate::fleet_actions::start_named_pane(state, key, title);
             let mut effects = Vec::new();
             for input in inputs {
-                if let talaria_core::fleet_view::FleetViewInput::Notice(text) = input {
-                    effects.extend(pane_notice(state, text));
+                match input {
+                    talaria_core::fleet_view::FleetViewInput::Notice(text) => {
+                        let command = String::new();
+                        effects.extend(pane_notice(state, CommandNotice { text, command }));
+                    }
+                    talaria_core::fleet_view::FleetViewInput::Command(notice) => {
+                        effects.extend(pane_notice(state, *notice));
+                    }
+                    _ => {}
                 }
             }
             effects

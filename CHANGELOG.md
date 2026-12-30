@@ -12,6 +12,7 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Added
 
+- [Open a session in a new Zellij pane](docs/terminal-ui.md#zellij) with O in `/fleet` and `/agents`, as in Herdr and tmux. `[panes] multiplexer = "zellij"` chooses it when Zellij runs inside one of them. Needs Zellij 0.46 or newer. The guide lists the keys that Zellij keeps for itself, and two ways out.
 - [See what finished while Talaria was closed](docs/terminal-ui.md#what-finished-while-talaria-was-closed). One line at the start says how many sessions finished since you closed it, and how many of them are in this folder. `/resume` marks them with `✓` and "finished", and `/fleet` says Done or Failed with the time from Hermes, until you open them. No bell, and no line when there is nothing.
 - [One line for several calls of the same tool of a tool server](docs/terminal-ui.md#several-calls-of-one-tool-of-a-tool-server), such as `Lab · echo · 12 calls`, instead of twelve lines. A call that failed, was stopped or carries a note about an approval keeps its own line. The transcript view still has every call. `[ui] fold_repeated_calls = false` turns it off.
 - [Choose the provider of a toolset and enter its key](docs/terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key) in `/capabilities`: Enter on web search, images or voice shows which provider lacks what, what Hermes says about its costs, and which one is in use. The key is typed into a field that shows only dots, goes to your Hermes and is in no file of Talaria. Afterwards the page shows what Hermes really holds.
@@ -90,6 +91,9 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- After Ctrl+Z, Zellij and Herdr no longer show a stopped Talaria as working. `fg` brings the state back.
+- When no pane could be opened, the notice shows the whole command to copy, also in a narrow window, and in tmux and Herdr too.
+- A pane that O opens starts in the folder of its session, not in the one that Talaria was started in. For a session on a remote gateway it goes to that gateway.
 - Enter in `/providers keys` works right after a start. When you typed a filter before the keys had arrived, it did nothing until you opened the page again.
 - What the agent had written no longer disappears from the conversation when you steer during its last answer.
 - Words that you gave to a running turn with Alt+K or `/steer` are no longer lost when the turn ends before the agent reads them. The conversation says so, an empty draft has them back, and Enter sends them as a new prompt.

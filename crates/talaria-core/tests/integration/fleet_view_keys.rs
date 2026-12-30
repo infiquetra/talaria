@@ -1209,6 +1209,7 @@ fn input_strategy() -> impl Strategy<Value = FleetViewInput> {
         Just(FleetViewInput::PeekClosed),
         Just(FleetViewInput::AnswerFocusEnded),
         Just(FleetViewInput::Notice("note".to_owned())),
+        Just(FleetViewInput::Command(Box::default())),
         Just(FleetViewInput::Resize { cols: 80, rows: 24 }),
         Just(FleetViewInput::Tick { now: NOW + 30.0 }),
         (0..3usize, 0..6usize, outcome).prop_map(|(which, session, outcome)| {

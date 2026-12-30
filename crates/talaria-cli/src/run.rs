@@ -3839,8 +3839,10 @@ impl<W: io::Write> TuiScreen<W> {
         }
         self.agents_pause_pending = hub.pause_confirmation_pending();
         if hub.flash() != self.agents_flash.as_deref() {
-            if let Some(flash) = hub.flash() {
-                panel.set_flash(flash.to_owned());
+            match (hub.command_flash(), hub.flash()) {
+                (Some(notice), _) => panel.set_command_flash(notice),
+                (None, Some(flash)) => panel.set_flash(flash.to_owned()),
+                (None, None) => {}
             }
             self.agents_flash = hub.flash().map(str::to_owned);
         }
@@ -10087,6 +10089,7 @@ impl<W: io::Write> TuiScreen<W> {
             }
             return Vec::new();
         }
+        let _ = self.terminal.withdraw_reports();
         let flag = Arc::clone(&self.continued);
         let sender = self.sender.clone();
         // A stopped Talaria can't show that it records, so the microphone closes first.
