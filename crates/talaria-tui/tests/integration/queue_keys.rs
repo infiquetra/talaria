@@ -281,7 +281,7 @@ fn keys_configurable_from_config() {
     );
     let (map, notices) = KeyMap::from_entries(&loaded.config.keys);
     assert!(notices.is_empty(), "queue keys parse");
-    assert_eq!(map.label(Action::QueueEdit).as_deref(), Some("E"));
-    assert_eq!(map.label(Action::QueueSteer).as_deref(), Some("S"));
+    assert_eq!(map.label(Action::QueueEdit).as_deref(), Some("e"));
+    assert_eq!(map.label(Action::QueueSteer).as_deref(), Some("s"));
     assert_eq!(map.label(Action::ComposerSteer).as_deref(), Some("Ctrl+G"));
 }

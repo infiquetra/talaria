@@ -629,6 +629,39 @@ fn a_prompt_that_hermes_calls_completed_is_not_sent_a_third_time() {
     assert!(sent(&at(&mut state, 300_000)).is_empty());
 }
 
+/// The names of Hermes for a new session, which Talaria carries out itself.
+fn names_of_a_new_session() -> CommandCatalog {
+    let result: CatalogResult = serde_json::from_value(json!({
+        "pairs": [], "canon": {"/new": "/new", "/reset": "/new"},
+        "categories": [{"name": "Session", "pairs": [["/new", "Start a new session"]]}],
+        "commands": {
+            "/new": {"argument_mode": "text", "desktop": null, "slash_exec": false},
+            "/reset": {"argument_mode": "text", "desktop": null, "slash_exec": false},
+        },
+        "skills": {}
+    }))
+    .expect("the catalogue decodes");
+    CommandCatalog::from_result(&result)
+}
+
+#[test]
+fn during_a_turn_the_answer_names_the_command_that_was_typed() {
+    for command in ["/new", "/reset", "/clear"] {
+        let mut state = window();
+        state.commands.catalog = Some(names_of_a_new_session());
+        let mut running = snapshot(FIRST, Vec::new());
+        running.running = true;
+        let opened = OpenedSession::from_snapshot(running);
+        let notice = None;
+        update(&mut state, AppMessage::Opened { opened, notice });
+        let effects = typed(&mut state, command);
+        assert_eq!(
+            lines(&effects).trim(),
+            format!("Finish or interrupt the current turn before {command}.")
+        );
+    }
+}
+
 #[test]
 fn a_new_session_starts_with_hermess_name_for_it_too() {
     let mut state = window();

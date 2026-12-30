@@ -205,6 +205,8 @@ pub enum ScreenInput {
     ComfortNotice(String),
     /// The transcript view goes up where older history is missing.
     OlderHistory,
+    /// The page of group chats was drawn and lacks something.
+    Rooms(talaria_core::rooms::RoomsInput),
 }
 
 /// The overlay the terminal shows, if any. The model picker and the session picker share
@@ -236,6 +238,8 @@ enum Overlay {
     Instructions,
     /// The shell hooks of the profile.
     Hooks,
+    /// The group chats of Hermes.
+    Rooms,
     /// The local recording for the focused failure card.
     FlightWhy,
     /// A review opened with `/changes`.
@@ -280,6 +284,7 @@ impl Overlay {
             Self::PermissionRules => "permission_rules",
             Self::Instructions => "instructions",
             Self::Hooks => "hooks",
+            Self::Rooms => "rooms",
             Self::FlightWhy => "flight_why",
             Self::Review => "review",
             Self::Settings => "settings",
@@ -585,6 +590,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     opinion_drawn: Option<u64>,
     start_guard: StartGuard,
     hooks_watch: talaria_tui::hooks_view::Watch,
+    rooms_sheet: Box<talaria_tui::rooms_view::Sheet>,
     webhooks_watch: crate::webhooks_wiring::WebhooksWatch,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
@@ -1440,6 +1446,8 @@ struct StartGuard {
     key: Option<Instant>,
     /// The one before it.
     before: Option<Instant>,
+    /// When a number answered a card, or the Enter came that followed it.
+    number: Option<Instant>,
     /// Whether they were typed characters, this one and the one before it.
     typed: (bool, bool),
     /// Since when a whole question about an old conversation is on the screen.
@@ -1492,7 +1500,33 @@ fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
             if talaria_tui::swarm_charter::rows_below(page, area) == Some(0))
 }
 
+/// Whether a card was answered with these actions.
+fn has_an_answer(actions: &[UserAction]) -> bool {
+    use UserAction::{AcpAnswer, Approve, Clarify, Configure, Connect, FleetAnswer};
+    actions.iter().any(|action| match action {
+        AcpAnswer { .. } | Approve { .. } | Clarify { .. } | Connect { .. } | FleetAnswer(_) => {
+            true
+        }
+        Configure(input) => matches!(**input, ConfigureInput::ClarifyAnswered { .. }),
+        _ => false,
+    })
+}
+
 impl StartGuard {
+    /// Whether this key is an Enter out of habit, right after a number that has answered a card.
+    /// The card is gone by then, and the view behind it would take the Enter for its own.
+    fn is_enter_of_a_number(&mut self, key: &Key, now: Instant) -> bool {
+        if key.kind == KeyKind::Release {
+            return false;
+        }
+        let number = self.number.take();
+        let is_one =
+            key.code == KeyCode::Enter && number.is_some_and(|answered| now < answered + HELD_KEY);
+        // While it is held it comes again.
+        self.number = is_one.then_some(now);
+        is_one
+    }
+
     /// From when on an Enter counts, for an approval that is there since `shown`.
     fn opens(&self, shown: Instant) -> Instant {
         let shown = shown + CONFIRMATION_GUARD;
@@ -3103,6 +3137,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.permission_rules.is_some()
             || view.instructions.is_some()
             || view.hooks.is_some()
+            || view.rooms.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -3214,6 +3249,7 @@ impl<W: io::Write> TuiScreen<W> {
         view.permission_rules.is_none()
             && view.instructions.is_none()
             && view.hooks.is_none()
+            && view.rooms.is_none()
             && !self.plan_takes_keys(view)
             && !self.opinion_takes_keys(view)
             && !Self::menu_takes_keys(view)
@@ -4473,6 +4509,7 @@ impl<W: io::Write> TuiScreen<W> {
                     if view.permission_rules.is_some()
                         || view.instructions.is_some()
                         || view.hooks.is_some()
+                        || view.rooms.is_some()
                         || view.flight_why.is_some() =>
                 {
                     None
@@ -4493,7 +4530,19 @@ impl<W: io::Write> TuiScreen<W> {
             (surface, masked, input, self.composer.is_empty())
         });
         let mut prefix = Vec::new();
-        let mut actions = self.terminal_input_actions(event, view, now, &mut prefix);
+        let key = match &event {
+            Event::Key(raw) => Some(Key::from(*raw)),
+            _ => None,
+        };
+        let mut actions = match key {
+            Some(key) if self.start_guard.is_enter_of_a_number(&key, now) => Vec::new(),
+            _ => self.terminal_input_actions(event, view, now, &mut prefix),
+        };
+        if key.is_some_and(|key| matches!(key.code, KeyCode::Char('1'..='9')))
+            && has_an_answer(&actions)
+        {
+            self.start_guard.number = Some(now);
+        }
         prefix.append(&mut actions);
         // A blocked press and its release have no other action to request a redraw.
         if prefix.is_empty() && showed_hint != self.fleet_keys.show_hint() {
@@ -4511,6 +4560,7 @@ impl<W: io::Write> TuiScreen<W> {
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if view.instructions.is_some() => Overlay::Instructions.flight_name(),
             _ if view.hooks.is_some() => Overlay::Hooks.flight_name(),
+            _ if view.rooms.is_some() => Overlay::Rooms.flight_name(),
             _ if view.flight_why.is_some() => Overlay::FlightWhy.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -5060,6 +5110,12 @@ impl<W: io::Write> TuiScreen<W> {
                 _ => None,
             };
             return action.into_iter().collect();
+        }
+        if let Some(page) = view.rooms
+            && !matches!(event, Event::Resize(..))
+        {
+            let sheet = &mut self.rooms_sheet;
+            return crate::rooms_wiring::actions(page, event, &self.keymap, sheet);
         }
         if let Some(opinion) = view.second_opinion
             && self.opinion_takes_keys(view)
@@ -7972,6 +8028,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             ScreenInput::ComfortNotice(text) => vec![UserAction::Notice(text)],
             ScreenInput::OlderHistory => vec![UserAction::OlderHistory],
+            ScreenInput::Rooms(input) => vec![UserAction::Rooms(Box::new(input))],
         };
         if yield_scale {
             actions.insert(
@@ -8092,6 +8149,24 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.hooks_watch
             .drawn(None, ratatui::layout::Rect::default(), Instant::now());
         self.close_overlay(Overlay::Hooks);
+        if let Some(page) = view.rooms {
+            if self.overlay != Overlay::Rooms {
+                let zone = talaria_app::local_zone::read();
+                *self.rooms_sheet = talaria_tui::rooms_view::Sheet::new(zone);
+            }
+            self.open_overlay(Overlay::Rooms);
+            let sheet = &mut self.rooms_sheet;
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                let views = &self.theme.views;
+                talaria_tui::rooms_view::render(page, area, buf, views, &self.keymap, sheet);
+            });
+            // The view only draws. The application asks Hermes.
+            if let Some(input) = talaria_tui::rooms_view::wish(page, sheet) {
+                let _ = self.sender.send(ScreenInput::Rooms(input));
+            }
+            return;
+        }
+        self.close_overlay(Overlay::Rooms);
         if let Overlay::SessionHealth {
             source_epoch,
             scroll,
@@ -10863,6 +10938,7 @@ fn session(
         opinion_drawn: None,
         start_guard: Default::default(),
         hooks_watch: Default::default(),
+        rooms_sheet: Default::default(),
         webhooks_watch: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
@@ -11140,6 +11216,7 @@ mod tests {
 
     mod older;
     mod put_away;
+    mod rooms;
 
     mod fleet_input {
         use super::*;
@@ -11516,6 +11593,48 @@ mod tests {
             assert!(
                 !fail(&cards.press(KeyCode::Char('f'), 10)),
                 "the window is too small to see the card"
+            );
+        }
+
+        /// A number answers at once. The Enter that a person presses after it out of habit comes
+        /// when the card is gone, and the list behind it would open a session.
+        #[test]
+        fn an_enter_right_after_the_number_that_answered_does_nothing_behind_the_card() {
+            let is_enter = |actions: &[UserAction]| {
+                actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        UserAction::Fleet(
+                            FleetViewInput::Enter | FleetViewInput::Action(FleetAction::Open)
+                        )
+                    )
+                })
+            };
+            let answered = || {
+                let mut cards = Cards::first(ONE);
+                cards.input(FleetViewInput::Escape);
+                assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::List);
+                cards.screen.sync_fleet(&cards.app.view());
+                cards
+            };
+            // The times count from the number.
+            let mut cards = answered();
+            assert!(cards.press(KeyCode::Enter, 100).is_empty());
+            assert!(
+                cards.press(KeyCode::Enter, 600).is_empty(),
+                "it comes again while it is held"
+            );
+            assert!(is_enter(&cards.press(KeyCode::Enter, 1400)), "a new press");
+            let mut cards = answered();
+            assert!(
+                is_enter(&cards.press(KeyCode::Enter, 800)),
+                "later it is a key of the list"
+            );
+            let mut cards = answered();
+            cards.press(KeyCode::Down, 50);
+            assert!(
+                is_enter(&cards.press(KeyCode::Enter, 100)),
+                "after another key it is a key of the list"
             );
         }
 
@@ -15298,11 +15417,12 @@ mod tests {
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let rows = key_sheet_rows(&screen);
         assert_eq!(
-            &rows[1..7],
+            &rows[1..8],
             [
                 "Prompt card keys",
                 "> Up / Down select",
-                "  Enter or 1–9 answer",
+                "  Enter confirm",
+                "  1–9 answer at once",
                 "  Tab add a note",
                 "",
                 "Composer",
@@ -17436,6 +17556,7 @@ mod tests {
             opinion_drawn: None,
             start_guard: Default::default(),
             hooks_watch: Default::default(),
+            rooms_sheet: Default::default(),
             webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
@@ -19180,6 +19301,7 @@ mod tests {
             opinion_drawn: None,
             start_guard: Default::default(),
             hooks_watch: Default::default(),
+            rooms_sheet: Default::default(),
             webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,

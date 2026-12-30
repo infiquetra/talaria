@@ -37,6 +37,65 @@ lost prompt of theirs `failed`, and they say so. An editor that uses Talaria as 
 
 **Revisit when.** Hermes keeps such a prompt for the next process, or gives it an outcome of its own.
 
+### A letter in a hint is the letter to type
+
+**Context.** `/changes` showed `X discard` for Shift+X, and `/messaging` showed `X remove` for `x`. The first came from a text, the second
+from the label of the key map, which wrote every letter as a capital.
+
+**Decision.** What stands in a hint is exactly what works. A bare letter is written small, a letter with Shift as `X` where the
+line is short and as `Shift+X` where the key map names it. With Ctrl or Alt the letter is a capital, as in `Ctrl+X`. No key changed,
+only labels.
+
+- **The key map.** `KeyChord::parse` reads every label of a bare key or of one with Shift back as the same chord. A test does this for each
+  default key. `Ctrl+X` stays as it is written everywhere, although a capital in `[keys]` means Shift.
+- **Letters in texts.** `key_hints.rs` reads the source of the pages, takes each letter that stands in a hint and asks the key map, or
+  the file that reads fixed keys, whether that very letter does something there. A file with hints that the test does not know fails
+  too, so a new page has to say where its keys are read.
+- **A capital only where Shift is needed.** The planner, the swarm charter and the workflow results showed capitals and took most of
+  them both ways, but not `C` and `P` in the planner. They now show small letters, as every other page. The keys they take are the same.
+
+- **Numbers that answer.** On a card a number answers without Enter, as [the seat guide](../herdr-seat.md#approval-cards) always said. The hint now says "1-4 answer at once",
+  not "choose". An Enter within 750 ms after it does nothing, held or not: the card is gone by then, and the list behind it would open a
+  session. After another key, Enter counts at once.
+
+**Limits.** The test knows that a letter does something on the page, not that it does what the words say. A letter that a text names does not
+follow a key that a person has bound anew; `/changes` and `/models` still have such texts.
+
+### A room is followed by its numbers, and every request has a cause
+
+**Decision.** `/rooms` asks Hermes when it opens, when a key asks for something, when a row comes onto the screen, when Hermes says
+`groups.changed`, and when a connection is back. There is no timer that repeats. While the page is closed, or `/fleet` stands over it, a change
+costs nothing; on the way back from `/fleet` the page reads once if something changed. A request that gets no answer is tried again at most five
+times with growing pauses, and then the page says so.
+
+**No message is missing or doubled because the numbers decide.** The events of a room are numbered 1, 2, 3 without a hole. A page of the
+log is taken only if it goes on at the last number that is here; what is here already is passed over. Older messages are read forward in parts and put in
+when they reach the oldest one that is here. A room is another one when its `authority_epoch` or the time it was made is another, or
+when its newest number is lower than the last one here. Then it is read from its start, because nothing that is here belongs to it.
+
+**One read at a time.** A change of an open room reads the state of it, and a page of the log only if the state names a newer number. A change
+that comes during that is kept and read once afterwards. In the list, a change reads the state of the rooms that it names: one small answer,
+also when a room says it every second while an approval waits. The marks of the other rows are read when they are on the screen, three at a time.
+
+**An answer counts only for the request that waits for it.** Each request has a number of its own. A lost connection, another room or a closed page
+takes the number back, so a late answer can't put anything old onto the screen.
+
+**A room is gone only when Hermes says so twice.** `invalid_params` and `permission_denied` are the answers for a disbanded and an unknown room, and
+also for other errors. After one of them Talaria asks for the state once more, disbanded rooms included, and only that answer ends the room.
+
+**The reader's place is a message and a row in it.** Nothing that is put in above or below moves it, and another width keeps the message.
+
+**An approval is not answered in the room.** The session of the member is in the fleet, and Alt+A finds it. A second way to say yes would
+be a second place for the same mistake. The room says who asks and what, and names the way.
+
+**Left out:** which turns began, which tools a turn used, and that a discussion came to rest. They are in the log, and the lines above the messages say the
+same while it matters. An event that Talaria doesn't know is left out too, never shown as it came.
+
+**Rejected.** Reading all rooms for their marks: with a hundred rooms, that is a hundred reads for a screen of twenty. Asking the log
+alone: it says nothing about a turn that runs, waits or was lost.
+
+**Revisit when** `groups.list_all` says what waits in a room, or `groups.changed` says what changed.
+
 ## 2026-12-29
 
 ### The page of webhooks says when an address does not answer, and never that it does

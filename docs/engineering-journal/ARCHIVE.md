@@ -23,7 +23,8 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
-[panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
+[panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command), for
+[group chats](DECISIONS.md#a-room-is-followed-by-its-numbers-and-every-request-has-a-cause) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### The prompt of a turn that began in the moment of the attach
@@ -66,6 +67,11 @@ fleet view mark them until they are opened. The time of the last end is kept for
 choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIONS.md#the-page-of-a-toolset-says-only-what-hermes-says)
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
+
+### Read the group chats of Hermes (the first part of `#885`)
+
+[`/rooms`](../terminal-ui.md#group-chats) lists the rooms of all profiles with what needs a person, opens one at its newest messages,
+loads the older ones and follows it live. It only reads; [posting](QUEUED.md#hermes-group-chats) is the next part.
 
 ### A screen for shell hooks (#217)
 

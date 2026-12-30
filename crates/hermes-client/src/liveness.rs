@@ -168,6 +168,20 @@ impl Default for LinkConfig {
 }
 
 impl LinkConfig {
+    /// For a gateway on this computer. A try costs one look at a file and one local connection,
+    /// so the waits stay short and a gateway that is back is found within seconds.
+    #[must_use]
+    pub fn local() -> Self {
+        let base = Self::default();
+        Self {
+            backoff: Backoff {
+                cap: Duration::from_secs(4),
+                ..base.backoff
+            },
+            ..base
+        }
+    }
+
     /// Production durations divided by 100, with [`Jitter::Fixed`]`(1.0)`.
     pub fn scaled_for_tests() -> Self {
         let base = Self::default();
@@ -1366,6 +1380,20 @@ mod tests {
         let huge = backoff.delay(1_000, 1.0);
         assert!(huge <= Duration::from_secs(30));
         assert!(huge >= Duration::from_secs(1));
+    }
+
+    /// A Hermes that starts again takes some twenty seconds, which is as long as the fifth wait of
+    /// a gateway somewhere else.
+    #[test]
+    fn a_gateway_on_this_computer_is_looked_for_every_few_seconds() {
+        let local = LinkConfig::local();
+        assert_eq!(local.backoff.floor, Duration::from_secs(1));
+        for attempt in 1..64 {
+            assert!(local.backoff.delay(attempt, 1.0) <= Duration::from_secs(4));
+        }
+        assert_eq!(LinkConfig::default().backoff, production());
+        assert_eq!(local.dial_timeout, LinkConfig::default().dial_timeout);
+        assert_eq!(local.ping_deadline, LinkConfig::default().ping_deadline);
     }
 
     proptest::proptest! {

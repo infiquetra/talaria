@@ -32,6 +32,12 @@ their meaning inside it: with `focus_help = ["esc"]`, Esc opens the sheet, then 
 filter, then closes it. A help key the sheet uses for something else, such as Backspace or
 PageDown, opens the sheet and leaves closing it to Esc.
 
+### How keys are written
+
+A letter is written as you type it, here and in every hint: `x` is the key alone, and `X` or `Shift+X` is the key with
+Shift. With Ctrl or Alt the letter is a capital, as in `Ctrl+X`, and needs no Shift. In `[keys]` of the configuration a capital
+means Shift there too, so write `ctrl+x`.
+
 ## Workflow progress keys
 
 | Action | Default keys | What it does | Config name |
@@ -41,22 +47,22 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow collapse | Left | Fold the selected branch or move to its parent. | `workflow_collapse` |
 | Workflow expand | Right | Unfold the selected branch or move to its first child. | `workflow_expand` |
 | Workflow open | Enter | Open the selected agent's transcript. | `workflow_open` |
-| Workflow steer | S | Steer the selected agent. | `workflow_steer` |
-| Workflow note | N | Write a note to the swarm. It is read in the next turn of the selected member. | `workflow_note` |
-| Workflow raise | B | Raise the tokens, the money or the turns that the swarm may use. It asks first. | `workflow_raise` |
-| Workflow step | M | Move the selected piece to a stronger or weaker model, from its next turn. It asks first. | `workflow_step` |
-| Workflow model | U | Let the workers, the coordinator or the verifier use one more model. It asks first. | `workflow_model` |
-| Workflow stop agent | X | Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (`talaria workflow resolve`). | `workflow_stop_agent` |
-| Workflow restart | R | Restart the selected item. | `workflow_restart` |
-| Workflow pause | P | Pause or resume the run. | `workflow_pause` |
+| Workflow steer | s | Steer the selected agent. | `workflow_steer` |
+| Workflow note | n | Write a note to the swarm. It is read in the next turn of the selected member. | `workflow_note` |
+| Workflow raise | b | Raise the tokens, the money or the turns that the swarm may use. It asks first. | `workflow_raise` |
+| Workflow step | m | Move the selected piece to a stronger or weaker model, from its next turn. It asks first. | `workflow_step` |
+| Workflow model | u | Let the workers, the coordinator or the verifier use one more model. It asks first. | `workflow_model` |
+| Workflow stop agent | x | Ask to stop the selected agent; x or y confirms. The run then waits for an answer (`talaria workflow resolve`). | `workflow_stop_agent` |
+| Workflow restart | r | Restart the selected item. | `workflow_restart` |
+| Workflow pause | p | Pause or resume the run. | `workflow_pause` |
 | Workflow stop run | Shift+X | Ask to stop the workflow run. | `workflow_stop_run` |
-| Workflow filter | F | Filter the list. | `workflow_filter` |
-| Workflow next attention | A | Jump to the next agent that needs attention, expanding its branch. | `workflow_next_attention` |
-| Workflow details | D | Open the selected agent’s saved report or details. Up and Down scroll, and Esc returns to the structure. | `workflow_details` |
-| Workflow result | V | Read the workflow’s saved verdict and evidence. Esc returns to the same selection. | `workflow_view_result` |
-| Workflow results | L | Open the results of the run: every agent branch with what it holds, to compare, review or apply. | `workflow_results` |
+| Workflow filter | f | Filter the list. | `workflow_filter` |
+| Workflow next attention | a | Jump to the next agent that needs attention, expanding its branch. | `workflow_next_attention` |
+| Workflow details | d | Open the selected agent’s saved report or details. Up and Down scroll, and Esc returns to the structure. | `workflow_details` |
+| Workflow result | v | Read the workflow’s saved verdict and evidence. Esc returns to the same selection. | `workflow_view_result` |
+| Workflow results | l | Open the results of the run: every agent branch with what it holds, to compare, review or apply. | `workflow_results` |
 | Workflow close | Esc | Close this view. | `workflow_close` |
-| Workflow confirm | Y | Confirm the pending action. | `workflow_confirm` |
+| Workflow confirm | y | Confirm the pending action. | `workflow_confirm` |
 
 ## Workflow swarm
 
@@ -74,9 +80,9 @@ above keeps that meaning.
 | Home, End | Go to the start, or to the newest pieces. On the board: to the first line, or to the newest. On a page: to its top or its end. |
 | Page Up, Page Down | Scroll a page ten rows, or move ten rows on the team and the board. |
 | Space | On the honeycomb: go to the next piece of the selected member. On the map: fold or unfold what came from the selected card. On the team: show or hide the pieces of the selected member. |
-| R | On the honeycomb: replay the rounds from the start. Any key stops it. Not when you have bound R to something else than restart. |
-| O | Open the session of the selected agent. |
-| I | Hide or show the inspector. |
+| r | On the honeycomb: replay the rounds from the start. Any key stops it. Not when you have bound r to something else than restart. |
+| o | Open the session of the selected agent. |
+| i | Hide or show the inspector. |
 
 ## Swarm charter
 
@@ -93,17 +99,17 @@ selected row are at the bottom of the screen.
 | Ctrl+N | Add a criterion. In the list of drafts: start a new draft. |
 | Ctrl+D | Ask to remove the selected criterion or model. Enter confirms. |
 | Ctrl+E | Open the text in your editor. |
-| D | Ask to have a model [write the goal](workflows/swarms.md#let-a-model-write-the-goal). The screen shows the price first, and Enter sends it. An Enter that comes too soon after another key does nothing. When the goal is there: look at it, and Enter puts it into the draft. |
+| d | Ask to have a model [write the goal](workflows/swarms.md#let-a-model-write-the-goal). The screen shows the price first, and Enter sends it. An Enter that comes too soon after another key does nothing. When the goal is there: look at it, and Enter puts it into the draft. |
 | Tab | While you write the goal or a list of files: apply it. In the list of models: choose for this role or for both. |
 | Ctrl+A | Show what you approve. Enter on that screen starts the swarm, once all of it was on the screen. An Enter that comes too soon after another key does nothing, and the screen says so. If a row still needs you, go there. While your [yes for this session](workflows/session-yes.md) covers the charter, Ctrl+A starts the swarm at once. |
-| S | On the screen that Ctrl+A opens, once all of it was on the screen: say yes for this whole session. It asks for the token limit of each later plan, and Enter starts the swarm. |
-| T | Show the two commands that check the charter and start it from a shell. |
+| s | On the screen that Ctrl+A opens, once all of it was on the screen: say yes for this whole session. It asks for the token limit of each later plan, and Enter starts the swarm. |
+| t | Show the two commands that check the charter and start it from a shell. |
 | ? | Show all keys. |
 | Esc | Leave the text or the page, and at last go back to the chat. What you applied is saved. A first goal that you did not apply is thrown away only by a second Esc. A start that is under way goes on. |
 
 ## Workflow results screen
 
-L in the run view, or on a run in the run list that `/workflows` opens, shows that run's
+`l` in the run view, or on a run in the run list that `/workflows` opens, shows that run's
 results: one row for each agent worktree branch and one for each branch that holds work
 saved from a worktree. `workflow_results` above is the key that opens the screen and can be
 bound to another key. The keys inside the screen are fixed.
@@ -113,18 +119,18 @@ bound to another key. The keys inside the screen are fixed.
 | Up, Down | Move the selection, or scroll the diff one row. |
 | Page Up, Page Down | Move ten rows, or scroll the diff one page. |
 | Space | Mark or unmark the selected row. Two rows can be marked; a third replaces the older. |
-| C | Compare the two marked rows: a read-only diff from the first marked to the second. |
+| c | Compare the two marked rows: a read-only diff from the first marked to the second. |
 | Enter | Open a read-only review of the selected worktree's folder. Not offered for a saved branch or when the folder is gone. |
-| A | Ask to apply the selected branch to the checkout the run was started from. |
-| Y | On the card that asks: apply. Taken only while the window shows the whole card. |
-| N | On the card that asks: cancel. Nothing is applied. |
-| R | Read the rows again. |
+| a | Ask to apply the selected branch to the checkout the run was started from. |
+| y | On the card that asks: apply. Taken only while the window shows the whole card. |
+| n | On the card that asks: cancel. Nothing is applied. |
+| r | Read the rows again. |
 | Esc | Close the card, the diff or the screen. |
 
 While the run view takes a steering message, shows a report or waits for a confirmation,
-L is not taken as this key. Enter on the card that asks does not apply; only Y does, and
+`l` is not taken as this key. Enter on the card that asks does not apply; only `y` does, and
 only while the whole card is in the window: every row of it, none cut at the right, with
-at least 52 columns so that the commit id is on one row. N and Esc cancel. The diff scrolls
+at least 52 columns so that the commit id is on one row. `n` and Esc cancel. The diff scrolls
 by the rows it is drawn in, so a long line that wraps takes as many presses as it has rows.
 
 The review that Enter opens is read-only. Of the [review keys](#review-keys) it takes the
@@ -145,14 +151,14 @@ The key acts only in a workflow agent's session opened from the run view, with a
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Doctor up | Up, K | Move the selection up. | `doctor_up` |
-| Doctor down | Down, J | Move the selection down. | `doctor_down` |
+| Doctor up | Up, k | Move the selection up. | `doctor_up` |
+| Doctor down | Down, j | Move the selection down. | `doctor_down` |
 | Doctor toggle | Enter | Toggle the selected option. | `doctor_toggle` |
-| Doctor rerun | R | Run the checks again. | `doctor_rerun` |
+| Doctor rerun | r | Run the checks again. | `doctor_rerun` |
 | Doctor restart | Shift+R | Request a gateway restart. | `doctor_restart` |
-| Doctor close | Esc, Q | Close this view. | `doctor_close` |
-| Doctor yes | Y | Confirm. | `doctor_yes` |
-| Doctor no | N | Decline. | `doctor_no` |
+| Doctor close | Esc, q | Close this view. | `doctor_close` |
+| Doctor yes | y | Confirm. | `doctor_yes` |
+| Doctor no | n | Decline. | `doctor_no` |
 | Doctor tab | Tab | Move to the next doctor control. | `doctor_tab` |
 | Doctor left | Left | Move left. | `doctor_left` |
 | Doctor right | Right | Move right. | `doctor_right` |
@@ -255,37 +261,37 @@ The same keys work in the list of skills that opens for a name [inside a prompt]
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Pager line up | Up, K | Scroll up one line. | `pager_line_up` |
-| Pager line down | Down, J | Scroll down one line. | `pager_line_down` |
-| Pager page up | PageUp, B | Move up one page. | `pager_page_up` |
+| Pager line up | Up, k | Scroll up one line. | `pager_line_up` |
+| Pager line down | Down, j | Scroll down one line. | `pager_line_down` |
+| Pager page up | PageUp, b | Move up one page. | `pager_page_up` |
 | Pager page down | PageDown, Space | Move down one page. | `pager_page_down` |
 | Pager half up | Ctrl+U | Move up half a page. | `pager_half_up` |
 | Pager half down | Ctrl+D | Move down half a page. | `pager_half_down` |
-| Pager top | G, Home | Go to the beginning. | `pager_top` |
+| Pager top | g, Home | Go to the beginning. | `pager_top` |
 | Pager bottom | Shift+G, End | Go to the end. | `pager_bottom` |
 | Pager prev prompt | { | Move to the previous prompt. | `pager_prev_prompt` |
 | Pager next prompt | } | Move to the next prompt. | `pager_next_prompt` |
 | Pager search | / | Start a transcript search. | `pager_search` |
-| Pager next match | N | Go to the next match. | `pager_next_match` |
+| Pager next match | n | Go to the next match. | `pager_next_match` |
 | Pager prev match | Shift+N | Go to the previous match. | `pager_prev_match` |
-| Pager details | T | Switch between expanded and compact cells. | `pager_details` |
-| Pager close | Q | Close the transcript. | `pager_close` |
-| Pager copy | Y | Copy the finished reply at or below the top of the pager. | `pager_copy` |
+| Pager details | t | Switch between expanded and compact cells. | `pager_details` |
+| Pager close | q | Close the transcript. | `pager_close` |
+| Pager copy | y | Copy the finished reply at or below the top of the pager. | `pager_copy` |
 
 ## Queue selection keys
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Queue edit | Enter, E | Edit the selected queued prompt. | `queue_edit` |
-| Queue remove | D, Delete, Ctrl+X | Remove the selected queued prompt. | `queue_remove` |
-| Queue steer | S | Steer with the selected prompt. | `queue_steer` |
-| Queue send now | N | Send the selected prompt now. | `queue_send_now` |
+| Queue edit | Enter, e | Edit the selected queued prompt. | `queue_edit` |
+| Queue remove | d, Delete, Ctrl+X | Remove the selected queued prompt. | `queue_remove` |
+| Queue steer | s | Steer with the selected prompt. | `queue_steer` |
+| Queue send now | n | Send the selected prompt now. | `queue_send_now` |
 | Queue move up | Shift+K, Shift+Up | Move the selected prompt earlier. | `queue_move_up` |
 | Queue move down | Shift+J, Shift+Down | Move the selected prompt later. | `queue_move_down` |
 | Queue leave | Esc | Leave queue selection. | `queue_leave` |
-| Queue resume | R | Resume a held queue. | `queue_resume` |
+| Queue resume | r | Resume a held queue. | `queue_resume` |
 
-On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, type
+On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then `r`, type
 `/queue resume`, or send a new message (held prompts run first).
 
 While a prompt [waits for Hermes to come back](guide.md#when-hermes-restarts), Alt+Up and Esc take the newest one
@@ -295,73 +301,73 @@ back into the empty composer.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Picker up | Up, K | Move the selection up. | `picker_up` |
-| Picker down | Down, J | Move the selection down. | `picker_down` |
+| Picker up | Up, k | Move the selection up. | `picker_up` |
+| Picker down | Down, j | Move the selection down. | `picker_down` |
 | Picker page up | PageUp | Move up one page. | `picker_page_up` |
 | Picker page down | PageDown | Move down one page. | `picker_page_down` |
-| Picker top | Home, G | Go to the first item. | `picker_top` |
+| Picker top | Home, g | Go to the first item. | `picker_top` |
 | Picker bottom | End, Shift+G | Go to the last item. | `picker_bottom` |
 | Picker open | Enter | Open the selected item. | `picker_open` |
-| Picker rename | R | Rename the selected session. | `picker_rename` |
-| Picker branch | B | Branch the current session. | `picker_branch` |
-| Picker export | E | Open the export dialog for the selected session. | `picker_export` |
+| Picker rename | r | Rename the selected session. | `picker_rename` |
+| Picker branch | b | Branch the current session. | `picker_branch` |
+| Picker export | e | Open the export dialog for the selected session. | `picker_export` |
 | Picker search | / | Search the list. | `picker_search` |
 | Picker profile next | Tab | Move to the next item. | `picker_profile_next` |
 | Picker profile prev | Shift+Tab | Move to the previous item. | `picker_profile_prev` |
 | Picker refresh | Ctrl+R | Refresh the view. | `picker_refresh` |
-| Picker source | S | Switch between Hermes, Claude Code and Codex. | `picker_source` |
-| Picker open copy | O | Open the copy that exists already. | `picker_open_copy` |
+| Picker source | s | Switch between Hermes, Claude Code and Codex. | `picker_source` |
+| Picker open copy | o | Open the copy that exists already. | `picker_open_copy` |
 | Picker end | Shift+X | End the selected session, after a question. | `picker_end` |
 | Picker archive | Shift+A | Archive the selected conversation after a question, or take an archived one back. | `picker_archive` |
-| Picker archived | A | Show the archived conversations, or the sessions again. | `picker_archived` |
-| Picker undo | U | Take back the conversation that was just archived. | `picker_undo` |
-| Picker close | Q | Close this view. | `picker_close` |
+| Picker archived | a | Show the archived conversations, or the sessions again. | `picker_archived` |
+| Picker undo | u | Take back the conversation that was just archived. | `picker_undo` |
+| Picker close | q | Close this view. | `picker_close` |
 
 When Hermes supports folder filtering, Right shows all folders and Left returns to this folder. These keys are fixed in the list and search views. With paging available, Down or PageDown past the last row loads the next page.
 
-With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-on-with-an-old-conversation) in front, Enter reads the end of one, the movement keys scroll it, and Tab chooses the profile that a copy goes into. The question before a copy takes Enter or Y for yes and Esc or N for no. An Enter that is held, or that comes at once after another key, does not count. Rename, branch, export and search work on Hermes sessions only.
+With the conversations of [Claude Code or Codex](coming-from-other-agents.md#go-on-with-an-old-conversation) in front, Enter reads the end of one, the movement keys scroll it, and Tab chooses the profile that a copy goes into. The question before a copy takes Enter or `y` for yes and Esc or `n` for no. An Enter that is held, or that comes at once after another key, does not count. Rename, branch, export and search work on Hermes sessions only.
 
-The question before a session [ends or is archived](terminal-ui.md#end-or-archive-a-session) takes Y or Enter for yes and N or Esc for no. It takes them only when all of it is on the screen and a quarter of a second has passed, so a key that was meant for something else does not count. These keys are fixed, and they are the same in the fleet.
+The question before a session [ends or is archived](terminal-ui.md#end-or-archive-a-session) takes `y` or Enter for yes and `n` or Esc for no. It takes them only when all of it is on the screen and a quarter of a second has passed, so a key that was meant for something else does not count. These keys are fixed, and they are the same in the fleet.
 
 ## Session picker export keys
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Picker format markdown | M | Export as Markdown. | `picker_format_markdown` |
-| Picker format json | J | Export as JSON. | `picker_format_json` |
-| Picker format html | H | Export as HTML. | `picker_format_html` |
-| Picker toggle redact | X | Switch secret redaction for the export. | `picker_toggle_redact` |
+| Picker format markdown | m | Export as Markdown. | `picker_format_markdown` |
+| Picker format json | j | Export as JSON. | `picker_format_json` |
+| Picker format html | h | Export as HTML. | `picker_format_html` |
+| Picker toggle redact | x | Switch secret redaction for the export. | `picker_toggle_redact` |
 
 ## Fleet keys
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Fleet up | Up, K | Move the selection up. | `fleet_up` |
-| Fleet down | Down, J | Move the selection down. | `fleet_down` |
+| Fleet up | Up, k | Move the selection up. | `fleet_up` |
+| Fleet down | Down, j | Move the selection down. | `fleet_down` |
 | Fleet page up | PageUp | Move up one page. | `fleet_page_up` |
 | Fleet page down | PageDown | Move down one page. | `fleet_page_down` |
-| Fleet top | Home, G | Go to the first item. | `fleet_top` |
+| Fleet top | Home, g | Go to the first item. | `fleet_top` |
 | Fleet bottom | End, Shift+G | Go to the last item. | `fleet_bottom` |
 | Fleet open | Enter | Open the selected item. | `fleet_open` |
-| Fleet open in pane | O | Open the selected session in another pane. | `fleet_open_in_pane` |
+| Fleet open in pane | o | Open the selected session in another pane. | `fleet_open_in_pane` |
 | Fleet peek | Space | Peek at the selected session. | `fleet_peek` |
-| Fleet reply | R | Reply to the selected session. | `fleet_reply` |
+| Fleet reply | r | Reply to the selected session. | `fleet_reply` |
 | Fleet steer | Alt+K | In the reply line: hand the text to the running turn. | `fleet_steer` |
-| Fleet stop | X | Request that the selected session stop. | `fleet_stop` |
+| Fleet stop | x | Request that the selected session stop. | `fleet_stop` |
 | Fleet end | Shift+X | End the selected session, after a question. | `fleet_end` |
 | Fleet archive | Shift+A | Archive the selected session, after a question. | `fleet_archive` |
-| Fleet undo | U | Take back the session that was just archived. | `fleet_undo` |
-| Fleet answer | A | Answer the selected session’s prompt. | `fleet_answer` |
+| Fleet undo | u | Take back the session that was just archived. | `fleet_undo` |
+| Fleet answer | a | Answer the selected session’s prompt. | `fleet_answer` |
 | Fleet filter | / | Filter the list. | `fleet_filter` |
 | Fleet profile next | Tab | Move to the next item. | `fleet_profile_next` |
 | Fleet profile prev | Shift+Tab | Move to the previous item. | `fleet_profile_prev` |
-| Fleet new | N | Create a background session. | `fleet_new` |
-| Fleet new worktree | W | Create a background session in a worktree. | `fleet_new_worktree` |
-| Fleet review | V | Review the selected session’s changes. | `fleet_review` |
+| Fleet new | n | Create a background session. | `fleet_new` |
+| Fleet new worktree | w | Create a background session in a worktree. | `fleet_new_worktree` |
+| Fleet review | v | Review the selected session’s changes. | `fleet_review` |
 
 The question before a stop takes the stop key once more as its yes and any other key as its no, after a quarter of a second as well.
 
-During a triage pass started with Alt+A (or A in the fleet list when no card is ready), PageDown skips the current background request for this pass and Esc returns to the list.
+During a triage pass started with Alt+A (or `a` in the fleet list when no card is ready), PageDown skips the current background request for this pass and Esc returns to the list.
 
 On a local workflow row, Enter opens the run in the Alt+W view. On a parked agent’s
 triage card, press `f` to fail the call or `u` to use the next reply from a stopped
@@ -372,26 +378,26 @@ Any other key cancels the confirmation.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Agents up | Up, K | Move the selection up. | `agents_up` |
-| Agents down | Down, J | Move the selection down. | `agents_down` |
+| Agents up | Up, k | Move the selection up. | `agents_up` |
+| Agents down | Down, j | Move the selection down. | `agents_down` |
 | Agents tail | Enter | Open the tail view for the selected row. | `agents_tail` |
-| Agents transcript | T | Open the stored transcript for the selected row. | `agents_transcript` |
-| Agents detail | D, Right | Open the detail view for the selected row. | `agents_detail` |
+| Agents transcript | t | Open the stored transcript for the selected row. | `agents_transcript` |
+| Agents detail | d, Right | Open the detail view for the selected row. | `agents_detail` |
 | Agents back | Esc, Left | Return to the previous view. | `agents_back` |
-| Agents close | Q | Close this view. | `agents_close` |
-| Agents steer | E | Steer the selected row. | `agents_steer` |
-| Agents stop | X | Stop the selected operation. | `agents_stop` |
+| Agents close | q | Close this view. | `agents_close` |
+| Agents steer | e | Steer the selected row. | `agents_steer` |
+| Agents stop | x | Stop the selected operation. | `agents_stop` |
 | Agents stop all | Shift+X | Stop every running row, after a confirmation. | `agents_stop_all` |
-| Agents pause | P | Pause spawning, or resume when paused. | `agents_pause` |
+| Agents pause | p | Pause spawning, or resume when paused. | `agents_pause` |
 | Agents next session | Tab | Move the panel to the next attached session. | `agents_next_session` |
 | Agents page up | PageUp | Move up one page. | `agents_page_up` |
 | Agents page down | PageDown | Move down one page. | `agents_page_down` |
-| Agents top | G, Home | Go to the first item. | `agents_top` |
+| Agents top | g, Home | Go to the first item. | `agents_top` |
 | Agents bottom | Shift+G, End | Go to the last item. | `agents_bottom` |
-| Agents open in pane | O | Open the selected row's session in another pane. | `agents_open_in_pane` |
+| Agents open in pane | o | Open the selected row's session in another pane. | `agents_open_in_pane` |
 
 In **Alt+S** or `/agents`, select a running or finished sub-agent and press
-**T** to read its stored transcript. The shortcut appears when Hermes
+**t** to read its stored transcript. The shortcut appears when Hermes
 offers stored transcripts. After a new turn starts, the panel keeps the
 last 32 finished children available while their parent stays attached.
 **Enter** on a live row still opens its live tail.
@@ -408,24 +414,24 @@ still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Review up | Up, K | Move the selection up; in the diff, to the previous hunk. | `review_up` |
-| Review down | Down, J | Move the selection down; in the diff, to the next hunk. | `review_down` |
-| Review top | Home, G | Go to the first item. | `review_top` |
+| Review up | Up, k | Move the selection up; in the diff, to the previous hunk. | `review_up` |
+| Review down | Down, j | Move the selection down; in the diff, to the next hunk. | `review_down` |
+| Review top | Home, g | Go to the first item. | `review_top` |
 | Review bottom | End, Shift+G | Go to the last item. | `review_bottom` |
 | Review show diff | Enter | Show the selected file's diff, where a single hunk can be chosen. | `review_show_diff` |
-| Review open file | E | Open the selected changed file in the editor at the next changed line and return to review. | `review_open_file` |
+| Review open file | e | Open the selected changed file in the editor at the next changed line and return to review. | `review_open_file` |
 | Review diff page up | PageUp | Scroll the diff up one page. | `review_diff_page_up` |
 | Review diff page down | PageDown | Scroll the diff down one page. | `review_diff_page_down` |
 | Review scope | Tab | Switch between the Uncommitted and Branch scopes. | `review_scope` |
 | Review stage | Space | Stage or unstage the selected file, or the chosen hunk in the diff. | `review_stage` |
-| Review stage all | A | Stage every file. | `review_stage_all` |
+| Review stage all | a | Stage every file. | `review_stage_all` |
 | Review unstage all | Shift+A | Unstage every file. | `review_unstage_all` |
 | Review discard | Shift+X | Discard the selected file's changes or the chosen hunk, after a second press. | `review_discard` |
-| Review commit | C | Open the commit message editor. | `review_commit` |
-| Review push | P | Push the branch. | `review_push` |
+| Review commit | c | Open the commit message editor. | `review_commit` |
+| Review push | p | Push the branch. | `review_push` |
 | Review pull request | Shift+P | Open a draft pull request. | `review_pull_request` |
-| Review open pr | O | Open the known pull request in the browser. | `review_open_pr` |
-| Review refresh | R | Refresh the view. | `review_refresh` |
+| Review open pr | o | Open the known pull request in the browser. | `review_open_pr` |
+| Review refresh | r | Refresh the view. | `review_refresh` |
 
 ## Commit message keys
 
@@ -444,17 +450,17 @@ still interrupts the foreground turn and **Ctrl+Z** suspends Talaria.
 | Profiles page down | PageDown | Move down one page. | `profiles_page_down` |
 | Profiles first | Home | Go to the first profile. | `profiles_first` |
 | Profiles last | End | Go to the last profile. | `profiles_last` |
-| Profiles open | Enter | Open the selected profile's models page, as M does; in a narrow window the first press shows the profile's details. | `profiles_open` |
+| Profiles open | Enter | Open the selected profile's models page, as m does; in a narrow window the first press shows the profile's details. | `profiles_open` |
 | Profiles filter | / | Filter the list. | `profiles_filter` |
-| Profiles refresh | R | Refresh the view. | `profiles_refresh` |
+| Profiles refresh | r | Refresh the view. | `profiles_refresh` |
 | Profiles rescan | Shift+R | Rescan profiles, after a confirmation. | `profiles_rescan` |
-| Profiles new | N | Open the form that creates a profile. | `profiles_new` |
-| Profiles delete | D | Delete the selected profile after you type its name. | `profiles_delete` |
+| Profiles new | n | Open the form that creates a profile. | `profiles_new` |
+| Profiles delete | d | Delete the selected profile after you type its name. | `profiles_delete` |
 | Profiles rename | Shift+N | Rename the selected profile. | `profiles_rename` |
-| Profiles description | E | Edit the selected profile's description. | `profiles_description` |
-| Profiles soul | S | Edit the selected profile's soul. | `profiles_soul` |
-| Profiles models | M | Open the selected profile's models page; Enter does the same. | `profiles_models` |
-| Profiles connect | C | Start a session on the selected profile, after a confirmation. | `profiles_connect` |
+| Profiles description | e | Edit the selected profile's description. | `profiles_description` |
+| Profiles soul | s | Edit the selected profile's soul. | `profiles_soul` |
+| Profiles models | m | Open the selected profile's models page; Enter does the same. | `profiles_models` |
+| Profiles connect | c | Start a session on the selected profile, after a confirmation. | `profiles_connect` |
 | Profiles set default | Shift+D | Set or clear the selected profile as the startup default. | `profiles_set_default` |
 | Profiles back | Esc | Return to the previous view. | `profiles_back` |
 
@@ -469,14 +475,14 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 | Hosts up | Up | Move the selection up. | `hosts_up` |
 | Hosts down | Down | Move the selection down. | `hosts_down` |
 | Hosts filter | / | Filter hosts by name. | `hosts_filter` |
-| Hosts refresh | R | Check the selected gateway and identity. | `hosts_refresh` |
-| Hosts connect | C | Start a session on the selected host. | `hosts_connect` |
-| Hosts new | N | Add a remote gateway. | `hosts_new` |
-| Hosts edit | E | Edit the URL, provider or startup profile. | `hosts_edit` |
-| Hosts login | L | Sign in to the selected gateway. | `hosts_login` |
+| Hosts refresh | r | Check the selected gateway and identity. | `hosts_refresh` |
+| Hosts connect | c | Start a session on the selected host. | `hosts_connect` |
+| Hosts new | n | Add a remote gateway. | `hosts_new` |
+| Hosts edit | e | Edit the URL, provider or startup profile. | `hosts_edit` |
+| Hosts login | l | Sign in to the selected gateway. | `hosts_login` |
 | Hosts logout | Shift+L | Sign out of the selected gateway after confirmation. | `hosts_logout` |
 | Hosts set default | Shift+D | Set or clear the startup host. | `hosts_set_default` |
-| Hosts remove | D | Remove the selected gateway after confirmation. | `hosts_remove` |
+| Hosts remove | d | Remove the selected gateway after confirmation. | `hosts_remove` |
 | Hosts back | Esc | Cancel the current action or close the host list. | `hosts_back` |
 
 ## Providers keys
@@ -490,8 +496,8 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 | Providers test | Ctrl+T | Check the endpoint's address and key before saving it. | `providers_test` |
 | Providers save | Ctrl+S | Save the provider form. | `providers_save` |
 | Providers clear key | Ctrl+X | Clear the saved API key on the endpoint form. | `providers_clear_key` |
-| Providers open link | O | Open the sign-in link in the browser. | `providers_open_link` |
-| Providers copy | C | Copy the sign-in code or the setup command. | `providers_copy` |
+| Providers open link | o | Open the sign-in link in the browser. | `providers_open_link` |
+| Providers copy | c | Copy the sign-in code or the setup command. | `providers_copy` |
 | Providers details | F2, Ctrl+E | Open full provider details. | `providers_details` |
 
 ## Mcp keys
@@ -510,9 +516,9 @@ cancels an active sign-in, even if you rebind `hosts_back`.
 | Mcp remove | Ctrl+D | Remove the selected server, after asking. | `mcp_remove` |
 | Mcp apply | Ctrl+Y | Apply saved MCP changes to the current session, after a warning. | `mcp_apply` |
 | Mcp save | Ctrl+S | Save the switched tools, the new server form or the key being entered. | `mcp_save` |
-| Mcp open link | O | Open the sign-in link in the browser. | `mcp_open_link` |
-| Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
-| Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
+| Mcp open link | o | Open the sign-in link in the browser. | `mcp_open_link` |
+| Mcp copy | c | Copy the sign-in link, login command or install command. | `mcp_copy` |
+| Mcp paste redirect | p | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
 
 On the page of a server, Space switches the selected tool too, as long as the filter is empty.
 
@@ -527,7 +533,9 @@ where the shell supports job control.
 
 ## Approval card controls
 
-When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` pick the numbered option directly (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).
+When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` answer at once with the numbered option, without `Enter` (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).
+
+An `Enter` within three quarters of a second after such a digit does nothing, so one pressed out of habit does not reach what is behind the card.
 
 While your answer is on its way to Hermes, the card shows `sending once…` and takes no more answers. What you type then goes to the message box: letters and pasted text at once, and digits and spaces as soon as you have begun a text. `Enter` and `Esc` do nothing until Hermes has the answer, so you cannot answer the next card or send an unfinished message by accident. If a card that asks for a password follows, `Enter` does not send the text you have begun, as it may be that password: clear it, then type the password at the card. That card can take a moment to come. Until then the first `Enter` sends nothing and tells you so; press it again to send the text as a message.
 
@@ -544,7 +552,7 @@ While your answer is on its way to Hermes, the card shows `sending once…` and 
 
 ## Per-screen bindings
 
-The key sheet also lists the keys of capabilities, scheduled jobs, shell hooks, connectors, settings,
+The key sheet also lists the keys of capabilities, scheduled jobs, shell hooks, group chats, connectors, settings,
 model roles, the route picker, memory, configure and the model picker, each with what it
 does and the key it has now. See the [key settings](configuration.md#keys) for the action
 names and their default bindings.
@@ -564,28 +572,28 @@ tabs. A question takes `Left`, `Right`, `Tab`, `Enter` and `Esc`. These are fixe
 ### Capabilities
 
 These keys remove and update in [`/capabilities`](terminal-ui.md#capabilities). Each of them asks before it changes
-anything, and only Y says yes.
+anything, and only `y` says yes.
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Capabilities remove | X | Remove the selected skill from the hub or plugin you installed, after asking. | `capabilities_remove` |
-| Capabilities update | U | Look for updates in the Skills or Plugins tab. On a row with an update: update it, after asking. | `capabilities_update` |
-| Capabilities source | S | In the Skill hub, choose the source that a search goes to. | `capabilities_source` |
-| Capabilities confirm | Y | Say yes to a question. | `capabilities_confirm` |
+| Capabilities remove | x | Remove the selected skill from the hub or plugin you installed, after asking. | `capabilities_remove` |
+| Capabilities update | u | Look for updates in the Skills or Plugins tab. On a row with an update: update it, after asking. | `capabilities_update` |
+| Capabilities source | s | In the Skill hub, choose the source that a search goes to. | `capabilities_source` |
+| Capabilities confirm | y | Say yes to a question. | `capabilities_confirm` |
 
 While a question is open, the arrow and page keys scroll it when it is longer than the screen. Any other key keeps
 everything as it is.
 
 In the [providers of a toolset](terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key), the browse keys
-work as in the lists: `Up` and `Down` choose, `Enter` opens a provider or does what the row says, `R` reads again.
+work as in the lists: `Up` and `Down` choose, `Enter` opens a provider or does what the row says, `r` reads again.
 While the field for a key is open, every character goes into it. There `Enter` sends it, `Ctrl+U` clears it and `Esc`
 leaves it. These are fixed.
 
 ### Webhooks
 
 The page of [webhooks](terminal-ui.md#webhooks) uses the keys of `/messaging`: `Space` (`connectors_toggle`) switches the
-chosen one, `X` (`connectors_remove`) removes it after asking, `C` (`connectors_reconnect_or_copy`) copies the command for
-a new one, and `Ctrl+R` (`connectors_reload`) reads again. In the question, `Y` (`connectors_confirm`) removes, `N`
+chosen one, `x` (`connectors_remove`) removes it after asking, `c` (`connectors_reconnect_or_copy`) copies the command for
+a new one, and `Ctrl+R` (`connectors_reload`) reads again. In the question, `y` (`connectors_confirm`) removes, `n`
 (`connectors_cancel`) keeps, and the arrow keys scroll it when it is longer than the screen. A held `Space` switches once.
 
 ### Scheduled jobs
@@ -604,7 +612,7 @@ Ctrl+Right (or with Alt) move the cursor by a word, and Tab goes to the next fie
 | Cron remove | Ctrl+D | Remove the selected job, after asking. | `cron_remove` |
 | Cron reload | Ctrl+R | Reload the list, the Inbox and the run history. | `cron_reload` |
 | Cron save | Ctrl+S | Save the form. | `cron_save` |
-| Cron open run | O | Open the session of the selected finished run. | `cron_open_run` |
+| Cron open run | o | Open the session of the selected finished run. | `cron_open_run` |
 | Cron mark unread | Ctrl+U | In the Inbox, mark the selected run as unread. | `cron_mark_unread` |
 
 ### Shell hooks
@@ -622,6 +630,19 @@ In the form of a new hook, every character goes into the field with the cursor. 
 the last one to the question, `Up`, `Down` and `Tab` move between the fields, and `Ctrl+U` clears one. In a question,
 `Left`, `Right` and `Tab` choose the answer, `Up`, `Down`, `PgUp` and `PgDn` scroll, and `Enter` confirms. `Esc` goes back
 one step, and `Ctrl+C` closes the page. These are fixed.
+
+### Group chats
+
+These keys work in [`/rooms`](terminal-ui.md#group-chats).
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Rooms reload | Ctrl+R | Read the list or the room again. | `rooms_reload` |
+| Rooms details | F2, Ctrl+E | In a room, show a waiting command in full, and the facts about the room. | `rooms_details` |
+
+In the list, `Up` and `Down` choose and `Enter` opens. Among the messages, `Up`, `Down`, `PgUp`, `PgDn` and the mouse wheel
+scroll, `Home` goes to the oldest message that is loaded and `End` to the newest one. `Esc` goes back one step, and
+`Ctrl+C` closes the page. These are fixed. The key of `attention_next`, `Alt+A` by default, goes to the approval that waits.
 
 ## Keys that do not reach Talaria
 

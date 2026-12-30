@@ -481,7 +481,7 @@ fn an_enter_that_was_meant_for_the_chat_asks_no_model() {
     happens(&place.gateway, "btw.complete", answer);
     shows(&mut terminal, "A new goal is here");
     press(&mut terminal, "d", "Find the second timer.");
-    press(&mut terminal, "\r", "Done. D has what was there before.");
+    press(&mut terminal, "\r", "Done. d has what was there before.");
     press(&mut terminal, "\x1b", "Type a message");
     let screen = terminal.screen_text();
     assert!(!screen.contains("btw ·"), "{screen}");

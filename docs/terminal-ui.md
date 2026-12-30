@@ -211,7 +211,7 @@ twice; and a keyboard repeat rate slower than a tenth of a second is not told ap
 After the two seconds the hint reads normally again and the next press starts over. Ctrl+C interrupts on one press. Closing a menu, list, selector or
 view with Esc, and the idle double Esc that opens rewind, work as before.
 On Hermes 1.0.0 or newer, stopping the foreground turn with the interrupt key, Ctrl+C or
-`/stop` holds queued prompts until you use Alt+Up then R, type `/queue resume`, or send
+`/stop` holds queued prompts until you use Alt+Up then `r`, type `/queue resume`, or send
 a new message (the held prompts run first).
 A narrow terminal drops the interrupt hint first, then the token count, then shortens the step
 (an armed hint shrinks to `Esc again` before it goes, and outlasts the token count). The hint is
@@ -416,7 +416,7 @@ because Talaria reads only the disk of this computer.
 `/instructions` lists the files that steer this session, such as `AGENTS.md`, `CLAUDE.md`, `.hermes.md`
 and `SOUL.md`, and says what Hermes did with each: read it, cut it because it is long, or left it out, and
 why. **Enter** opens the chosen file in your [editor](configuration.md#editor), and Talaria comes back
-when you close it. **R** reads the list again, **Esc** closes it. `/context` shows the same files with
+when you close it. **r** reads the list again, **Esc** closes it. `/context` shows the same files with
 their share of the context window.
 
 Hermes reads these files once, with the first message of a session. So after a change Talaria says: "This
@@ -433,7 +433,7 @@ whole path, when the file
 - has a name that Hermes does not give to instruction files, or a second name somewhere else on the disk,
 - was not read by Hermes yet, or does not exist yet.
 
-**Y** opens it, **N** or **Esc** goes back. Files with keys, such as `.env` and `auth.json`, never open
+**y** opens it, **n** or **Esc** goes back. Files with keys, such as `.env` and `auth.json`, never open
 from here. For a session on another machine you see the list, and nothing opens.
 [Privacy and data](privacy.md#instruction-files) says what a recording keeps.
 
@@ -597,7 +597,8 @@ approval or question, an interrupt, a reconnect or the end of the turn. Reads th
 together with other calls still reach scrollback as one receipt once every read in the run has
 finished. A single read keeps its ordinary receipt. A failed call, a call of a [tool server](#several-calls-of-one-tool-of-a-tool-server) and
 every shell, writing or image tool keep their own receipts and end the run. The transcript view
-(Ctrl+O) still lists every call with its arguments and output. Calls restored from a resumed
+(Ctrl+O) still lists every call with its arguments and output. Of a call from before you opened the session again Hermes
+does not send the output, and the view says so. Calls restored from a resumed
 session carry no success or failure from Hermes, so they keep one receipt each. Set
 `[ui] fold_read_only = false` to keep one receipt per call; see
 [configuration](configuration.md#ui).
@@ -842,7 +843,7 @@ If a terminal or multiplexer consumes Alt+D, use the command.
 ## Zellij
 
 Talaria works inside Zellij 0.46 and newer: in the inline view, in the workspace, and while you change the size of the pane.
-O in `/fleet` and `/agents` opens a session [in a new pane](configuration.md#panes) beside Talaria. Zellij shows the state of Talaria's
+`o` in `/fleet` and `/agents` opens a session [in a new pane](configuration.md#panes) beside Talaria. Zellij shows the state of Talaria's
 pane: working, waiting for you, done or idle. [Running Talaria as a Herdr seat](herdr-seat.md) says when each is sent.
 
 Zellij keeps some keys for itself, and Talaria never sees them. These were pressed one by one in Zellij 0.46.0 with its default
@@ -1076,8 +1077,10 @@ lines give the name that Hermes uses. While you have chosen none, Hermes can tak
 Enter on a provider shows what Hermes says about its costs, each key as set or not set, and what you can do:
 
 - **Use it for …** saves the choice for this profile. A web provider that can search and read pages can also be taken for
-  one of the two. Afterwards Talaria reads the state again and says what Hermes uses now. If that is not your
-  choice, something else fixes it, for example the settings of an administrator, and Talaria says so.
+  one of the two, and a choice for both replaces an earlier one for search or for reading pages alone. Afterwards
+  Talaria reads the state again and says what Hermes uses now. If that is not your choice, something else fixes it,
+  for example the settings of an administrator, and Talaria says so. A provider that can only search can end up with the
+  pages too, because Hermes gives both to the one it finds first. The line then says so, and what to choose.
 - **Enter KEY** opens a field for the key. It shows a dot for each character. Enter sends it to Hermes, which keeps it,
   Ctrl+U clears the field, and Esc leaves it. An empty field sends nothing. A key that is set can be replaced; its
   value is never shown. An address, whose name ends in `_URL`, is no secret and stays readable while you type.
@@ -1365,6 +1368,44 @@ If the list changed while you were reading the question, nothing is sent, and yo
 
 The [keys](keybindings.md#shell-hooks) can be changed. The page works with the Hermes on this computer only.
 
+## Group chats
+
+In a group chat, which Hermes also calls a room, several profiles answer the same messages. `/rooms` shows the ones of all
+profiles, reads them and follows them live. It only reads. You make a room and write in it with Hermes Desktop.
+
+The list has the room with the newest change first, with its profile, its members, when it changed, and what goes on now:
+
+- **needs your approval**: a member wants to run a command and waits for a yes.
+- **stuck**: Hermes doesn't know how a turn ended, or could not get the room ready. Nobody goes on until that is settled.
+- **is answering**, **is waiting**: a turn runs, or has not begun yet. Neither needs you.
+- **was put aside**: a turn was given up. It holds nobody up.
+- **not running right now**: Hermes doesn't drive this room at the moment, so nobody answers.
+
+If a profile could not be read, a line names it. Hermes says what goes on only room by room, so Talaria asks for the rooms
+on the screen, and that column fills in a moment later.
+
+### Read a room
+
+Enter opens a room at its newest messages. Each has its writer, its time and its text, drawn as a reply is. Go up, and
+the older ones are loaded, up to the first. What else happened stands there as one line: a member had nothing to add, an answer
+failed or was stopped, the members paused, or somebody changed the room.
+
+New messages come in by themselves. If you have gone up, the text under your eyes stays where it is, and a line below says how
+many are new. End goes to the last one.
+
+Above the messages you see who is answering since when, and what needs somebody:
+
+- **An approval** has the member, the first line of the command and until when Hermes waits. F2 shows the command in full. Alt+A goes
+  to it, or open the session of the member in [`/fleet`](keybindings.md#fleet-keys); its name begins with "Group:". You answer there, not in the room.
+- **A stuck turn** can only be ended in Hermes Desktop. Without that, Hermes puts it aside by itself after a minute or two.
+
+If the connection is lost, the page says so, and goes on where it was when Hermes is back. A room that was made anew
+meanwhile is read from its start. If a room is disbanded or deleted while you read it, a sentence says so, what you
+have read stays, and Esc goes back to the list.
+
+The page asks Hermes only when Hermes says that a room has changed, and never while it is closed. The
+[keys](keybindings.md#group-chats) can be changed. It needs a Hermes with group chats, and says so where it finds an older one.
+
 ## MCP servers
 
 `/mcp` opens the connected profile's Model Context Protocol servers. `/mcp apply` asks Hermes to
@@ -1384,7 +1425,7 @@ Saving affects new sessions. Ctrl+Y shows Hermes's warning before applying chang
 session; a busy session may need another apply after its turn ends. Ctrl+R refreshes the list
 without applying anything. Removing a server keeps its saved key and sign-in in the profile.
 
-Browser sign-in opens a link only when you press O; C copies it. Over SSH, P accepts the browser's
+Browser sign-in opens a link only when you press `o`; `c` copies it. Over SSH, `p` accepts the browser's
 loopback callback address when the redirect cannot reach the gateway machine. The page of the
 server also gives the command for device sign-in. Talaria shows and copies these commands; it never
 runs them.
@@ -1700,7 +1741,7 @@ out of the way, in `/resume` and in `/fleet`. Neither deletes anything, and no k
 
 Talaria first looks at how the session stands and then asks one question with its title. The question
 says what would be lost: a turn that is stopped, a question of Hermes that is dropped, queued
-prompts that never run. Y or Enter is yes, N or Esc is no. For the first quarter of a second no key
+prompts that never run. `y` or Enter is yes, `n` or Esc is no. For the first quarter of a second no key
 counts, and in a window that is too small for the whole question only a no does. The question before
 a stop with `x` in `/fleet` waits the same quarter of a second.
 
@@ -1729,7 +1770,7 @@ does not know these calls gets one sentence that says so.
 
 ## Reply to a session from the fleet, or steer it
 
-Press R in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
+Press `r` in `/fleet` to write to the selected session. While a turn of it runs, the last line names two keys:
 
 - **Enter** queues the text. It becomes the next prompt, after the turn.
 - **Alt+K** (`fleet_steer`) hands it to the turn that runs. No new prompt is made. The agent reads it

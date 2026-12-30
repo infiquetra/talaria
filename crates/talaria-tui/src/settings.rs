@@ -1143,7 +1143,7 @@ mod tests {
         assert!(notices.is_empty());
         let help = map.settings_help();
         assert_eq!(help.len(), 16);
-        assert_eq!(help[1], ("J".to_owned(), "Move down".to_owned()));
+        assert_eq!(help[1], ("j".to_owned(), "Move down".to_owned()));
         assert_eq!(
             help[11],
             (

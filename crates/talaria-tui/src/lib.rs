@@ -48,6 +48,7 @@ pub mod replay;
 pub mod reply_commit;
 pub mod review_view;
 pub mod rewind;
+pub mod rooms_view;
 pub mod second_opinion;
 pub mod session_health;
 mod session_limit;

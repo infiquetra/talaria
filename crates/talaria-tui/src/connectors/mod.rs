@@ -425,6 +425,7 @@ fn draw_connectors_inner(
             .map(|(key, label)| format!("{key} {label}"))
             .collect::<Vec<_>>()
             .join(" · ");
+        let footer = crate::footer::whole(&footer, area.width);
         chrome::hints(views, &footer, t::STATUS_MUTED, Style::default()).render(
             Rect::new(area.x, area.y + area.height - 1, area.width, 1),
             buf,

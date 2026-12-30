@@ -80,7 +80,7 @@ To use a skill in the middle of a prompt, type `/` and its first letters there, 
 
 ### When Hermes restarts
 
-You can go on typing while Hermes restarts. A prompt that Hermes can't take now stays above the input box, marked "waits for Hermes to come back". Talaria sends it once when its session is connected again, with its pictures and pastes. Several prompts go one after the other, in the order you typed them. Up to ten can wait.
+You can go on typing while Hermes restarts. A prompt that Hermes can't take now stays above the input box, marked "waits for Hermes to come back". Talaria sends it once when its session is connected again, with its pictures and pastes. Several prompts go one after the other, in the order you typed them. Up to ten can wait. A Hermes on your own computer is looked for every few seconds, one on another computer at most 30 seconds apart.
 
 - **It belongs to its session.** If you switch to another session meanwhile, the prompt still goes to the one you typed it for.
 - **Esc takes it back.** The newest prompt goes into the empty input box, where you can change it, and it isn't sent. If something else is in the box, send or clear that first. The key that selects a queued prompt, Alt+Up, does the same.
@@ -179,8 +179,8 @@ using them.
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, see
 [how far its plan is](terminal-ui.md#how-far-a-session-is), answer a request or attach to a
-Hermes session. R writes to one: Enter queues the text, and
-Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). X stops a running turn, Shift+X ends a
+Hermes session. `r` writes to one: Enter queues the text, and
+Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). `x` stops a running turn, Shift+X ends a
 session and Shift+A archives it; each asks first. Esc closes the list and returns
 you to your draft. When the history of a session is too large to be sent at once,
 a peek shows its last messages.
