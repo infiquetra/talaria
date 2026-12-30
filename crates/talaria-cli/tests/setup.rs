@@ -1668,7 +1668,6 @@ fn auto_entry_forwards_requested_profile_to_probe_and_hermes_model() {
         gateway.wait_request("model.options", 0, WAIT).is_some(),
         "provider readiness was never checked"
     );
-    std::thread::sleep(std::time::Duration::from_secs(2));
     // The start also reads the lists of the other profiles, to say what finished meanwhile.
     let tickets = gateway.ticket_records();
     let mut connections = tickets
