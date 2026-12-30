@@ -104,11 +104,29 @@ fn a_message_goes_out_once_and_then_stands_in_the_room() {
     hermes.settle(&mut state, effects);
     assert_eq!(texts(&state).last().unwrap(), "hello");
     assert_eq!(state.outgoing(), None);
+    // It is not on its way any more.
+    assert_eq!(state.why_back(), None);
     assert_eq!(copies(&mut hermes, "hello"), 1);
     // The same words again are another message.
     send(&mut hermes, &mut state, "hello");
     assert_eq!(copies(&mut hermes, "hello"), 2);
     assert_eq!(ids(&hermes).len(), 2);
+}
+
+#[test]
+fn a_message_that_is_too_long_says_so_until_something_is_sent() {
+    let (mut hermes, mut state) = writing(2);
+    let text = "é".repeat(32 * 1024 + 1);
+    assert!(state.update(RoomsInput::Send(text.clone())).is_empty());
+    let why = "Not sent. It is longer than the 64 KiB that Hermes takes.";
+    assert_eq!(back(&state), Some((&*text, why)));
+    let number = state.back().unwrap().number;
+    state.update(RoomsInput::TookBack(number));
+    // The words are in the box, and the reason stays beside them.
+    state.update(RoomsInput::Typed);
+    assert_eq!((state.back(), state.why_back()), (None, Some(why)));
+    send(&mut hermes, &mut state, "short");
+    assert_eq!(state.why_back(), None);
 }
 
 #[test]

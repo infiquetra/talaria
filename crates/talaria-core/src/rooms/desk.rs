@@ -411,6 +411,7 @@ impl Desks {
                 || desk.go_on.is_some()
                 || desk.back.is_some()
                 || desk.before.is_some()
+                || desk.why.is_some()
         });
     }
 
@@ -707,6 +708,8 @@ impl Desk {
             return;
         };
         post.step = Step::There(seq);
+        // Words that came back since then only waited for this one.
+        self.why = None;
         // A stop that was asked for later counts for it too, whichever came first.
         if post.is_stopped && self.stop.is_none() {
             let id = format!("{}-stop", post.id);

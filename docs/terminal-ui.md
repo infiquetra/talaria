@@ -1423,7 +1423,7 @@ The number is that of the first round. A member that an answer names answers too
 - **A message goes out once.** If the answer of Hermes is lost, the message stands above the box with the words that it is not known whether it
   arrived. Talaria then looks for it in the room, and sends it again only if it is not there, as the same message, so that Hermes takes it once.
   That also works when Hermes was stopped or killed meanwhile, and while the page is closed. Until it is known, no second message goes out.
-- **A message that can't go out comes back into the box**, with the reason. That is so for one that Hermes refuses, for one that did not
+- **A message that can't go out comes back into the box**, with the reason. That is so for one that Hermes refuses, for one above 64 KiB, for one that did not
   arrive within about five minutes, and for one that did not arrive before you stopped the members.
 - **Your draft stays** when you leave the room or the page, one for each room, until you close Talaria. Nothing but Enter sends it. A paste is one
   text, and an Enter in it sends nothing.
