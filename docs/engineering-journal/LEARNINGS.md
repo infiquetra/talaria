@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
+
+**Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.
+
+| Case | Listed address | What answered |
+|---|---|---|
+| `hermes webhook subscribe beta --route-profile work` | `/webhooks/beta`: 404 | `/p/work/webhooks/beta`: 202 |
+| `config.yaml` without a port, `.env` with `WEBHOOK_ENABLED=true` and `WEBHOOK_PORT=8777` | port 8644: refused | port 8777: 202, while the list said `enabled: false` |
+| `hermes -p work webhook subscribe gamma`, with the gateway of the default profile serving both | `/webhooks/gamma`: 404 | none; `/p/work/webhooks/gamma` is a 404 too |
+| `both` in the list and by hand in `config.yaml` | the secret of the list: 404 | the secret of `config.yaml`: 202, also after the one in the list was switched off |
+
+The list has no field for the profile. A webhook that was switched off answered 403 `Route disabled` to the next request, without a
+restart. With the webhook part off in `config.yaml`, `hermes webhook subscribe` makes nothing and prints how to switch it on, also when `.env`
+has it on.
+
+**Rule.** Show an address of Hermes together with what can make it wrong, and never as one that works.
+
 ## 2026-12-29 — An open session chooses from the old list, and Hermes routes by the new one
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a session that began with named routes. After the way was changed to `default`, its next

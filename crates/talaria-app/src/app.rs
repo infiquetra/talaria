@@ -5270,6 +5270,9 @@ fn connectors_on_message(state: &mut AppState, message: &AppMessage) -> Vec<AppE
             state.connectors_service = None;
             Some(talaria_core::connectors::ConnectorsInput::Reconnected)
         }
+        AppMessage::Link(LinkEvent::State(
+            LinkState::Reconnecting { .. } | LinkState::Closed | LinkState::Failed { .. },
+        )) => Some(talaria_core::connectors::ConnectorsInput::Disconnected),
         _ => None,
     };
     input.map_or_else(Vec::new, |input| connectors_input(state, input))
@@ -5320,6 +5323,8 @@ fn connectors_read_key(effect: &talaria_core::connectors::ConnectorsEffect) -> O
         E::LoadPairing => "pairing".into(),
         E::LoadTools { slug, .. } => format!("tools:{slug}"),
         E::TestPlatform { id } => format!("test:{id}"),
+        // The answer to a change brings the list too, and one that was asked for before is older.
+        E::LoadWebhooks | E::ChangeWebhook(_) => "webhooks".into(),
         _ => return None,
     })
 }
@@ -5603,6 +5608,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             read,
             input,
         } => {
+            if generation != state.connectors_generation
+                && let talaria_core::connectors::ConnectorsInput::WebhookAnswered(answer) = &input
+            {
+                // The profile was left while Hermes was busy with it.
+                let said = format!("Profile {profile}: {}", answer.told());
+                return vec![notice_lines(&said), AppEffect::Redraw];
+            }
             if generation != state.connectors_generation
                 || profile != state.profile
                 || state.connectors_profile.as_ref() != Some(&profile)
@@ -8959,6 +8971,87 @@ mod connectors_wiring_tests {
         );
         assert!(!state.connectors_consent.granted("fixture"));
         assert!(connectors_input(&mut state, I::Tick).is_empty());
+    }
+
+    #[test]
+    fn the_webhooks_lose_their_claim_with_the_link_and_tell_of_a_change_after_the_profile() {
+        use talaria_core::connectors::{
+            Webhook, WebhookAction, WebhookAnswer, WebhookChange, WebhookList, WebhookOutcome,
+            WebhooksBody,
+        };
+        let mut state = state();
+        let open = ConnectorsOpen::Tab(ConnectorsTab::Messaging);
+        connectors_command(&mut state, open, "");
+        let row = serde_json::from_value(serde_json::json!({
+            "id": "webhook", "name": "Webhooks", "enabled": true, "state": "connected",
+        }));
+        connectors_input(&mut state, I::PlatformsReply(Ok(vec![row.unwrap()])));
+        connectors_input(&mut state, I::Key(K::Open));
+        connectors_input(&mut state, I::Key(K::Open));
+        let webhook = Webhook {
+            name: "alerts".into(),
+            url: "http://localhost:8644/webhooks/alerts".into(),
+            target: "log".into(),
+            is_on: Some(true),
+            profile: None,
+            made_at: None,
+            has_secret: Some(true),
+        };
+        let list = WebhookList {
+            is_on: Some(true),
+            webhooks: vec![webhook.clone()],
+            listener: None,
+        };
+        let read = |state: &mut AppState| {
+            connectors_input(state, I::WebhooksRead(Ok(list.clone())));
+        };
+        let is_list = |state: &AppState| match state.view().connectors.unwrap().screen {
+            ConnectorScreen::Webhooks(page) => matches!(page.body, WebhooksBody::List { .. }),
+            _ => false,
+        };
+        read(&mut state);
+        assert!(is_list(&state));
+        update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Closed)),
+        );
+        assert!(!is_list(&state));
+
+        read(&mut state);
+        let effects = connectors_input(&mut state, I::Key(K::Toggle));
+        let sent = effects.iter().find_map(|effect| match effect {
+            AppEffect::Connectors { generation, .. } => Some(*generation),
+            _ => None,
+        });
+        forget_profile_views(&mut state);
+        state.profile = "other".into();
+        let answer = WebhookAnswer {
+            change: WebhookChange {
+                webhook,
+                action: WebhookAction::Switch(false),
+            },
+            outcome: WebhookOutcome::Unknown { status: None },
+            list: Ok(list.clone()),
+        };
+        let effects = update(
+            &mut state,
+            AppMessage::Connectors {
+                generation: sent.unwrap(),
+                profile: "fixture".into(),
+                service: None,
+                read: None,
+                input: I::WebhookAnswered(Box::new(answer)),
+            },
+        );
+        let said = effects.into_iter().find_map(|effect| match effect {
+            AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+            _ => None,
+        });
+        let said = said.expect("a line in the conversation");
+        assert!(
+            said.contains("fixture") && said.contains("not known"),
+            "{said}"
+        );
     }
 
     #[test]

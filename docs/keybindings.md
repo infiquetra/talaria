@@ -581,6 +581,13 @@ work as in the lists: `Up` and `Down` choose, `Enter` opens a provider or does w
 While the field for a key is open, every character goes into it. There `Enter` sends it, `Ctrl+U` clears it and `Esc`
 leaves it. These are fixed.
 
+### Webhooks
+
+The page of [webhooks](terminal-ui.md#webhooks) uses the keys of `/messaging`: `Space` (`connectors_toggle`) switches the
+chosen one, `X` (`connectors_remove`) removes it after asking, `C` (`connectors_reconnect_or_copy`) copies the command for
+a new one, and `Ctrl+R` (`connectors_reload`) reads again. In the question, `Y` (`connectors_confirm`) removes, `N`
+(`connectors_cancel`) keeps, and the arrow keys scroll it when it is longer than the screen. A held `Space` switches once.
+
 ### Scheduled jobs
 
 These keys work in the list of `/cron` and in the details of a job. Tab in the list switches to the

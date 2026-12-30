@@ -82,6 +82,10 @@ pub(crate) fn unavailable(effect: ConnectorsEffect) -> Vec<ConnectorsInput> {
         },
         E::ApprovePairing { .. } => I::ApproveReply(Err(failure())),
         E::RevokePairing { .. } => I::RevokeReply(Err(failure())),
+        E::LoadWebhooks => I::WebhooksRead(Err(crate::webhooks::NOT_CONNECTED.into())),
+        E::ChangeWebhook(change) => {
+            I::WebhookAnswered(Box::new(crate::webhooks::not_connected(*change)))
+        }
         _ => return Vec::new(),
     };
     vec![input]
@@ -366,6 +370,12 @@ impl ConnectorsService {
                         .map_err(rest_failure);
                 I::RevokeReply(reply)
             }
+            E::LoadWebhooks => {
+                I::WebhooksRead(crate::webhooks::read(&self.rest, &self.profile).await)
+            }
+            E::ChangeWebhook(change) => I::WebhookAnswered(Box::new(
+                crate::webhooks::change(&self.rest, &self.profile, *change).await,
+            )),
             E::OpenUrl(_)
             | E::CopyText(_)
             | E::OpenDoctor

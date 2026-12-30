@@ -1,5 +1,7 @@
 //! Connectors and messaging overlay drawing.
 
+pub mod webhooks;
+
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::{
     chrome,
@@ -37,6 +39,9 @@ pub fn review_scroll_target(
     key: ConnectorsKey,
     area: Rect,
 ) -> Option<usize> {
+    if let Screen::Webhooks(_) = &view.screen {
+        return webhooks::scrolled(view, key, area);
+    }
     let Screen::Review { rows, .. } = &view.screen else {
         return None;
     };
@@ -107,6 +112,10 @@ fn draw_connectors_inner(
 ) {
     Clear.render(area, buf);
     if area.height == 0 || area.width == 0 {
+        return;
+    }
+    if let Screen::Webhooks(_) = &view.screen {
+        webhooks::draw(view, area, buf, views);
         return;
     }
     let normal = palette.style(StatusTone::Text);
@@ -282,7 +291,7 @@ fn draw_connectors_inner(
                 selected.checked_sub(fields.len()).unwrap_or(usize::MAX),
             );
         }
-        Screen::Review { .. } => {}
+        Screen::Review { .. } | Screen::Webhooks(_) => {}
         Screen::Confirm { text } => {
             styles.insert(body.len(), views.style(t::STATUS_WARNING, normal));
             body.push(text.clone());

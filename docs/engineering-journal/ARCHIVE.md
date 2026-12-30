@@ -66,6 +66,12 @@ question. DECISIONS.md has [what the question says](DECISIONS.md#a-hook-is-allow
 [why the list is read again after every answer](DECISIONS.md#what-the-page-of-hooks-says-comes-from-the-list-that-is-read-after-the-change).
 It changes and tries out no hook.
 
+### I-099. Show webhooks
+
+[Webhooks in `/messaging`](../terminal-ui.md#webhooks): list, switch, and remove after a question. DECISIONS.md has
+[what the page says and leaves out](DECISIONS.md#the-page-of-webhooks-says-when-an-address-does-not-answer-and-never-that-it-does).
+Making one stays with `hermes webhook subscribe`; the page shows the command.
+
 ### I-131. Find a session by words in its messages
 
 The search of `/resume` [also looks at what was said](../terminal-ui.md#find-a-conversation-by-what-was-said-in-it). The conversations

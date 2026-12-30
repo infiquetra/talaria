@@ -4,6 +4,29 @@
 
 ## 2026-12-29
 
+### The page of webhooks says when an address does not answer, and never that it does
+
+**Decision.** The page in `/messaging` shows what `GET /api/webhooks` lists and puts one line above it: whether the webhook part of Hermes
+can answer. That line comes from two answers that can disagree. The list knows `config.yaml` only; the row `webhook` of
+`/api/messaging/platforms` also knows `.env` and the gateway that runs. Where they differ the page says what each means and doesn't
+choose. It never says that a webhook works: nothing Hermes tells proves it.
+
+- **Address.** The profile stands in front, as `/p/PROFILE/webhooks/NAME`, when the entry names one. v1.1.1 doesn't, so the page then
+  shows Hermes's own address and says what can be missing. A port from `.env` is named as a doubt, not computed: Hermes hides its value.
+- **One gateway for all profiles.** It reads the list of its own profile. In another profile the page says that none of these answers, and
+  the command it offers makes the webhook where it does ([measured](LEARNINGS.md#2026-12-29--the-address-that-hermes-lists-for-a-webhook-is-often-not-the-one-that-answers)).
+- **A change is for the row that was shown.** The list is read before it, and all that Talaria keeps of the row has to be the same, with the
+  time it was made: a webhook that was removed and made again under its name is another one. Hermes has no condition for a change, so
+  the moment between that read and the request stays open.
+- **Names.** Hermes looks a name up in small letters. `Alerts` in the file would hit `alerts`, so a name that Hermes doesn't give itself
+  can't be changed here.
+- **Switching doesn't ask, removing does.** A switch is undone by the same key. A held key switches once.
+- **Hermes's words are left out.** Other pages show the sentence of a refusal. Here it could quote a secret, so the known ones are told
+  in Talaria's words and the others by their number. Description and prompt are dropped where the answer is parsed.
+
+**Left out.** Making a webhook, because Hermes answers with its secret. The switch of the whole webhook part by `/api/webhooks/enable`,
+because it restarts the gateway; the row in `/messaging` does it. The webhooks of `config.yaml`, because no route lists them.
+
 ### A key stays with the provider it was stored for, and the review names what the page does not show
 
 A save of named routes replaces the whole list in Hermes, and a route holds more than the page shows. Hermes shortens the key of a route in

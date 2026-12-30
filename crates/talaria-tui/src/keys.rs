@@ -356,16 +356,24 @@ fn screen_description(name: &str) -> &'static str {
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
         "connectors_up" => "Move the selection up in the list, card or tools view.",
         "connectors_down" => "Move the selection down in the list, card or tools view.",
-        "connectors_open" => "Open the selected connector, platform or field for editing.",
-        "connectors_toggle" => "Switch the selected connector, platform or tool on or off.",
+        "connectors_open" => {
+            "Open the selected connector, platform or list of webhooks, or edit the selected field."
+        }
+        "connectors_toggle" => {
+            "Switch the selected connector, platform, tool or webhook on or off."
+        }
         "connectors_filter" => "Filter the connector or platform list as you type.",
-        "connectors_reload" => "Reload connectors, messaging platforms or tools from Hermes.",
+        "connectors_reload" => {
+            "Reload connectors, messaging platforms, tools or webhooks from Hermes."
+        }
         "connectors_add" => "Add an account to the open connector.",
         "connectors_rename" => "Rename the selected connector account.",
         "connectors_reconnect_or_copy" => {
-            "Reconnect a broken account; on link cards, copy the link or command."
+            "Reconnect a broken account; on link cards and webhooks, copy the link or command."
         }
-        "connectors_remove" => "Remove the selected account, or a messaging pairing, after asking.",
+        "connectors_remove" => {
+            "Remove the selected account, messaging pairing or webhook, after asking."
+        }
         "connectors_tools_or_test" => {
             "Choose a connector's tools, or test the selected messaging platform."
         }

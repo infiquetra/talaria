@@ -455,3 +455,5 @@ mod voice_commands;
 mod voice_recording;
 #[path = "integration/voice_target.rs"]
 mod voice_target;
+#[path = "integration/webhooks.rs"]
+mod webhooks;

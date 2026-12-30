@@ -20,12 +20,6 @@ live v1.1.1 gateway found that Talaria's connections can do it as they are.
 
 Retry, discard and answering approvals come after that. Part 1 depends on nobody; it is worth it only for people who use group chats.
 
-### Scheduled jobs, tool servers, skills and settings
-
-#### I-099. Show webhooks
-
-- Webhooks in `/messaging`: list, switch, remove. Creating one stays with `hermes webhook subscribe`. S to M, last in the order.
-
 ## Waits for the owner
 
 ### Talaria in a Zellij that a person uses
@@ -107,6 +101,12 @@ Talaria can [update plugins and hub skills](../terminal-ui.md#update-skills-and-
 - *A yes for what was shown*. The catalog can move on between the question and the yes. Look for the commit as a parameter of
   `plugins.manage` with `update`.
 - *One skill by its folder*. The hub removes and updates a skill by its name only.
+
+### I-099. Where a webhook really answers
+
+The page of [webhooks](../terminal-ui.md#webhooks) shows the address that Hermes lists, and says what can make it wrong
+([measured](LEARNINGS.md#2026-12-29--the-address-that-hermes-lists-for-a-webhook-is-often-not-the-one-that-answers)). Look for a profile in each
+entry of `/api/webhooks`, and for a `base_url` that goes by the port in `.env`. The page puts the profile in as soon as it is named.
 
 ### I-087. Device-code sign-in for tool servers
 

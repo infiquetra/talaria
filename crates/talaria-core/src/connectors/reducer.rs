@@ -207,7 +207,7 @@ pub(super) fn fields<'a>(state: &ConnectorsState, platform: &'a PlatformRow) -> 
         .collect()
 }
 
-fn notice(state: &mut ConnectorsState, text: impl Into<String>) {
+pub(super) fn notice(state: &mut ConnectorsState, text: impl Into<String>) {
     let mut text = text.into();
     let mut sensitive = Vec::new();
     sensitive.extend(
@@ -567,8 +567,10 @@ pub(super) fn update(
                 Some(Prompt::Confirm(
                     ConfirmKind::SaveTools | ConfirmKind::SavePlatform
                 ))
-            ) {
+            ) || state.webhooks.is_asking()
+            {
                 state.review_scroll = offset;
+                webhooks::scrolled(state);
             }
             Vec::new()
         }
@@ -994,6 +996,15 @@ pub(super) fn update(
         }
         ConnectorsInput::ApproveReply(reply) => pairing_reply(state, reply, true),
         ConnectorsInput::RevokeReply(reply) => pairing_reply(state, reply, false),
+        ConnectorsInput::WebhooksRead(result) => {
+            webhooks::read(state, result);
+            Vec::new()
+        }
+        ConnectorsInput::WebhookAnswered(answer) => webhooks::answered(state, *answer),
+        ConnectorsInput::WebhookHeld(held) => {
+            webhooks::held(state, held);
+            Vec::new()
+        }
         ConnectorsInput::PlatformsChanged => change_signal(state, false, now),
         ConnectorsInput::PairingChanged => change_signal(state, true, now),
         ConnectorsInput::SecretEdited { key, empty } => {
@@ -1028,15 +1039,21 @@ pub(super) fn update(
                 Vec::new()
             }
         }
+        ConnectorsInput::Disconnected => {
+            webhooks::disconnected(state);
+            Vec::new()
+        }
         ConnectorsInput::Reconnected => {
             if state.closed {
                 return Vec::new();
             }
             if state.tab == ConnectorsTab::Messaging {
-                vec![
+                let mut effects = vec![
                     ConnectorsEffect::LoadPlatforms,
                     ConnectorsEffect::LoadPairing,
-                ]
+                ];
+                effects.extend(webhooks::reconnected(state));
+                effects
             } else if state.consented {
                 state.list_followups = true;
                 vec![ConnectorsEffect::ListConnectors]
@@ -1197,6 +1214,11 @@ fn key_input(
             _ => Vec::new(),
         };
     }
+    if state.pane == Pane::Webhooks
+        && let Some(effects) = webhooks::key(state, key)
+    {
+        return effects;
+    }
     if matches!(
         key,
         ConnectorsKey::Add
@@ -1236,9 +1258,10 @@ fn key_input(
                                     .iter()
                                     .filter(|pair| &pair.platform == id)
                                     .count()
+                                + usize::from(id == webhooks::PLATFORM)
                         })
                 }
-                Pane::Link => 0,
+                Pane::Webhooks | Pane::Link => 0,
             };
             let selected = if state.pane == Pane::List {
                 &mut state.selected
@@ -1468,6 +1491,20 @@ fn switch_tab(state: &mut ConnectorsState) -> Vec<ConnectorsEffect> {
     }
 }
 
+/// The place of the row that opens the webhooks: after the fields and the pairings.
+pub(super) fn webhooks_row(state: &ConnectorsState, platform: &PlatformRow) -> usize {
+    let pending = state.pairing.pending.iter().map(|pair| &pair.platform);
+    let approved = state.pairing.approved.iter().map(|pair| &pair.platform);
+    let pairings = pending.chain(approved).filter(|id| **id == platform.id);
+    fields(state, platform).len() + pairings.count()
+}
+
+pub(super) fn is_on_webhooks(state: &ConnectorsState) -> bool {
+    platform(state).is_some_and(|platform| {
+        platform.id == webhooks::PLATFORM && state.card_selected >= webhooks_row(state, platform)
+    })
+}
+
 fn open_selected(state: &mut ConnectorsState) -> Vec<ConnectorsEffect> {
     match state.pane {
         Pane::List if state.tab == ConnectorsTab::Connectors => {
@@ -1478,10 +1515,17 @@ fn open_selected(state: &mut ConnectorsState) -> Vec<ConnectorsEffect> {
         }
         Pane::List => {
             if let Some(platform) = platform(state) {
-                state.pane = Pane::Platform(platform.id.clone());
-                state.card_selected = 0;
+                let id = platform.id.clone();
+                // Its webhooks are what a person looks for on the card of the webhook part.
+                state.card_selected = if id == webhooks::PLATFORM {
+                    webhooks_row(state, platform)
+                } else {
+                    0
+                };
+                state.pane = Pane::Platform(id);
             }
         }
+        Pane::Platform(_) if is_on_webhooks(state) => return webhooks::open(state),
         Pane::Platform(_) => {
             if let Some(platform) = platform(state).cloned()
                 && let Some(field) = fields(state, &platform).get(state.card_selected)

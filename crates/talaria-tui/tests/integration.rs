@@ -368,6 +368,8 @@ mod view_colours_off;
 mod view_colours_themed;
 #[path = "integration/voice_view.rs"]
 mod voice_view;
+#[path = "integration/webhooks_render.rs"]
+mod webhooks_render;
 #[path = "integration/work_map.rs"]
 mod work_map;
 #[path = "integration/work_panel_content.rs"]
