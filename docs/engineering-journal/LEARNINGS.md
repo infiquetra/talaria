@@ -2,6 +2,15 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-30 — A test that reads the real clock twice fails when a second passes in between
+
+**Evidence.** `what_is_replayed_has_no_time_of_its_own` failed once on `main` on a Mac: `left: ("ask", Some(9))`, `right: ("ask", Some(10))`. Its
+helper `base()` read the clock at each use, once to set the scene and again to compare. The seven tests of that file, started 1 to 12 ms before a
+new second: 15 failures in 60 rounds. With the clock read once: none in 60.
+
+**Rule.** A test that needs a recent time reads the clock once and works with that value. To see whether one depends on the clock, start it right
+before a new second.
+
 ## 2026-12-30 — A message to a room can be sent twice with one id, and is there once
 
 **Evidence.** Stock Hermes v1.1.1 in the lab with three members, and a door between Talaria and the gateway that drops an answer or a request.
