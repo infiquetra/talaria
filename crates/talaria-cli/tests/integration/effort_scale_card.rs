@@ -110,7 +110,7 @@ fn question_pane_accepts_the_clicked_answer_and_restores_the_composer() {
     );
     terminal.type_keys("\x1bOR"); // F3 opens help for the selected choice.
     assert!(terminal.wait_for_text("Prompt card keys", limit));
-    assert!(terminal.screen_text().contains("Enter or 1–9 choose"));
+    assert!(terminal.screen_text().contains("1–9 answer at once"));
     terminal.type_keys("\x1b");
     assert!(terminal.wait_for_text("› 2. Blue", limit));
     assert!(gateway.requests("clarify.respond").is_empty());

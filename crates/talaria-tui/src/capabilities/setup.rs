@@ -13,10 +13,13 @@ use talaria_core::capabilities::{SetupRow, SetupTone, SetupView};
 use unicode_width::UnicodeWidthStr;
 
 const MORE: &str = "…";
-/// What a list keeps for the state, the uses, and what follows them.
-const BESIDE_NAMES: usize = 18 + 20 + 24;
+const STATE: usize = 18;
+const USES: usize = 20;
+/// What a list keeps for the state, the uses, and the first words about the costs.
+const BESIDE_NAMES: usize = STATE + USES + 16;
 
-/// How wide the names of a list are: as wide as the longest, while the rest keeps its room.
+/// How wide the names of a list are: as wide as the longest, while the rest keeps its room. A
+/// row whose name needs more takes it from its own gaps.
 fn name_width(rows: &[SetupRow], width: usize) -> usize {
     let longest = rows.iter().map(|row| sanitize(&row.name).width()).max();
     let room = width.saturating_sub(BESIDE_NAMES + 3).max(20);
@@ -105,10 +108,25 @@ fn row_line(
         }
         return line;
     }
+    let needed = |text: &str| match sanitize(text).width() {
+        0 => 0,
+        width => width + 2,
+    };
+    let uses = if row.uses.is_empty() { 0 } else { USES };
+    let in_columns = needed(&row.name) <= names
+        && line.width() + names + STATE + uses + sanitize(&row.mark).width() <= width;
+    let (names, state, uses) = if in_columns {
+        (names, STATE, uses)
+    } else {
+        let (state, uses) = (needed(&row.state), needed(&row.uses));
+        let rest = state + uses + needed(&row.mark);
+        let name = needed(&row.name).min(room(&line).saturating_sub(rest).max(20));
+        (name, state, uses)
+    };
     field(&mut line, &row.name, names, base);
-    field(&mut line, &row.state, 18, style(tone(row.tone)));
-    if !row.uses.is_empty() {
-        field(&mut line, &row.uses, 20, secondary);
+    field(&mut line, &row.state, state, style(tone(row.tone)));
+    if uses > 0 {
+        field(&mut line, &row.uses, uses, secondary);
     }
     if !row.mark.is_empty() {
         let mark = cut(&row.mark, room(&line));

@@ -204,7 +204,8 @@ fn draw_picker_over(
     super::route_picker::draw(picker, &hints.join("\n"), area, buf, views);
 }
 
-/// A centred box with a border, cleared first. Returns the room inside its padding.
+/// A centred box with a border. Its rows are cleared over the whole width first, so that nothing
+/// of the page sticks out beside it. Returns the room inside its padding.
 fn dialog_box(
     title: Option<&str>,
     content: usize,
@@ -222,7 +223,7 @@ fn dialog_box(
         width,
         height,
     );
-    Clear.render(outer, buf);
+    Clear.render(Rect::new(page.x, outer.y, page.width, height), buf);
     let mut block = Block::bordered()
         .border_set(views.border_set())
         .style(views.style(t::DIALOG_BACKGROUND, Style::default()))
@@ -532,6 +533,34 @@ mod tests {
             status: None,
         });
         assert!(drawn(&page, 80, 24).1.contains("Choose a provider"));
+    }
+
+    #[test]
+    fn nothing_of_the_page_sticks_out_beside_a_dialog() {
+        let mut page = view();
+        page.modal = Some(ModalView::Review {
+            title: "Review changes to Subagents - profile fixture".to_owned(),
+            lines: vec![DiffLine {
+                key: "delegation.reasoning_effort".to_owned(),
+                before: "(not set)".to_owned(),
+                after: "low".to_owned(),
+            }],
+            footer: "Enter apply  Esc back".to_owned(),
+        });
+        for width in [60, 84, 120] {
+            // Each row can be the selected one that the box covers.
+            for selected in 0..30 {
+                for (index, row) in page.rows.iter_mut().enumerate() {
+                    row.selected = index == selected;
+                }
+                let shown = drawn(&page, width, 40).1;
+                let edges = ['\u{256d}', '\u{2502}', '\u{2570}', '\u{250c}', '\u{2514}'];
+                for line in shown.lines().filter(|line| line.contains(edges)) {
+                    let before = line.split(edges).next().unwrap_or_default();
+                    assert_eq!(before.trim(), "", "{width}: {line}");
+                }
+            }
+        }
     }
 
     #[test]

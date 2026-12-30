@@ -20,5 +20,5 @@
 │└─ description ─────────────────────────────────────────────────── ↑ 11 rows ┘│
 │ What it is for, in one line.                                                 │
 │ ↑↓ Move · Enter Change · Ctrl+E Your editor                                  │
-│ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat           │
+│ Ctrl+A Approve and start · t In a terminal · ? All keys · Esc Chat           │
 └──────────────────────────────────────────────────────────────────────────────┘

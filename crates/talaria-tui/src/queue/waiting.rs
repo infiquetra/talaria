@@ -66,15 +66,17 @@ fn suffix(row: &WaitingRow, hint: Option<&str>, columns: usize) -> String {
     } else {
         String::new()
     };
-    let hint = hint.unwrap_or_default();
     let prompt = text_width(&first_words(&row.text)).min(MIN_PROMPT);
-    [
-        format!("{more}{long}{hint}"),
-        format!("{more}{long}"),
-        long.to_owned(),
-        short.to_owned(),
-    ]
-    .into_iter()
-    .find(|suffix| text_width(suffix) + prompt <= columns)
-    .unwrap_or_default()
+    // The key stands nowhere else, so the other words get shorter before it goes.
+    let with_key = hint.into_iter().flat_map(|hint| {
+        [
+            format!("{more}{long}{hint}"),
+            format!("{more}{short}{hint}"),
+            format!("{short}{hint}"),
+        ]
+    });
+    with_key
+        .chain([format!("{more}{long}"), long.to_owned(), short.to_owned()])
+        .find(|suffix| text_width(suffix) + prompt <= columns)
+        .unwrap_or_default()
 }

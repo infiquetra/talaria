@@ -529,10 +529,10 @@ pub(crate) fn clear_folder_unconfirmed(reported: Option<&str>, closed: bool) -> 
 }
 
 /// The notice for a `/clear` that leaves the session open because `folder` is not there.
-pub(crate) fn clear_folder_missing(folder: &Path) -> String {
+pub(crate) fn clear_folder_missing(folder: &Path, command: &str) -> String {
     format!(
         "Did not start a new session: {} is missing or is not a folder. Restore it or choose \
-         another folder with /cd, then run /clear again.",
+         another folder with /cd, then run {command} again.",
         shown(&folder.to_string_lossy()),
     )
 }

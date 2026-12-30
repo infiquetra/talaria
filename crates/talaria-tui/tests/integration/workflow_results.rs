@@ -235,9 +235,9 @@ fn rows_show_each_branch_with_its_work_at_80_and_60_columns() {
         );
         for hint in [
             "Space mark",
-            "C compare",
+            "c compare",
             "Enter review",
-            "A apply",
+            "a apply",
             "Esc close",
         ] {
             assert!(all.contains(hint), "{cols}: the footer names {hint}\n{all}");
@@ -431,7 +431,7 @@ fn a_opens_a_card_naming_the_branch_the_commit_and_the_target_at_80_and_60_colum
                 "{cols}\n{all}"
             );
             assert!(
-                all.contains("Y apply") && all.contains("Esc cancel"),
+                all.contains("y apply") && all.contains("Esc cancel"),
                 "{cols}\n{all}"
             );
         }
@@ -511,7 +511,7 @@ fn y_applies_only_while_the_whole_card_is_on_screen() {
         );
         let all = paint(&screen, cols, rows).join("\n");
         assert!(
-            all.contains("Y apply") && all.contains("is on agent/own"),
+            all.contains("y apply") && all.contains("is on agent/own"),
             "{cols}x{rows}:\n{all}"
         );
     }
@@ -537,10 +537,10 @@ fn y_applies_only_while_the_whole_card_is_on_screen() {
             "{cols}x{rows}: {footer}"
         );
         assert!(
-            footer.contains("Esc cancel") && !footer.contains("Y apply"),
+            footer.contains("Esc cancel") && !footer.contains("y apply"),
             "{cols}x{rows}: {footer}"
         );
-        assert!(!lines.join("\n").contains("Y apply"), "{cols}x{rows}");
+        assert!(!lines.join("\n").contains("y apply"), "{cols}x{rows}");
     }
     // Every other key is the same in any window.
     let list = self::screen(self::rows());
@@ -616,7 +616,7 @@ fn y_is_a_yes_only_where_every_value_of_the_plan_is_on_screen() {
                     plan_is_on_screen(&lines, &plan),
                     "{mode:?}, {cols} columns: Y is offered without the whole plan\n{all}"
                 );
-                assert!(all.contains("Y apply"), "{mode:?}, {cols} columns\n{all}");
+                assert!(all.contains("y apply"), "{mode:?}, {cols} columns\n{all}");
                 assert!(
                     all.contains(&plan.source_commit),
                     "{mode:?}, {cols} columns: the commit id is on one row\n{all}"
@@ -629,7 +629,7 @@ fn y_is_a_yes_only_where_every_value_of_the_plan_is_on_screen() {
                 }
             } else {
                 assert_eq!(taken, None);
-                assert!(!all.contains("Y apply"), "{mode:?}, {cols} columns\n{all}");
+                assert!(!all.contains("y apply"), "{mode:?}, {cols} columns\n{all}");
                 assert_eq!(
                     workflow_results::route_key(
                         key(KeyCode::Esc),
@@ -746,7 +746,7 @@ fn a_checkout_path_is_shown_with_every_space_it_has() {
         );
         let all = paint(&screen, 100, 40).join("\n");
         assert!(all.contains("cannot be shown exactly"), "{odd:?}:\n{all}");
-        assert!(!all.contains("Y apply"), "{odd:?}:\n{all}");
+        assert!(!all.contains("y apply"), "{odd:?}:\n{all}");
         assert!(!all.contains('\u{1b}'), "{odd:?}");
     }
 }
@@ -773,7 +773,7 @@ fn n_cancels_the_card_that_asks_and_enter_does_nothing() {
         let all = paint(&screen, 80, 24).join("\n");
         assert!(all.contains("Nothing was applied."), "{letter}:\n{all}");
         assert!(
-            all.contains("A apply"),
+            all.contains("a apply"),
             "{letter}: the list has the keys again\n{all}"
         );
     }
@@ -785,7 +785,7 @@ fn n_cancels_the_card_that_asks_and_enter_does_nothing() {
     assert!(reading.apply.is_none());
     let asking = asked_to_apply(0, Ok(plan(ApplyMode::FastForward, 2)));
     let all = paint(&asking, 80, 24).join("\n");
-    assert!(all.contains("Y apply \u{b7} N or Esc cancel"), "{all}");
+    assert!(all.contains("y apply \u{b7} n or Esc cancel"), "{all}");
     // N is not a key of a card that only reports, nor of git while it applies.
     let done = asked_to_apply(
         0,

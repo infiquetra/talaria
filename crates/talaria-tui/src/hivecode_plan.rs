@@ -31,9 +31,9 @@ use crate::{
 
 const MIN_WIDTH: u16 = 32;
 const APPROVE_KEYS: [&str; 3] = [
-    "Enter Approve · S Yes for this session · Esc Back",
-    "Enter Approve · S Session · Esc Back",
-    "Enter Approve · S Session",
+    "Enter Approve · s Yes for this session · Esc Back",
+    "Enter Approve · s Session · Esc Back",
+    "Enter Approve · s Session",
 ];
 
 pub fn fits(area: Rect) -> bool {
@@ -83,9 +83,9 @@ impl LiveSection for Chooser<'_> {
             " Hyper plan · Review "
         };
         let hints = if card.width >= 48 {
-            " ↑↓ Choose  Enter Select  C/P/G  Esc Chat "
+            " ↑↓ Choose  Enter Select  c/p/g  Esc Chat "
         } else {
-            " ↑↓ · Enter · C/P/G · Esc "
+            " ↑↓ · Enter · c/p/g · Esc "
         };
         let frame = Block::bordered()
             .border_set(styles.border_set())
@@ -117,19 +117,19 @@ impl LiveSection for Chooser<'_> {
         let options = [
             (
                 Mode::Chat,
-                "[C] Auto-plan in chat",
+                "[c] Auto-plan in chat",
                 "Discuss edits or approve the plan in chat.",
                 "Discuss or approve.",
             ),
             (
                 Mode::Editor,
-                "[P] Open populated planner",
+                "[p] Open populated planner",
                 "Edit models, providers, prompts and budgets.",
                 "Edit assignments.",
             ),
             (
                 Mode::Graph,
-                "[G] Dependency graph",
+                "[g] Dependency graph",
                 "Trace phases and their prerequisites.",
                 "Trace prerequisites.",
             ),
@@ -744,8 +744,8 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
         None => ("Enter Open", "←→ Assignment"),
     };
     let moves = [
-        format!("↑↓ Row · {enter} · {sideways} · [/] Page · Home Overview · G Graph"),
-        format!("↑↓ Row · {enter} · {sideways} · G Graph"),
+        format!("↑↓ Row · {enter} · {sideways} · [/] Page · Home Overview · g Graph"),
+        format!("↑↓ Row · {enter} · {sideways} · g Graph"),
         format!("↑↓ Row · {enter} · {sideways}"),
         format!("↑↓ {enter} {sideways}"),
     ];
@@ -1335,10 +1335,10 @@ mod tests {
                 .collect::<String>()
         };
         assert!(row(0).contains("Hyper plan"));
-        assert!(row(2).contains("> [C] Auto-plan in chat"));
-        assert!(row(3).contains("[P] Open populated planner"));
-        assert!(row(4).contains("[G] Dependency graph"));
-        assert!(row(5).contains("C/P/G"));
+        assert!(row(2).contains("> [c] Auto-plan in chat"));
+        assert!(row(3).contains("[p] Open populated planner"));
+        assert!(row(4).contains("[g] Dependency graph"));
+        assert!(row(5).contains("c/p/g"));
     }
 
     // Structured planner layout. The editor is driven through its public key handler so the
@@ -1606,7 +1606,7 @@ mod tests {
                 " │← parent levels                                │ │ for Summarise            │",
                 " └───────────────────────────────────────────────┘ └──────────────────────────┘",
                 " ↑↓ select at level  ← fold/parent  → original",
-                " G/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
+                " g/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
                 " Node estimate unpriced / local · 1034–2058 tokens",
                 " Total estimate unpriced / local · 4139–8235 tokens",
             ]
@@ -1633,7 +1633,7 @@ mod tests {
                 " │← parent levels                                                            │",
                 " └───────────────────────────────────────────────────────────────────────────┘",
                 " ↑↓ select at level  ← fold/parent  → expand/child",
-                " G/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
+                " g/Enter Editor  Ctrl+S Save  Ctrl+A Approve  Esc Chat",
                 " Node estimate unpriced / local · 1034–2058 tokens",
                 " Total estimate unpriced / local · 4139–8235 tokens",
             ]
@@ -1938,7 +1938,7 @@ mod tests {
         );
         assert_eq!(
             shown[22],
-            "Enter Approve · S Yes for this session · Esc Back"
+            "Enter Approve · s Yes for this session · Esc Back"
         );
     }
 
@@ -2004,7 +2004,7 @@ mod tests {
                 "the agents' code:",
                 "cargo test --workspace",
                 "SHA-256 revision 0123456789…",
-                "Enter Approve · S Session",
+                "Enter Approve · s Session",
             ]
         );
         // What cannot be seen, or seems to be something else, stands there as its code.

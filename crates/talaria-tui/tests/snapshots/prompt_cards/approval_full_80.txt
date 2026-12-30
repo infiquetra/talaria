@@ -7,4 +7,4 @@ Hermes denies this after 300 s without an answer.
   2. Allow 'Recursively removes the pytest cache directory…' for this session
   3. Always allow 'Recursively remove…' in this profile (saved to Hermes config)
   4. Deny
-1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop
+1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop

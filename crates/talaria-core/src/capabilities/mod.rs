@@ -343,6 +343,9 @@ pub struct WriteReceipt {
     pub needs_account: bool,
     /// Hermes did not take the key, because there was nothing in it.
     pub not_taken: bool,
+    /// For `web`: the use whose own choice stayed as it was, and what Hermes said to the request
+    /// that was to change it.
+    pub own_choice: Option<(WebUse, CapError)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginLookup {

@@ -58,7 +58,7 @@ With a remote gateway that is the remote computer, not yours.
 4. Press Enter again. Talaria asks before it copies anything, and names the number of turns, the
    size, the folder, the profile and the title of the new session. Before the first import the size is
    an estimate, because Hermes tells only the end of a conversation. "Or more" means that some turns
-   are too long for the preview. Press Enter or Y to copy, Esc or N to go back. Press Tab in the list
+   are too long for the preview. Press Enter or `y` to copy, Esc or `n` to go back. Press Tab in the list
    to choose another profile first.
 
 Then a new Hermes session opens with the whole conversation, in the old folder. When that folder is
@@ -74,7 +74,7 @@ What to know before you start:
   answer.
 - **There is one copy for each yes.** When the connection drops in the middle, Talaria sends the same
   request again, and Hermes makes no second session for it. When you choose a conversation that has a
-  copy, the question says so. Press O to open the copy instead.
+  copy, the question says so. Press `o` to open the copy instead.
 - **An import does not grow.** When you went on in the other program after Hermes imported the
   conversation, Talaria adds the newer turns if it can read them in full. Otherwise the question says how
   many are left out.

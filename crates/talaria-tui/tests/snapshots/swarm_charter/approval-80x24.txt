@@ -20,5 +20,5 @@
 │   Revision      3f9a2c417be0d85596e1f2a90c4478d3                             │
 │                 b1650e7fa28c9d34e05b7716ac82f4d9                             │
 │ Enter starts it and costs tokens. It keeps running when you close Talaria.   │
-│ Enter Approve and start · S Yes for this session · Esc Back                  │
+│ Enter Approve and start · s Yes for this session · Esc Back                  │
 └──────────────────────────────────────────────────────────────────────────────┘

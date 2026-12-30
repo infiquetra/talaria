@@ -2,7 +2,31 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
-## 2026-12-29
+## 2026-12-30
+
+### A letter in a hint is the letter to type
+
+**Context.** `/changes` showed `X discard` for Shift+X, and `/messaging` showed `X remove` for `x`. The first came from a text, the second
+from the label of the key map, which wrote every letter as a capital.
+
+**Decision.** What stands in a hint is exactly what works. A bare letter is written small, a letter with Shift as `X` where the
+line is short and as `Shift+X` where the key map names it. With Ctrl or Alt the letter is a capital, as in `Ctrl+X`. No key changed,
+only labels.
+
+- **The key map.** `KeyChord::parse` reads every label of a bare key or of one with Shift back as the same chord. A test does this for each
+  default key. `Ctrl+X` stays as it is written everywhere, although a capital in `[keys]` means Shift.
+- **Letters in texts.** `key_hints.rs` reads the source of the pages, takes each letter that stands in a hint and asks the key map, or
+  the file that reads fixed keys, whether that very letter does something there. A file with hints that the test does not know fails
+  too, so a new page has to say where its keys are read.
+- **A capital only where Shift is needed.** The planner, the swarm charter and the workflow results showed capitals and took most of
+  them both ways, but not `C` and `P` in the planner. They now show small letters, as every other page. The keys they take are the same.
+
+- **Numbers that answer.** On a card a number answers without Enter, as [the seat guide](../herdr-seat.md#approval-cards) always said. The hint now says "1-4 answer at once",
+  not "choose". An Enter within 750 ms after it does nothing, held or not: the card is gone by then, and the list behind it would open a
+  session. After another key, Enter counts at once.
+
+**Limits.** The test knows that a letter does something on the page, not that it does what the words say. A letter that a text names does not
+follow a key that a person has bound anew; `/changes` and `/models` still have such texts.
 
 ### The page of webhooks says when an address does not answer, and never that it does
 

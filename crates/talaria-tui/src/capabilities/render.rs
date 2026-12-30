@@ -161,7 +161,7 @@ fn row_line(
                 } else {
                     format!("{} ({})", row.label, row.name)
                 };
-                field(&mut line, &label, if width >= 100 { 34 } else { 24 }, base);
+                field(&mut line, &label, 34, base);
                 field(
                     &mut line,
                     &format!("{} tools", row.tool_count),

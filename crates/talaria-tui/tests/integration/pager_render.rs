@@ -376,7 +376,8 @@ fn snapshot_compact_160x48() {
     let buf = paint(&mut pager, &ctx, 160, 48);
     let screen = joined(&buf);
     assert!(screen.contains("search_files"), "{screen}");
-    assert!(screen.contains("(+"), "{screen}");
+    // This renderer has one row for a call and leaves nothing out.
+    assert!(!screen.contains("+0 lines"), "{screen}");
     assert!(!screen.contains("args:"), "{screen}");
     assert!(row_text(&buf, 47).contains("following"));
 }

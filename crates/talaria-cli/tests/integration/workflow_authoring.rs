@@ -162,7 +162,7 @@ fn hyper_chooser_stays_in_chat_and_keeps_keyboard_navigation_at_minimum_size() {
             };
             above.contains("parser compatibility")
                 && below.contains("Hyper workflow")
-                && below.contains("> [C] Auto-plan in chat")
+                && below.contains("> [c] Auto-plan in chat")
         }),
         "{}",
         terminal.screen_text()
@@ -192,12 +192,12 @@ fn hyper_chooser_stays_in_chat_and_keeps_keyboard_navigation_at_minimum_size() {
     terminal.type_keys("\x1b[B");
     assert!(
         wait_for(&terminal, limit, |frame| {
-            frame.contains("[C] Auto-plan in chat")
-                && frame.contains("> [P] Open populated planner")
-                && frame.contains("[G] Dependency graph")
+            frame.contains("[c] Auto-plan in chat")
+                && frame.contains("> [p] Open populated planner")
+                && frame.contains("[g] Dependency graph")
                 && frame.contains("↑↓")
                 && frame.contains("Enter")
-                && frame.contains("C/P/G")
+                && frame.contains("c/p/g")
         }),
         "{}",
         terminal.screen_text()

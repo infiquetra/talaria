@@ -355,7 +355,7 @@ impl ConnectionService {
             flight_role,
             describe: Arc::clone(&describe),
         };
-        let (link, inbound) = Link::start(dial, LinkConfig::default()).await?;
+        let (link, inbound) = Link::start(dial, LinkConfig::local()).await?;
         let describe = describe
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

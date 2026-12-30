@@ -159,10 +159,10 @@ pub fn hivecode_plan_focus_note() -> FocusNote {
             "Tab in the Route picker, choose which assignments take the route",
             "Ctrl+E open the description, prompt or expected result in your editor",
             "Ctrl+S save the draft, applying the text being edited first",
-            "Ctrl+A approve the saved revision; Enter for one run, S for this whole session",
+            "Ctrl+A approve the saved revision; Enter for one run, s for this whole session",
             "Ctrl+N add an assignment",
             "Ctrl+D remove the open assignment; Enter confirms",
-            "G switch between the editor and the dependency graph",
+            "g switch between the editor and the dependency graph",
             "Esc cancel an edit or close a control, otherwise return to chat",
         ]
         .map(str::to_owned)
@@ -182,12 +182,12 @@ pub fn swarm_charter_focus_note() -> FocusNote {
             "Ctrl+N add a criterion; in the list of drafts, a new draft",
             "Ctrl+D remove a criterion or a model; Enter confirms",
             "Ctrl+E open a text in your editor",
-            "D let a model write the goal, or look at the one it wrote; Enter confirms",
+            "d let a model write the goal, or look at the one it wrote; Enter confirms",
             "Tab apply a goal or files; in the list of models, choose one role or both",
             "Space take or leave a tool",
             "Ctrl+A see what would start; Enter then approves it and starts the swarm",
-            "S on that screen: yes for this whole session, after a token limit for later plans",
-            "T the commands that check and start it in a terminal",
+            "s on that screen: yes for this whole session, after a token limit for later plans",
+            "t the commands that check and start it in a terminal",
             "Esc cancel, go back, and at last return to chat",
             "Every change is saved at once",
         ]

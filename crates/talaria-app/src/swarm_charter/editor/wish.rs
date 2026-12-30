@@ -41,8 +41,8 @@ impl Editor {
     pub fn news(&self) -> Option<&'static str> {
         match self.wish {
             Wish::Waiting(_) => Some("○ A model is writing a goal"),
-            Wish::Failed(_) => Some("● No goal came back · D Why"),
-            Wish::Written(Written { is_seen: false, .. }) => Some("● A new goal is here · D Look"),
+            Wish::Failed(_) => Some("● No goal came back · d Why"),
+            Wish::Written(Written { is_seen: false, .. }) => Some("● A new goal is here · d Look"),
             _ => None,
         }
     }
@@ -84,7 +84,7 @@ impl Editor {
             Some(request) => self.wish = Wish::Waiting(request),
             None => {
                 let text =
-                    "Hermes had put this chat away and fetches it now. In a moment, press D again.";
+                    "Hermes had put this chat away and fetches it now. In a moment, press d again.";
                 self.notice = Some(text.into());
             }
         }
@@ -138,7 +138,7 @@ impl Editor {
         };
         let size = context.map(|tokens| format!(" ({} tokens)", grouped(tokens)));
         let last = match self.wish {
-            Wish::Written(_) => " What D shows now is gone then.",
+            Wish::Written(_) => " What d shows now is gone then.",
             _ => "",
         };
         let text = format!(
@@ -188,7 +188,7 @@ impl Editor {
         mem::swap(&mut self.draft.criteria, &mut written.criteria);
         written.is_taken = !written.is_taken;
         self.at = Spot::Row(Setting::Goal);
-        self.notice = Some("Done. D has what was there before.".into());
+        self.notice = Some("Done. d has what was there before.".into());
     }
 }
 

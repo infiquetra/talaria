@@ -120,7 +120,7 @@ fn keys(footer: &[(String, String)], width: u16) -> String {
     if columns(&hint(&keys)) > usize::from(width) {
         keys.retain(|(_, does)| *does != "read again");
     }
-    hint(&keys)
+    crate::footer::whole(&hint(&keys), width)
 }
 
 fn head(page: &WebhooksPage, width: u16, styles: &Styles<'_>) -> Rows {

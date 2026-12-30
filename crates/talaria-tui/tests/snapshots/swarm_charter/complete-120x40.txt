@@ -35,6 +35,6 @@
 ││                                                                    │ │                                             ││
 │└─ goal ─────────────────────────────────────────────────────────────┘ └─────────────────────────────────────────────┘│
 │                                                                                                                      │
-│ ↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it                                                 │
-│ Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat                                                   │
+│ ↑↓ Move · Enter Change · Ctrl+E Your editor · d Let a model write it                                                 │
+│ Ctrl+A Approve and start · t In a terminal · ? All keys · Esc Chat                                                   │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

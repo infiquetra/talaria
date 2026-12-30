@@ -162,8 +162,13 @@ impl QuestionPane {
                 "Space toggle  Enter send  Esc skip"
             }
             .into()
-        } else if inner >= 53 && total <= 9 {
-            format!("↑↓ move   Enter answer   1–{total} choose   Esc skip")
+        } else if inner >= 54 && total <= 9 {
+            // The number of the last row only opens the field for an answer in own words.
+            let numbers = match cell.choices.len() {
+                1 => "1 answers at once".to_owned(),
+                last => format!("1–{last} answer at once"),
+            };
+            format!("↑↓ move   Enter answer   {numbers}   Esc skip")
         } else if inner >= 33 {
             "↑↓ move   Enter answer   Esc skip".into()
         } else {
