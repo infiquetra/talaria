@@ -144,9 +144,6 @@ with the usual caveat that a `0.x` line may break anything between releases.
 - The session picker says when there are more sessions than you see, and which ones you see: `Rows 5–20 of 63 · More above · More below`. This works for the sessions of Hermes, Claude Code and Codex.
 - The model picker shows [which model new sessions start with](docs/terminal-ui.md#the-model-of-new-sessions): each row of the model you saved says `default`, and its details say it in a sentence. When Hermes no longer lists that model, the picker names it.
 - Save your theme file, and [the next key press shows it](docs/themes.md#when-the-file-changes). A file with a mistake changes nothing and is named once. Before, you had to run `/theme reload` each time.
-
-### Fixed
-
 - Two installed skills with the same name can each be read and switched in `/capabilities`, and their rows say which is which.
 - `r` in `/capabilities` reads the lists again after the gateway was restarted. Before, only closing and opening the screen did.
 - The skill hub says how many skills Hermes has loaded, and no longer calls that number all of them. When Hermes refuses a skill and explains it, you see its reason instead of only "HTTP 422".
