@@ -671,7 +671,8 @@ fn help_for_a_focus_the_key_map_does_not_describe_comes_before_every_section() {
         title: "Prompt card keys".to_owned(),
         lines: vec![
             "Up / Down select".to_owned(),
-            "Enter or 1–9 answer".to_owned(),
+            "Enter confirm".to_owned(),
+            "1–9 answer at once".to_owned(),
             "Tab add a note".to_owned(),
         ],
     };
@@ -684,11 +685,12 @@ fn help_for_a_focus_the_key_map_does_not_describe_comes_before_every_section() {
     );
     let drawn = screen(&sheet, 80, 24);
     assert_eq!(
-        &drawn[1..8],
+        &drawn[1..9],
         [
             "Prompt card keys",
             "> Up / Down select",
-            "  Enter or 1–9 answer",
+            "  Enter confirm",
+            "  1–9 answer at once",
             "  Tab add a note",
             "",
             "Composer",

@@ -9506,12 +9506,14 @@ fn local_effect(
         if let Some(refusal) = session_busy(state) {
             return refusal;
         }
+        // `/new` and `/reset` of Hermes lead here too.
+        let command = typed.split_whitespace().next().unwrap_or("/clear");
         if opened.state.turn() == &talaria_core::session::TurnState::Running
             || opened.state.open_prompts().next().is_some()
         {
-            return vec![AppEffect::CommitLines(vec![
-                "Finish or interrupt the current turn before /clear.".to_owned(),
-            ])];
+            return vec![AppEffect::CommitLines(vec![format!(
+                "Finish or interrupt the current turn before {command}."
+            )])];
         }
         if !state.held.is_empty() {
             return vec![notice_lines(crate::switch::HELD_PROMPTS_TEXT)];
@@ -9527,7 +9529,9 @@ fn local_effect(
         let confirm_folder =
             state.launched_in_worktree && !state.remote_gateway && state.remote_target.is_none();
         if confirm_folder && let Some(folder) = cwd.as_deref().filter(|folder| !folder.is_dir()) {
-            return vec![notice_lines(&crate::launch::clear_folder_missing(folder))];
+            return vec![notice_lines(&crate::launch::clear_folder_missing(
+                folder, command,
+            ))];
         }
         state.start_switch(SessionOperation::Open(None));
         return vec![AppEffect::ClearSession {
@@ -14927,8 +14931,14 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     } else if let Some(command) = local_line(&text) {
         return match command {
             Ok((action, argument)) => {
-                let typed = text.trim().to_owned();
-                local_effect(state, action, argument, typed)
+                // What it answers names the command that the person typed.
+                let line = if action == LocalAction::Clear {
+                    &typed
+                } else {
+                    &text
+                };
+                let line = line.trim().to_owned();
+                local_effect(state, action, argument, line)
             }
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
@@ -31663,7 +31673,7 @@ impl WorkflowResults {
 
     fn start_compare(&mut self) -> Vec<ResultsRequest> {
         let [from, to] = self.marked.as_slice() else {
-            return self.say("Mark two rows with Space, then press C to compare them.");
+            return self.say("Mark two rows with Space, then press c to compare them.");
         };
         let (from, to) = (from.clone(), to.clone());
         self.compare = Some(ResultsCompare {
@@ -31685,16 +31695,16 @@ impl WorkflowResults {
         };
         if row.saved {
             return self.say(
-                "A saved branch has no folder to review. Mark it and another row with Space, then press C to compare them.",
+                "A saved branch has no folder to review. Mark it and another row with Space, then press c to compare them.",
             );
         }
         if !row.folder_exists {
             return self.say(
-                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press C.",
+                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press c.",
             );
         }
         let Some(source) = self.source.clone() else {
-            return self.say("The run's checkout has not been read yet. Press R to read it again.");
+            return self.say("The run's checkout has not been read yet. Press r to read it again.");
         };
         let title = row.agent.clone().unwrap_or_else(|| {
             row.branch

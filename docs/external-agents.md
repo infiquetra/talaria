@@ -41,7 +41,7 @@ whether you trust it.
    `opencode: OpenCode - ok`. With `--probe` the line also has the name that the program gave, such as
    `codex: Codex - ok - @agentclientprotocol/codex-acp, protocol 1`. An agent without a line has a
    mistake in its recipe. Talaria then says when it starts which entry it ignores.
-4. Start Talaria again, open the fleet with Alt+L or `/fleet`, and press N. Write the first prompt, or
+4. Start Talaria again, open the fleet with Alt+L or `/fleet`, and press `n`. Write the first prompt, or
    leave it empty. Go to the profile with Tab and choose the agent with Left or Right, for example
    `acp:opencode · OpenCode`. Check the folder and press Enter.
 
@@ -50,9 +50,9 @@ whether you trust it.
 With the [default keys](keybindings.md#fleet-keys):
 
 - Space or Enter shows what the agent wrote.
-- R sends the next prompt when its turn has ended.
-- X, pressed twice, stops the turn.
-- A, or Alt+A from anywhere, shows a permission that the agent asks for. The choices are the agent's
+- `r` sends the next prompt when its turn has ended.
+- `x`, pressed twice, stops the turn.
+- `a`, or Alt+A from anywhere, shows a permission that the agent asks for. The choices are the agent's
   own.
 
 What an agent of another vendor cannot do here:

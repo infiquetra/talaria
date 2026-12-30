@@ -915,7 +915,7 @@ impl FleetTask {
             dial,
             LinkConfig {
                 server_requests: hermes_client::ServerRequestPolicy::IgnoreAll,
-                ..LinkConfig::default()
+                ..LinkConfig::local()
             },
         );
         tokio::pin!(start);

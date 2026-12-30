@@ -42,7 +42,7 @@ pub const KEYS: &[(&str, &str)] = &[
         "Mark or unmark the selected row. Two rows can be marked; a third replaces the older.",
     ),
     (
-        "C",
+        "c",
         "Compare the two marked rows: a read-only diff from the first marked to the second.",
     ),
     (
@@ -50,15 +50,15 @@ pub const KEYS: &[(&str, &str)] = &[
         "Open a read-only review of the selected worktree's folder. Not offered for a saved branch or when the folder is gone.",
     ),
     (
-        "A",
+        "a",
         "Ask to apply the selected branch to the checkout the run was started from.",
     ),
     (
-        "Y",
+        "y",
         "On the card that asks: apply. Taken only while the window shows the whole card.",
     ),
-    ("N", "On the card that asks: cancel. Nothing is applied."),
-    ("R", "Read the rows again."),
+    ("n", "On the card that asks: cancel. Nothing is applied."),
+    ("r", "Read the rows again."),
     ("Esc", "Close the card, the diff or the screen."),
 ];
 
@@ -498,31 +498,31 @@ fn footer(results: &WorkflowResults, width: u16, fit: CardFit) -> String {
     let hints: Vec<&str> = match (&results.apply, &results.compare) {
         (Some(ResultsApply::Confirm { .. }), _) => {
             return first_fit(match fit {
-                CardFit::Whole => &["Y apply \u{b7} N or Esc cancel", "Y apply  Esc cancel"],
+                CardFit::Whole => &["y apply \u{b7} n or Esc cancel", "y apply  Esc cancel"],
                 CardFit::TooSmall => &[
-                    "Window too small to apply \u{b7} N or Esc cancel",
+                    "Window too small to apply \u{b7} n or Esc cancel",
                     "Window too small to apply \u{b7} Esc cancel",
                     "Too small to apply \u{b7} Esc cancel",
                     "Esc cancel",
                     "Esc",
                 ],
                 CardFit::Inexact => &[
-                    "A value cannot be shown exactly, so Y does not apply \u{b7} N or Esc cancel",
+                    "A value cannot be shown exactly, so y does not apply \u{b7} n or Esc cancel",
                     "Cannot be shown exactly \u{b7} Esc cancel",
                     "Esc cancel",
                     "Esc",
                 ],
             });
         }
-        (Some(ResultsApply::Planning(_)), _) => vec!["N or Esc cancel"],
+        (Some(ResultsApply::Planning(_)), _) => vec!["n or Esc cancel"],
         (Some(ResultsApply::Applying(_)), _) => vec!["Applying\u{2026}"],
         (Some(ResultsApply::Refused(_) | ResultsApply::Applied(_)), _) => vec!["Esc close"],
         (None, Some(_)) => vec!["\u{2191}\u{2193} scroll", "PgUp PgDn page", "Esc back"],
         (None, None) => vec![
             "Space mark",
-            "C compare",
+            "c compare",
             "Enter review",
-            "A apply",
+            "a apply",
             "Esc close",
         ],
     };
@@ -530,7 +530,7 @@ fn footer(results: &WorkflowResults, width: u16, fit: CardFit) -> String {
         // With room, the keys that move and reload are named too.
         let mut all = vec!["\u{2191}\u{2193} select"];
         all.extend(&hints[..4]);
-        all.push("R reload");
+        all.push("r reload");
         all.push(hints[4]);
         for from in [0, 1] {
             let wide = all[from..].join(" \u{b7} ");
@@ -572,7 +572,7 @@ fn card_lines(
             vec![
                 ("Reading the checkout\u{2026}".to_owned(), false),
                 (String::new(), false),
-                ("N or Esc cancel".to_owned(), false),
+                ("n or Esc cancel".to_owned(), false),
             ],
             true,
         ),
@@ -599,9 +599,9 @@ fn card_lines(
             )));
             lines.push((String::new(), false));
             let keys = if offer && exact {
-                "Y apply \u{b7} N or Esc cancel"
+                "y apply \u{b7} n or Esc cancel"
             } else {
-                "N or Esc cancel"
+                "n or Esc cancel"
             };
             lines.push((keys.to_owned(), false));
             ("Apply to your checkout?", lines, exact)

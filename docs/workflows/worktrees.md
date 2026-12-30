@@ -331,7 +331,7 @@ removed; even a Git-known worktree from the same repository is refused without i
 
 ## The results screen
 
-L in the run view, or on a run in the list that `/workflows` opens, shows what the run's
+`l` in the run view, or on a run in the list that `/workflows` opens, shows what the run's
 agents left in Git. The key is `workflow_results` in the key map; the keys inside the screen
 are fixed and listed in [Keybindings](../keybindings.md#workflow-results-screen). The screen
 reads the run's own worktrees and nothing else: a checkout that a Hermes sub-agent worked in
@@ -360,7 +360,7 @@ recorded branch at the commit the row shows, never where the folder happens to b
 
 ### Comparing two rows
 
-Space marks a row, and C opens a read-only diff from the first marked row to the second.
+Space marks a row, and `c` opens a read-only diff from the first marked row to the second.
 The diff is between the two commit ids that were on screen when the rows were marked. A
 branch that moves afterwards does not change what is compared. Both commits must be on a
 branch of this run, and anything else is refused. Git's external diff programs and text
@@ -403,21 +403,21 @@ one. Push from your own checkout after applying.
 ### Applying a branch to your checkout
 
 A asks to apply the selected branch to the checkout the run was started from. Nothing
-happens until you press Y on a card that names the branch, the full commit id, the branch
+happens until you press `y` on a card that names the branch, the full commit id, the branch
 your checkout is on, the folder of that checkout and how the commits would arrive. Enter
-does not confirm. N and Esc cancel, and nothing is applied.
+does not confirm. `n` and Esc cancel, and nothing is applied.
 
-Y is accepted only while the whole card is on screen. That means every row of the card is
+`y` is accepted only while the whole card is on screen. That means every row of the card is
 in the window, no row is cut at the right, and the window is at least 52 columns wide, so
 that the full commit id is on one row. In a window that is too short or too narrow, the
-card and the last line of the screen say so, Y is not named, and the screen waits for a
-larger window, N or Esc.
+card and the last line of the screen say so, `y` is not named, and the screen waits for a
+larger window, `n` or Esc.
 
 The branch, the commit id, your branch and the folder are shown exactly: every character,
 in order, with every space. A name longer than a row is broken across rows with nothing
 left out, and never next to a space, so two spaces in a folder's name are two spaces on the
 card. A value that cannot be shown that way is one that holds a character the screen does
-not draw, or that starts or ends with a space. The card then says so and Y does not apply.
+not draw, or that starts or ends with a space. The card then says so and `y` does not apply.
 Use Git in a shell for that checkout.
 
 Only the branch's own commits are applied: the ones made after the commit its worktree

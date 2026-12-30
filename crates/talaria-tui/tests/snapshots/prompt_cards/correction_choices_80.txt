@@ -6,5 +6,5 @@ recursive delete
   3. Always allow 'recursive delete' in this profile (saved to Hermes config)
   4. Deny
   5. Deny and tell Hermes what to do instead
-↑/↓ select · 1-5 choose · Enter confirm · Esc deny · Tab note
+↑/↓ select · 1-4 answer at once · Enter confirm · Esc deny · Tab note
 Ctrl+C deny and stop

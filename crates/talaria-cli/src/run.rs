@@ -1446,6 +1446,8 @@ struct StartGuard {
     key: Option<Instant>,
     /// The one before it.
     before: Option<Instant>,
+    /// When a number answered a card, or the Enter came that followed it.
+    number: Option<Instant>,
     /// Whether they were typed characters, this one and the one before it.
     typed: (bool, bool),
     /// Since when a whole question about an old conversation is on the screen.
@@ -1498,7 +1500,33 @@ fn is_whole_approval(view: &View<'_>, area: ratatui::layout::Rect) -> bool {
             if talaria_tui::swarm_charter::rows_below(page, area) == Some(0))
 }
 
+/// Whether a card was answered with these actions.
+fn has_an_answer(actions: &[UserAction]) -> bool {
+    use UserAction::{AcpAnswer, Approve, Clarify, Configure, Connect, FleetAnswer};
+    actions.iter().any(|action| match action {
+        AcpAnswer { .. } | Approve { .. } | Clarify { .. } | Connect { .. } | FleetAnswer(_) => {
+            true
+        }
+        Configure(input) => matches!(**input, ConfigureInput::ClarifyAnswered { .. }),
+        _ => false,
+    })
+}
+
 impl StartGuard {
+    /// Whether this key is an Enter out of habit, right after a number that has answered a card.
+    /// The card is gone by then, and the view behind it would take the Enter for its own.
+    fn is_enter_of_a_number(&mut self, key: &Key, now: Instant) -> bool {
+        if key.kind == KeyKind::Release {
+            return false;
+        }
+        let number = self.number.take();
+        let is_one =
+            key.code == KeyCode::Enter && number.is_some_and(|answered| now < answered + HELD_KEY);
+        // While it is held it comes again.
+        self.number = is_one.then_some(now);
+        is_one
+    }
+
     /// From when on an Enter counts, for an approval that is there since `shown`.
     fn opens(&self, shown: Instant) -> Instant {
         let shown = shown + CONFIRMATION_GUARD;
@@ -4502,7 +4530,19 @@ impl<W: io::Write> TuiScreen<W> {
             (surface, masked, input, self.composer.is_empty())
         });
         let mut prefix = Vec::new();
-        let mut actions = self.terminal_input_actions(event, view, now, &mut prefix);
+        let key = match &event {
+            Event::Key(raw) => Some(Key::from(*raw)),
+            _ => None,
+        };
+        let mut actions = match key {
+            Some(key) if self.start_guard.is_enter_of_a_number(&key, now) => Vec::new(),
+            _ => self.terminal_input_actions(event, view, now, &mut prefix),
+        };
+        if key.is_some_and(|key| matches!(key.code, KeyCode::Char('1'..='9')))
+            && has_an_answer(&actions)
+        {
+            self.start_guard.number = Some(now);
+        }
         prefix.append(&mut actions);
         // A blocked press and its release have no other action to request a redraw.
         if prefix.is_empty() && showed_hint != self.fleet_keys.show_hint() {
@@ -11556,6 +11596,48 @@ mod tests {
             );
         }
 
+        /// A number answers at once. The Enter that a person presses after it out of habit comes
+        /// when the card is gone, and the list behind it would open a session.
+        #[test]
+        fn an_enter_right_after_the_number_that_answered_does_nothing_behind_the_card() {
+            let is_enter = |actions: &[UserAction]| {
+                actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        UserAction::Fleet(
+                            FleetViewInput::Enter | FleetViewInput::Action(FleetAction::Open)
+                        )
+                    )
+                })
+            };
+            let answered = || {
+                let mut cards = Cards::first(ONE);
+                cards.input(FleetViewInput::Escape);
+                assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::List);
+                cards.screen.sync_fleet(&cards.app.view());
+                cards
+            };
+            // The times count from the number.
+            let mut cards = answered();
+            assert!(cards.press(KeyCode::Enter, 100).is_empty());
+            assert!(
+                cards.press(KeyCode::Enter, 600).is_empty(),
+                "it comes again while it is held"
+            );
+            assert!(is_enter(&cards.press(KeyCode::Enter, 1400)), "a new press");
+            let mut cards = answered();
+            assert!(
+                is_enter(&cards.press(KeyCode::Enter, 800)),
+                "later it is a key of the list"
+            );
+            let mut cards = answered();
+            cards.press(KeyCode::Down, 50);
+            assert!(
+                is_enter(&cards.press(KeyCode::Enter, 100)),
+                "after another key it is a key of the list"
+            );
+        }
+
         #[test]
         fn triage_held_key_plain_presses_need_another_key_even_after_five_seconds() {
             let mut cards = Cards::first(ONE);
@@ -15335,11 +15417,12 @@ mod tests {
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let rows = key_sheet_rows(&screen);
         assert_eq!(
-            &rows[1..7],
+            &rows[1..8],
             [
                 "Prompt card keys",
                 "> Up / Down select",
-                "  Enter or 1–9 answer",
+                "  Enter confirm",
+                "  1–9 answer at once",
                 "  Tab add a note",
                 "",
                 "Composer",

@@ -221,6 +221,31 @@ impl ToolsetSetup {
             })
             .map_or(Holder::Nothing, Holder::Row)
     }
+    /// For `web`: the uses that this provider has and another one still holds. Hermes keeps a
+    /// choice for one use when a provider is chosen for all of them.
+    pub fn held_by_others(&self, provider: &str) -> Vec<WebUse> {
+        let Some(row) = self.provider(provider).filter(|_| self.web) else {
+            return Vec::new();
+        };
+        row.uses
+            .iter()
+            .copied()
+            .filter(|what| self.holds(row, Some(*what)) == Some(false))
+            .collect()
+    }
+    /// For `web`: the uses that Hermes gives to a provider that can't do them, and its name.
+    pub(super) fn given_in_vain(&self) -> Vec<(WebUse, String)> {
+        [WebUse::Search, WebUse::Read]
+            .into_iter()
+            .filter(|_| self.web)
+            .filter_map(|what| match self.holder(what) {
+                Holder::Row(name) if self.provider(&name).is_some_and(|row| !row.can(what)) => {
+                    Some((what, name))
+                }
+                _ => None,
+            })
+            .collect()
+    }
     /// If what Hermes holds for this use is the chosen row. `None` when it says nothing.
     pub(super) fn holds(&self, row: &ToolsetProvider, what: Option<WebUse>) -> Option<bool> {
         let Some(what) = what else {

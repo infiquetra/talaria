@@ -51,13 +51,13 @@ const TOO_SOON: [&str; 2] = [
     "Too soon. Wait a second.",
 ];
 const APPROVE_KEYS: [&str; 2] = [
-    "Enter Approve and start · S Yes for this session · Esc Back",
-    "Enter Approve · S Session · Esc Back",
+    "Enter Approve and start · s Yes for this session · Esc Back",
+    "Enter Approve · s Session · Esc Back",
 ];
 /// There is no other row that says what it costs.
 const SMALL_KEYS: [&str; 3] = [
-    "Enter Start, costs tokens · S Yes for this session · Esc Back",
-    "Enter Start, costs tokens · S Session · Esc Back",
+    "Enter Start, costs tokens · s Yes for this session · Esc Back",
+    "Enter Start, costs tokens · s Session · Esc Back",
     "Enter Start, costs tokens · Esc",
 ];
 /// The mark of the selection, the longest label and a gap.
@@ -689,7 +689,7 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
         ),
         Some(Control::Look(_)) => (
             &[
-                "Enter Put it in · ↑↓ Read · D Ask again · Esc Back",
+                "Enter Put it in · ↑↓ Read · d Ask again · Esc Back",
                 "Enter Put it in · ↑↓ Read · Esc Back",
                 "Enter Put it in · Esc Back",
             ],
@@ -721,9 +721,9 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                     "↑↓ Move · ←→ Less or more",
                 ],
                 Spot::Row(Setting::Goal) => &[
-                    "↑↓ Move · Enter Change · Ctrl+E Your editor · D Let a model write it",
-                    "↑↓ Move · Enter Change · D Let a model write it",
-                    "Enter Change · D By a model",
+                    "↑↓ Move · Enter Change · Ctrl+E Your editor · d Let a model write it",
+                    "↑↓ Move · Enter Change · d Let a model write it",
+                    "Enter Change · d By a model",
                     "Enter Change",
                 ],
                 Spot::Row(_) => &[
@@ -754,14 +754,14 @@ fn hints(editor: &Editor, width: u16, rows: u16) -> Vec<String> {
                 Some(_) => "? All keys · Esc Charter",
                 None if editor.is_ready() => fit(
                     &[
-                        "Ctrl+A Approve and start · T In a terminal · ? All keys · Esc Chat",
+                        "Ctrl+A Approve and start · t In a terminal · ? All keys · Esc Chat",
                         "^A Approve and start · ? All keys · Esc Chat",
                         "^A Approve · Esc Chat",
                     ],
                     if rows > 1 { width } else { 0 },
                 ),
                 None if editor.state() == State::New => "? All keys · Esc Chat",
-                None => "T In a terminal · ? All keys · Esc Chat",
+                None => "t In a terminal · ? All keys · Esc Chat",
             },
         ),
     };

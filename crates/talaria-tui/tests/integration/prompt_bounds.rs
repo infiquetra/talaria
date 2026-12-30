@@ -236,7 +236,7 @@ fn approval_60_column_hints_wrap_strictly_on_separator_boundaries() {
         (
             false,
             vec![
-                "1-4 choose",
+                "1-4 answer at once",
                 "Enter confirm",
                 "Esc deny",
                 "Tab note",
@@ -247,7 +247,7 @@ fn approval_60_column_hints_wrap_strictly_on_separator_boundaries() {
             true,
             vec![
                 "↑/↓ select",
-                "1-5 choose",
+                "1-4 answer at once",
                 "Enter confirm",
                 "Esc deny",
                 "Tab note",

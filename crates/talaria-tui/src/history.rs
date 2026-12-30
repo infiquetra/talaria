@@ -15,6 +15,11 @@ use unicode_segmentation::UnicodeSegmentation;
 pub trait CellLines {
     fn lines(&self, cell: &Cell, width: u16) -> Vec<Line<'static>>;
 
+    /// What the short form of a cell leaves out, when nothing of it is on the screen.
+    fn left_out(&self, _cell: &Cell, _width: u16) -> Option<String> {
+        None
+    }
+
     /// Continue a cell after its earlier rows have moved into terminal scrollback.
     fn continuation_lines(&self, cell: &Cell, width: u16) -> Vec<Line<'static>> {
         self.lines(cell, width)

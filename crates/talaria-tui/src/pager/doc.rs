@@ -84,7 +84,11 @@ impl Document {
         {
             let body = lines.len().saturating_sub(1);
             let mut compact = vec![lines.first().cloned().unwrap_or_default()];
-            compact.push(Line::styled(format!(" (+{body} lines)"), Style::default()));
+            let rest = match body {
+                0 => render.left_out(cell, layout.width),
+                body => Some(format!("+{body} lines")),
+            };
+            compact.extend(rest.map(|rest| Line::styled(format!(" ({rest})"), Style::default())));
             lines = compact;
         }
         lines.splice(0..0, std::iter::repeat_n(Line::default(), layout.lead));

@@ -106,7 +106,7 @@ async fn a_model_writes_the_goal_and_the_person_takes_it() {
     assert!(desk.answers(&task, ANSWER).await.is_empty());
     assert_eq!(desk.editor().text(Spot::Row(Setting::Goal)), GOAL);
     assert!(matches!(desk.editor().control(), Some(Control::Text(..))));
-    assert_eq!(desk.editor().news(), Some("● A new goal is here · D Look"));
+    assert_eq!(desk.editor().news(), Some("● A new goal is here · d Look"));
     assert!(desk.answers_in_the_chat().is_empty());
     desk.keys("esc d").await;
     assert_eq!(
@@ -142,7 +142,7 @@ async fn a_model_writes_the_goal_and_the_person_takes_it() {
     desk.keys("d d").await;
     let offer = desk.page_text();
     assert!(offer.contains("About $"), "{offer}");
-    assert!(offer.contains("What D shows now is gone"), "{offer}");
+    assert!(offer.contains("What d shows now is gone"), "{offer}");
 }
 
 /// Whatever is no goal is in the chat, as every other side answer, and the draft says so.
@@ -158,7 +158,7 @@ async fn an_answer_without_a_goal_goes_to_the_chat() {
         let mut desk = ready().await;
         let task = desk.asks().await;
         desk.answers(&task, answer).await;
-        assert_eq!(desk.editor().news(), Some("● No goal came back · D Why"));
+        assert_eq!(desk.editor().news(), Some("● No goal came back · d Why"));
         let [cell] = desk.answers_in_the_chat()[..] else {
             panic!("{answer}");
         };
@@ -178,7 +178,7 @@ async fn an_answer_without_a_goal_goes_to_the_chat() {
         request_id: RequestId(1),
         not_connected: true,
     });
-    assert_eq!(desk.editor().news(), Some("● No goal came back · D Why"));
+    assert_eq!(desk.editor().news(), Some("● No goal came back · d Why"));
     let outcome = &desk.answers_in_the_chat()[0].outcome;
     assert!(matches!(outcome, SideOutcome::NotSent { .. }));
 }
@@ -189,7 +189,7 @@ async fn an_answer_that_no_charter_waits_for_goes_to_the_chat() {
     let mut desk = ready().await;
     let first = desk.asks().await;
     desk.side(Event::SideClock { now_ms: 300_000 });
-    assert_eq!(desk.editor().news(), Some("● No goal came back · D Why"));
+    assert_eq!(desk.editor().news(), Some("● No goal came back · d Why"));
     desk.keys("d").await;
     let second = desk.asks().await;
     desk.answers(&first, ANSWER).await;
@@ -274,5 +274,5 @@ async fn a_chat_that_was_put_away_is_fetched_first() {
     desk.finish(effects).await;
     assert!(desk.asked.is_empty());
     let (message, _) = desk.editor().message();
-    assert!(message.contains("press D again"), "{message}");
+    assert!(message.contains("press d again"), "{message}");
 }

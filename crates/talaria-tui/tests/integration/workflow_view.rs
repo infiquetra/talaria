@@ -49,11 +49,11 @@ fn hyper_chooser_keeps_choices_and_hints_together_in_a_bounded_inline_card() {
         );
         let c = rows
             .iter()
-            .position(|s| s.contains("[C] Auto-plan in chat"))
+            .position(|s| s.contains("[c] Auto-plan in chat"))
             .unwrap();
-        assert!(rows[c + 1].contains("> [P] Open populated planner"));
-        assert!(rows[c + 2].contains("[G] Dependency graph"));
-        for hint in ["↑↓", "Enter", "C/P/G", "Esc"] {
+        assert!(rows[c + 1].contains("> [p] Open populated planner"));
+        assert!(rows[c + 2].contains("[g] Dependency graph"));
+        for hint in ["↑↓", "Enter", "c/p/g", "Esc"] {
             assert!(rows[c + 3].contains(hint), "{rows:?}");
         }
         if width >= 80 {

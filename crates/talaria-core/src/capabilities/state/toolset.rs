@@ -366,12 +366,7 @@ impl CapabilitiesState {
                         self.hermes_command("tools")
                     ),
                     _ => {
-                        let text = error_text(error, CapTab::Toolsets, &self.profile, "", false);
-                        // R reads the page and does not repeat a change.
-                        let text = text
-                            .trim_end_matches(" Press r to retry.")
-                            .trim_end_matches(" Press r to try again.");
-                        format!("{text}\nNothing was saved.")
+                        format!("{}\nNothing was saved.", self.refusal(error))
                     }
                 };
                 self.notice(text, effects);
@@ -400,6 +395,13 @@ impl CapabilitiesState {
             op_id,
             toolset: write.toolset.clone(),
         });
+    }
+    /// Why a change was not made. `r` reads the page and does not repeat a change.
+    fn refusal(&self, error: &CapError) -> String {
+        error_text(error, CapTab::Toolsets, &self.profile, "", false)
+            .trim_end_matches(" Press r to retry.")
+            .trim_end_matches(" Press r to try again.")
+            .to_owned()
     }
     pub(super) fn setup_read_back(
         &mut self,
@@ -431,10 +433,16 @@ impl CapabilitiesState {
             ),
             Ok(setup) => match &write.change {
                 Change::Provider(only) => {
-                    self.choice_text(setup, &write, *only, lost, receipt.needs_account)
+                    let mut text = self.choice_text(setup, &write, *only, lost, &receipt);
+                    in_vain(setup, &mut text);
+                    text
                 }
                 Change::Key { key, was_set } => {
-                    key_text(setup, key, *was_set, lost, receipt.not_taken)
+                    let mut text = key_text(setup, key, *was_set, lost, receipt.not_taken);
+                    if setup.is_set(key) == Some(true) {
+                        in_vain(setup, &mut text);
+                    }
+                    text
                 }
             },
         };
@@ -474,7 +482,7 @@ impl CapabilitiesState {
         write: &SetupWrite,
         only: Option<WebUse>,
         lost: bool,
-        needs_account: bool,
+        receipt: &WriteReceipt,
     ) -> String {
         let name = clean(&write.provider);
         let Some(row) = setup.provider(&write.provider) else {
@@ -545,9 +553,11 @@ impl CapabilitiesState {
         if !others.is_empty() {
             parts.push(if lost {
                 format!("So the choice of {name} was not saved, or something else fixes this.")
-            } else if only.is_none() && setup.web {
+            } else if let Some((what, error)) = &receipt.own_choice {
                 format!(
-                    "It answered that it saved {name}, so something else fixes this: a choice for one use alone, or the config.yaml of the administrator."
+                    "There is a choice of its own for {}, and it stayed: {}",
+                    what.words(),
+                    self.refusal(error)
                 )
             } else {
                 format!(
@@ -569,7 +579,7 @@ impl CapabilitiesState {
                 )
             });
         }
-        if needs_account {
+        if receipt.needs_account {
             parts.push(format!(
                 "It will not work yet: it needs a Nous account whose plan has it. Sign in with `{}`.",
                 self.hermes_command("auth add nous")
@@ -863,6 +873,17 @@ impl CapabilitiesState {
     }
 }
 
+/// Say what a provider now gets that it can't do. Hermes gives one that was chosen for one use, or
+/// that alone has a key, the other use too while nothing is chosen for that.
+fn in_vain(setup: &ToolsetSetup, text: &mut String) {
+    for (what, name) in setup.given_in_vain() {
+        let what = what.words();
+        text.push_str(&format!(
+            " Hermes now takes {} for {what} too, which it can't do. Choose another provider with \"Use it only for {what}\".",
+            clean(&name)
+        ));
+    }
+}
 fn key_text(setup: &ToolsetSetup, key: &str, was_set: bool, lost: bool, not_taken: bool) -> String {
     let name = clean(key);
     match (setup.is_set(key).unwrap_or(false), lost) {

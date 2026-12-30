@@ -91,19 +91,30 @@ impl CapabilitiesService {
         provider: &str,
         only: Option<WebUse>,
     ) -> Result<WriteReceipt, CapError> {
-        let reply = api::toolset_provider(
-            &self.rest(profile)?,
-            profile,
-            toolset,
-            provider,
-            only.map(WebUse::wire),
-        )
-        .await
-        .map_err(|e| self.rest_error(e))?;
-        Ok(WriteReceipt {
+        let rest = self.rest(profile)?;
+        let choose = |only: Option<WebUse>| {
+            api::toolset_provider(&rest, profile, toolset, provider, only.map(WebUse::wire))
+        };
+        let reply = choose(only).await.map_err(|e| self.rest_error(e))?;
+        let mut receipt = WriteReceipt {
             needs_account: reply.needs_nous_auth.unwrap_or(false),
             ..WriteReceipt::default()
-        })
+        };
+        // Hermes keeps an earlier choice for one use when a provider is chosen for all of them.
+        // The person chose it for all of them, so each such use gets the choice as well.
+        if only.is_none()
+            && let Ok(setup) = self.setup(profile, toolset).await
+        {
+            for what in setup.held_by_others(provider) {
+                match choose(Some(what)).await {
+                    Ok(reply) => {
+                        receipt.needs_account |= reply.needs_nous_auth.unwrap_or(false);
+                    }
+                    Err(error) => receipt.own_choice = Some((what, self.rest_error(error))),
+                }
+            }
+        }
+        Ok(receipt)
     }
     pub(super) async fn save_key(
         &self,

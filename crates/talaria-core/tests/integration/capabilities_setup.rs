@@ -283,6 +283,58 @@ fn one_use_of_web_can_have_a_provider_of_its_own() {
     ));
 }
 
+/// Hermes asks the provider of the search for pages too, although it only searches.
+fn meta_for_all() -> Value {
+    with(web(), |v| {
+        v["providers"][3]["is_active"] = true.into();
+        v["active_search_backend"] = "meta".into();
+        v["active_extract_backend"] = "meta".into();
+    })
+}
+const IN_VAIN: &str = "Hermes now takes Metasearch for reading pages too, which it can't do. Choose another provider with \"Use it only for reading pages\".";
+
+#[test]
+fn a_choice_for_search_says_that_reading_pages_went_to_the_same_provider() {
+    let mut state = detail("web", "work", &web());
+    provider(&mut state, 3);
+    press(&mut state, KeyAction::Enter);
+    answered(&mut state, Ok(WriteReceipt::default()));
+    let text = read_back(&mut state, &meta_for_all());
+    assert!(
+        text.starts_with("Hermes now uses Metasearch for search."),
+        "{text}"
+    );
+    assert!(text.ends_with(IN_VAIN), "{text}");
+
+    // Another provider reads the pages: nothing is missing.
+    let mut state = detail("web", "work", &web());
+    provider(&mut state, 3);
+    press(&mut state, KeyAction::Enter);
+    answered(&mut state, Ok(WriteReceipt::default()));
+    let apart = with(meta_for_all(), |v| {
+        v["active_extract_backend"] = "tavily".into()
+    });
+    let text = read_back(&mut state, &apart);
+    assert!(!text.contains("too"), "{text}");
+}
+
+#[test]
+fn a_saved_key_says_that_reading_pages_went_to_a_provider_that_only_searches() {
+    let mut state = detail("web", "work", &web());
+    provider(&mut state, 3);
+    press(&mut state, KeyAction::End);
+    press(&mut state, KeyAction::Enter);
+    state.update(CapInput::SecretSubmitted { empty: false }, 0);
+    answered(&mut state, Ok(WriteReceipt::default()));
+    let ready = with(meta_for_all(), |v| {
+        v["providers"][3]["env_vars"][0]["is_set"] = true.into();
+        v["providers"][3]["status"] = "ready".into();
+    });
+    let text = read_back(&mut state, &ready);
+    assert!(text.starts_with("Hermes saved META_URL"), "{text}");
+    assert!(text.ends_with(IN_VAIN), "{text}");
+}
+
 #[test]
 fn a_setting_that_overrides_the_choice_is_not_called_a_success() {
     let mut state = detail("web", "work", &web());
