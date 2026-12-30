@@ -140,7 +140,7 @@ down, unless your system takes longer than that to repeat it.
   started, and Talaria says where to look.
 - The charter stays. Start it again and you get a new run.
 
-Do you want to start it from a shell? Press T for the two commands that check the charter and start it. The second has
+Do you want to start it from a shell? Press `t` for the two commands that check the charter and start it. The second has
 the revision in it, so it starts exactly the charter that you see, [on the commit](#the-swarm-stays-on-one-commit) that
 your folder is at then. Enter copies a command, if your terminal lets programs write to the clipboard.
 
@@ -153,21 +153,21 @@ You can only write a charter in a session on this machine, not over a [remote ga
 ### Let a model write the goal
 
 The swarm does not see your chat. When you worked something out there first, the goal has to say it again, and a model
-can write that for you. Press D. The screen says what it will cost, as far as the price and the length of the chat are
+can write that for you. Press `d`. The screen says what it will cost, as far as the price and the length of the chat are
 known. Only Enter sends it, and not within the first moment, so that an Enter for something else costs nothing.
 
 Hermes then sends the whole chat and your draft to a model, as one side question, like `/btw`. That
 model has no tools, and the chat stays as it is. Usually it is the model of the session; Hermes can be set up to take
 another one, and Talaria cannot see that. You can go on in the draft or in the chat meanwhile, but you cannot stop it.
 
-When "A new goal is here" is at the top, press D to read it. It has a goal and the criteria for "Done means", and nothing
-else of the charter is asked for. Enter puts both into your draft. What was there before is not lost: D shows it, and
+When "A new goal is here" is at the top, press `d` to read it. It has a goal and the criteria for "Done means", and nothing
+else of the charter is asked for. Enter puts both into your draft. What was there before is not lost: `d` shows it, and
 Enter puts it back, until you ask again or open another draft. Read the new goal as you would read one from a colleague:
 nobody has checked it.
 
 A model that lacks something may ask you one short question instead, or write something that is no goal. Your draft
-says so, and D shows the first lines. The whole answer is in the chat, as for every other side question. Answer it in
-the chat or in your draft, and press D to ask again.
+says so, and `d` shows the first lines. The whole answer is in the chat, as for every other side question. Answer it in
+the chat or in your draft, and press `d` to ask again.
 
 ## Start one from a charter
 

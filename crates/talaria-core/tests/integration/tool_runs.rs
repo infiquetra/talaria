@@ -130,6 +130,35 @@ fn bounds(ranges: &[Range<usize>]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Hermes prints a line before each call of a tool that it loads on demand.
+#[test]
+fn a_line_about_the_way_of_a_call_neither_shows_nor_splits_the_run() {
+    let routed = "\u{1f527} Routed deferred tool 'mcp__lab__echo' through 'tool_call'";
+    let mut drive = Drive::new();
+    for n in 0..12 {
+        let text = if n == 0 {
+            format!("[worker] {routed}")
+        } else {
+            routed.to_owned()
+        };
+        drive.send("agent.print", json!({ "text": text }));
+        drive.whole(&format!("c{n}"), &echo());
+    }
+    assert_eq!(bounds(&drive.state.waiting_runs()), [(0, 12)]);
+    assert_eq!(drive.state.cells().len(), 12);
+
+    // Every other line of the agent still shows.
+    drive.send(
+        "agent.print",
+        json!({"text": "\u{1f527} Auto-repaired tool name: 'ech' -> 'echo'"}),
+    );
+    drive.send(
+        "agent.print",
+        json!({"text": "Routed deferred tool 'x' through 'tool_call', but it failed"}),
+    );
+    assert_eq!(drive.state.cells().len(), 14);
+}
+
 #[test]
 fn calls_of_one_server_tool_wait_and_reach_scrollback_once_as_one_run() {
     let mut drive = Drive::new();

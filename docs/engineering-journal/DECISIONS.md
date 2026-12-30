@@ -34,6 +34,98 @@ to open*: somebody would have to remember it.
 
 **Limits.** A new event still gives the line that names it. A list that stands in the documentation of a field and not in the contract isn't covered.
 
+### A prompt that Hermes took comes back only when its receipt proves that nothing ran
+
+In the last moment before a stop Hermes can take a prompt, answer it with a notice and call it completed. The words were gone, and
+nothing said so.
+
+**Decision.** Talaria remembers what Hermes took until its end is known. When the session is attached on a new connection it asks once
+for the receipts of what is still open. A prompt whose receipt proves that it did not run goes back to the person, in the way of every
+[prompt that waits](#a-prompt-that-waits-for-hermes-is-sent-at-most-once-and-its-id-decides-it), with Hermes's own reason.
+
+1. **All signs together, and every doubt means that it ran.** `terminal`, `completed`, a result with a final text, no messages, no usage,
+   and neither `persisted_turn` nor `api_calls`; one of these two with nothing in it is a doubt. A second run costs money and can
+   change files twice. A prompt that is not given back is as bad as before.
+2. **The words of the notice decide nothing.** Hermes translates them. They are only shown. But there have to be some: Hermes also answers
+   with nothing when it keeps a message for a turn that runs, and that one is not lost.
+3. **A command is never asked about.** Its receipt has the same form. What a command is, is read as Hermes reads it.
+4. **Nothing is sent again by itself.** A plugin of Hermes can take a prompt and answer it without a turn, and its receipt then looks the
+   same. The person reads the reason and decides.
+5. **An end that came is not always the end of a turn.** Hermes [usually still sends](LEARNINGS.md#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran)
+   `message.start` and `message.complete` for a lost prompt, with the notice as its text. A turn that ran names stored rows or what was
+   used, or isn't `complete`. The end only decides whether a receipt is asked for. The receipt decides the rest.
+6. **One receipt for a prompt, and none without a reconnect.** A stop ends every connection, so there is no loss to look for before one. A
+   prompt that has not ended yet is asked about again only when its end then comes with nothing but a text.
+7. **A notice without a stop is an answer.** Hermes also sends one at a limit of sessions, or when a plugin takes the prompt. When a later turn of the
+   session runs on the same connection, the prompt is settled. Otherwise it would come back at a restart hours later.
+
+The rule and the list are in [`taken.rs`](../../crates/talaria-core/src/queue/taken.rs) of the core. The application's `waiting.rs` acts on them.
+
+**Left out.** A prompt whose end was still open when Talaria was closed: the text is in the prompt history. `/bg` and a reply in `/fleet` to a
+session of another connection ask for no receipt, and did not before. `talaria -p` and the agents of a workflow need nothing: Hermes calls a
+lost prompt of theirs `failed`, and they say so. An editor that uses Talaria as its agent shows Hermes's notice as the answer.
+
+**Revisit when.** Hermes keeps such a prompt for the next process, or gives it an outcome of its own.
+
+### A letter in a hint is the letter to type
+
+**Context.** `/changes` showed `X discard` for Shift+X, and `/messaging` showed `X remove` for `x`. The first came from a text, the second
+from the label of the key map, which wrote every letter as a capital.
+
+**Decision.** What stands in a hint is exactly what works. A bare letter is written small, a letter with Shift as `X` where the
+line is short and as `Shift+X` where the key map names it. With Ctrl or Alt the letter is a capital, as in `Ctrl+X`. No key changed,
+only labels.
+
+- **The key map.** `KeyChord::parse` reads every label of a bare key or of one with Shift back as the same chord. A test does this for each
+  default key. `Ctrl+X` stays as it is written everywhere, although a capital in `[keys]` means Shift.
+- **Letters in texts.** `key_hints.rs` reads the source of the pages, takes each letter that stands in a hint and asks the key map, or
+  the file that reads fixed keys, whether that very letter does something there. A file with hints that the test does not know fails
+  too, so a new page has to say where its keys are read.
+- **A capital only where Shift is needed.** The planner, the swarm charter and the workflow results showed capitals and took most of
+  them both ways, but not `C` and `P` in the planner. They now show small letters, as every other page. The keys they take are the same.
+
+- **Numbers that answer.** On a card a number answers without Enter, as [the seat guide](../herdr-seat.md#approval-cards) always said. The hint now says "1-4 answer at once",
+  not "choose". An Enter within 750 ms after it does nothing, held or not: the card is gone by then, and the list behind it would open a
+  session. After another key, Enter counts at once.
+
+**Limits.** The test knows that a letter does something on the page, not that it does what the words say. A letter that a text names does not
+follow a key that a person has bound anew; `/changes` and `/models` still have such texts.
+
+### A room is followed by its numbers, and every request has a cause
+
+**Decision.** `/rooms` asks Hermes when it opens, when a key asks for something, when a row comes onto the screen, when Hermes says
+`groups.changed`, and when a connection is back. There is no timer that repeats. While the page is closed, or `/fleet` stands over it, a change
+costs nothing; on the way back from `/fleet` the page reads once if something changed. A request that gets no answer is tried again at most five
+times with growing pauses, and then the page says so.
+
+**No message is missing or doubled because the numbers decide.** The events of a room are numbered 1, 2, 3 without a hole. A page of the
+log is taken only if it goes on at the last number that is here; what is here already is passed over. Older messages are read forward in parts and put in
+when they reach the oldest one that is here. A room is another one when its `authority_epoch` or the time it was made is another, or
+when its newest number is lower than the last one here. Then it is read from its start, because nothing that is here belongs to it.
+
+**One read at a time.** A change of an open room reads the state of it, and a page of the log only if the state names a newer number. A change
+that comes during that is kept and read once afterwards. In the list, a change reads the state of the rooms that it names: one small answer,
+also when a room says it every second while an approval waits. The marks of the other rows are read when they are on the screen, three at a time.
+
+**An answer counts only for the request that waits for it.** Each request has a number of its own. A lost connection, another room or a closed page
+takes the number back, so a late answer can't put anything old onto the screen.
+
+**A room is gone only when Hermes says so twice.** `invalid_params` and `permission_denied` are the answers for a disbanded and an unknown room, and
+also for other errors. After one of them Talaria asks for the state once more, disbanded rooms included, and only that answer ends the room.
+
+**The reader's place is a message and a row in it.** Nothing that is put in above or below moves it, and another width keeps the message.
+
+**An approval is not answered in the room.** The session of the member is in the fleet, and Alt+A finds it. A second way to say yes would
+be a second place for the same mistake. The room says who asks and what, and names the way.
+
+**Left out:** which turns began, which tools a turn used, and that a discussion came to rest. They are in the log, and the lines above the messages say the
+same while it matters. An event that Talaria doesn't know is left out too, never shown as it came.
+
+**Rejected.** Reading all rooms for their marks: with a hundred rooms, that is a hundred reads for a screen of twenty. Asking the log
+alone: it says nothing about a turn that runs, waits or was lost.
+
+**Revisit when** `groups.list_all` says what waits in a room, or `groups.changed` says what changed.
+
 ## 2026-12-29
 
 ### The page of webhooks says when an address does not answer, and never that it does
@@ -636,7 +728,8 @@ the application does with them is in [its own `waiting.rs`](../../crates/talaria
 **Rejected.** Look for the text in the conversation that Hermes sends after the restart: two prompts can say the same, and Hermes joins
 prompts that waited together into one message. Keep the prompts over a restart of Talaria: what was typed for a conversation in front
 would then be sent into one that nobody looks at. Say that Hermes lost a prompt when its receipt says `completed` and no message has
-its text: the same is true of one that ran and was undone, so the sign is not certain.
+its text: the same is true of one that ran and was undone. The result in the receipt is certain, and
+[decides it since](#a-prompt-that-hermes-took-comes-back-only-when-its-receipt-proves-that-nothing-ran).
 
 **Known limit.** A prompt for a session of another profile leaves when that profile is in front again, because each connection has one
 profile. If that takes more than two minutes, the text goes back to the person.

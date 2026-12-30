@@ -347,6 +347,8 @@ mod queue_rules;
 mod queue_skills;
 #[path = "integration/queue_state.rs"]
 mod queue_state;
+#[path = "integration/queue_taken.rs"]
+mod queue_taken;
 #[path = "integration/remote_pages.rs"]
 mod remote_pages;
 #[path = "integration/review_parse.rs"]

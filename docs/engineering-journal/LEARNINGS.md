@@ -25,6 +25,90 @@ first member takes every value. The union itself gets the variant instead.
 
 **Rule.** A list of words in an answer of another program is open. Decode it so, and test it with a word that nobody has yet.
 
+## 2026-12-30 — The result in a receipt tells a lost prompt from one that ran
+
+**Evidence.** Stock Hermes v1.1.1 in the lab with a scripted model. 22 stops with SIGTERM, each 15 to 70 ms after several prompts: 47 were
+answered with `queued`, 42 ran once and 5 were lost. 16 more stops, with prompts to 8 sessions each: 51 taken, 46 ran and 5 were lost.
+Every lost one had `terminal`, `completed` and this whole result: `_messages_are_turn_suffix`, an empty list of messages, and the final text
+"Gateway is shutting down and is not accepting new work right now". In the first series 121 prompts ran, and all 121 had `persisted_turn`
+in the result: plain, queued, merged, stopped, failed, with an empty answer, undone or compacted later, and after a restart. Commands have
+neither. [`prompt_receipts.jsonl`](../../crates/talaria-core/tests/data/prompt_receipts.jsonl) has recorded receipts of both sides, without
+the undone and the compacted ones.
+
+**Mechanism.** The session takes the prompt from its queue and publishes `message.start`. Then the stop begins. The handler looks at the
+stop once more and answers with the notice. An answer without a turn is stored as a completed one, so the next process does not take it
+up. Before the connection closes, the client usually still gets `message.start` and `message.complete` for it: in 9 of 9 losses with a
+connected Talaria, and in 5 of 5 with a small client. That end says `complete` and `completed`, with the notice as its text, so Talaria
+showed the notice as if the model had answered. It has no `usage` and no `persisted_turn`. All 23 recorded ends of turns that ran, two of
+them stopped, had both.
+
+**Validation.** Eight windows of Talaria, 38 stops, 304 prompts sent right before them: 299 are stored once and 5 were lost. Each of the 5
+came back once, three of them beside a draft that stayed, and no other prompt came back.
+
+**Generalizable rule.** An outcome says how the other side filed a request, not that it did the work, and so does an event that says
+"complete". Look for something that only the work leaves behind.
+
+## 2026-12-30 — One key for a web provider in Hermes is three, and the general one is the weakest
+
+**Evidence.** Stock Hermes v1.1.1 in the lab. "Use it for search" with Brave wrote `web.search_backend: brave-free`, and reading pages then
+went to Brave too, which can't read them. "Use it for search and reading pages" with Perplexity wrote `web.backend: perplexity`, and search
+stayed with Brave.
+
+**Mechanism.** `web.search_backend` and `web.extract_backend` win over `web.backend`. With none for reading, Hermes takes the first
+provider that has its key, whatever that one can do.
+
+**Fix.** A choice for both also writes the uses that have a choice of their own. The answer names a use that went to a provider that can't do it.
+
+**Generalizable rule.** After a write, compare what Hermes uses with every part of what the person chose, not only with the part that was sent.
+
+## 2026-12-30 — A capital from `to_uppercase` in a label names another key
+
+**Evidence.** `KeyChord::label` made `X` of the chord `x`, and `KeyChord::parse("X")` is Shift+X. About a hundred default keys had such a
+label. Three pages had each their own repair for it, and the others showed the wrong key.
+
+The search through the texts found one more: the planner showed `[C]` and `[P]` and took only `c` and `p`.
+
+**Generalizable rule.** A label and its parser are one thing: test that each reads back as itself.
+
+## 2026-12-30 — "+0 lines" counted what is drawn, not what is left out
+
+**Evidence.** The short form of the transcript view said "(+0 lines)" for each call without a body in that form, also when the full form had an
+output. For a call from before a reopen, Hermes v1.1.1 sends name and arguments only, so there is nothing to count.
+
+**Generalizable rule.** A count of what is hidden comes from the form that shows it. Zero and "not known" are two answers.
+
+## 2026-12-30 — A backoff for a server far away is wrong for one next door
+
+**Evidence.** The pause between two tries grew to 30 seconds for every gateway. A gateway that needed a minute to start was then found up to 30
+seconds after it was ready. A refused connection on the same computer costs nothing.
+
+**Generalizable rule.** Choose the longest pause by what a try costs. On this computer it is four seconds.
+
+## 2026-12-30 — A room says that something changed about once a second, and one small read for each is enough
+
+**Evidence.** Stock Hermes v1.1.1 in the lab, `/rooms` with two rooms, the calls counted in the flight recording. While a member waited for
+an approval, 15 seconds cost 15 `groups.state` and nothing else. With the page closed, 15 messages and their turns cost no
+call at all. A room of 620 events was read up to its first message with 20 calls of `groups.log`, the ones for new events included, and
+each of its 520 numbered messages was on the screen.
+
+**Rule.** Read for a change and only what is on the screen; put the changes that come during a read into one more read.
+
+## 2026-12-30 — After a kill, a room first claims that its member still answers
+
+**Evidence.** The same lab, the gateway killed with SIGKILL while a member answered, and started again. For some seconds
+`groups.state` had the member as `running`. Then the turn was `indeterminate` and the room blocked, for about a minute. Then the turn was
+`deferred`, the log had `turn.deferred` with `member_unavailable`, and the room went on. The log had nothing about the turn before that.
+
+**Rule.** Show what Hermes says at each moment, and don't call a turn lost before Hermes does. The log alone can't tell a stuck room.
+
+## 2026-12-30 — A member of a room has up to three names
+
+**Evidence.** The same lab, rooms whose members were made with a handle and without `display_name`. In the state of the room the member was `h1`; the
+actor of its message in the log had only `profile: two`, because Hermes writes `display_name` there only where the room has one. The first
+version of the page said "h1 needs your approval" above a message of "two".
+
+**Rule.** Take the name of a member from the list of members by its id, everywhere. Use the name in an event only for somebody who has left.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.
@@ -426,6 +510,9 @@ those was stored or run.
 
 **Mechanism.** Hermes writes the admission before it answers, and the next process takes up what is not finished. Two prompts that wait
 together become one message with both texts and `submission_ids` for both. A look for "the message with my text" finds neither of them.
+
+**Correction, 2026-12-30.** Not every one runs. 49 tries were too few, or their stops came at other moments:
+[about one in ten](#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran) of those sent in the last 50 ms is lost.
 
 **Generalizable rule.** After a lost connection ask with the id of the request. What is in the conversation is what the other side made
 of it, and that can have another form.

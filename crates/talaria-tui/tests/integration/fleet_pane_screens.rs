@@ -54,6 +54,18 @@ fn row(profile: &str, id: &str, title: &str, state: RowState) -> FleetRow {
     }
 }
 
+/// The hints of a footer that fit. One is there as a whole or not at all, and the way out stays.
+fn whole_hints(footer: &str, width: usize) -> String {
+    let mut hints: Vec<&str> = footer.split(" · ").collect();
+    while UnicodeWidthStr::width(hints.join(" · ").as_str()) > width {
+        let Some(last) = hints.iter().rposition(|hint| !hint.starts_with("esc")) else {
+            break;
+        };
+        hints.remove(last);
+    }
+    hints.join(" · ")
+}
+
 fn fit(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -276,7 +288,7 @@ fn expect_screen(
     }
     let notice = notice.unwrap_or(super::fleet_view_screens::PUT_AWAY_KEYS);
     lines[height - 2] = notice.trim_end().to_owned();
-    lines[height - 1] = fit(FOOTER, width).trim_end().to_owned();
+    lines[height - 1] = whole_hints(FOOTER, width);
     lines
 }
 

@@ -80,6 +80,18 @@ static HOOKS_BINDINGS: [(HooksAction, &str, &str); 3] = [
     (HooksAction::Reload, "hooks_reload", "ctrl+r"),
 ];
 
+/// What the page of the group chats can do besides moving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomsAction {
+    Reload,
+    Details,
+}
+
+static ROOMS_BINDINGS: [(RoomsAction, &str, &[&str]); 2] = [
+    (RoomsAction::Reload, "rooms_reload", &["ctrl+r"]),
+    (RoomsAction::Details, "rooms_details", &["f2", "ctrl+e"]),
+];
+
 use crate::connectors::ConnectorsKey;
 
 static CONNECTORS_BINDINGS: &[(ConnectorsKey, &str, &[&str])] = &[
@@ -352,6 +364,8 @@ fn screen_description(name: &str) -> &'static str {
         "hooks_add" => "Add a shell hook, after asking.",
         "hooks_remove" => "Remove the selected shell hook, after asking.",
         "hooks_reload" => "Read the list of shell hooks again.",
+        "rooms_reload" => "Read the group chats, or the open one, again.",
+        "rooms_details" => "Show what goes on in the open group chat in full, or go back.",
         "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
         "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
         "connectors_up" => "Move the selection up in the list, card or tools view.",
@@ -548,6 +562,8 @@ pub enum KeyContext {
     Configure,
     /// The page of the shell hooks.
     Hooks,
+    /// The page of the group chats.
+    Rooms,
 }
 
 /// Translate a doctor binding into the domain action.
@@ -727,6 +743,7 @@ enum Binding {
     Connectors(usize),
     Configure(usize),
     Hooks(usize),
+    Rooms(usize),
 }
 
 impl Binding {
@@ -744,6 +761,7 @@ impl Binding {
             .chain((0..CONNECTORS_BINDINGS.len()).map(Self::Connectors))
             .chain((0..CONFIGURE_BINDINGS.len()).map(Self::Configure))
             .chain((0..HOOKS_BINDINGS.len()).map(Self::Hooks))
+            .chain((0..ROOMS_BINDINGS.len()).map(Self::Rooms))
     }
     fn index(self) -> usize {
         match self {
@@ -810,6 +828,7 @@ impl Binding {
                     + CONNECTORS_BINDINGS.len()
                     + index
             }
+            Self::Rooms(index) => Self::Hooks(HOOKS_BINDINGS.len()).index() + index,
             Self::Hooks(index) => {
                 Action::ALL.len()
                     + ModelAction::ALL.len()
@@ -838,6 +857,7 @@ impl Binding {
             Self::Connectors(_) => KeyContext::Connectors,
             Self::Configure(_) => KeyContext::Configure,
             Self::Hooks(_) => KeyContext::Hooks,
+            Self::Rooms(_) => KeyContext::Rooms,
         }
     }
     fn config_name(self) -> &'static str {
@@ -853,6 +873,7 @@ impl Binding {
             Self::Connectors(index) => CONNECTORS_BINDINGS[index].1,
             Self::Configure(index) => CONFIGURE_BINDINGS[index].1,
             Self::Hooks(index) => HOOKS_BINDINGS[index].1,
+            Self::Rooms(index) => ROOMS_BINDINGS[index].1,
         }
     }
     fn from_config_name(name: &str) -> Option<Self> {
@@ -913,6 +934,12 @@ impl Binding {
                     .position(|(_, held, _)| *held == name)
                     .map(Self::Hooks)
             })
+            .or_else(|| {
+                ROOMS_BINDINGS
+                    .iter()
+                    .position(|(_, held, _)| *held == name)
+                    .map(Self::Rooms)
+            })
     }
     fn action(self) -> Option<Action> {
         match self {
@@ -940,6 +967,7 @@ impl Binding {
             Self::Connectors(index) => CONNECTORS_BINDINGS[index].2,
             Self::Configure(index) => CONFIGURE_BINDINGS[index].2,
             Self::Hooks(index) => std::slice::from_ref(&HOOKS_BINDINGS[index].2),
+            Self::Rooms(index) => ROOMS_BINDINGS[index].2,
         }
     }
 }
@@ -1954,7 +1982,7 @@ impl Action {
                 "Let the workers, the coordinator or the verifier use one more model. It asks first."
             }
             Self::StopAgent => {
-                "Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (talaria workflow resolve)."
+                "Ask to stop the selected agent; x or y confirms. The run then waits for an answer (talaria workflow resolve)."
             }
             Self::RestartAgent => "Restart the selected item.",
             Self::PauseRun => "Pause or resume the run.",
@@ -2177,7 +2205,7 @@ impl Action {
             Self::ProfilesFirst => "Go to the first profile.",
             Self::ProfilesLast => "Go to the last profile.",
             Self::ProfilesOpen => {
-                "Open the selected profile's models page, as M does; in a narrow window the first press shows the profile's details."
+                "Open the selected profile's models page, as m does; in a narrow window the first press shows the profile's details."
             }
             Self::ProfilesFilter => "Filter the list.",
             Self::ProfilesRefresh => "Refresh the view.",
@@ -3008,26 +3036,29 @@ impl KeyChord {
             *slot = true;
         }
         chord.code = parse_key(key, &mut chord.shift)?;
-        if matches!(context, KeyContext::Cron | KeyContext::Hooks)
-            && (matches!(
-                chord.code,
-                KeyCode::Esc
-                    | KeyCode::Enter
-                    | KeyCode::Tab
-                    | KeyCode::Backspace
-                    | KeyCode::Delete
-                    | KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::Home
-                    | KeyCode::End
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-            ) || (chord.ctrl && matches!(chord.code, KeyCode::Char('c' | 'z'))))
+        if matches!(
+            context,
+            KeyContext::Cron | KeyContext::Hooks | KeyContext::Rooms
+        ) && (matches!(
+            chord.code,
+            KeyCode::Esc
+                | KeyCode::Enter
+                | KeyCode::Tab
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageUp
+                | KeyCode::PageDown
+        ) || (chord.ctrl && matches!(chord.code, KeyCode::Char('c' | 'z'))))
         {
             return Err(match context {
                 KeyContext::Hooks => "reserved on the page of shell hooks".to_string(),
+                KeyContext::Rooms => "reserved on the page of group chats".to_string(),
                 _ => "reserved in scheduled jobs".to_string(),
             });
         }
@@ -3126,9 +3157,18 @@ impl KeyChord {
         }
     }
 
-    /// Display text such as `Shift+Enter` or `Ctrl+C`.
+    /// Display text such as `Shift+Enter` or `Ctrl+C`. A letter without a held key stands as it
+    /// is typed: `x` is the key alone, and the key with Shift is `Shift+X`. [`KeyChord::parse`]
+    /// reads both back as the same chord. With another key held the letter is a capital, as
+    /// everywhere else.
     #[must_use]
     pub fn label(&self) -> String {
+        if let KeyCode::Char(c) = self.code
+            && c.is_alphabetic()
+            && !(self.ctrl || self.alt || self.shift || self.super_key)
+        {
+            return c.into();
+        }
         let mut parts: Vec<String> = Vec::new();
         for (held, name) in [
             (self.ctrl, "Ctrl"),
@@ -3353,6 +3393,24 @@ impl KeyMap {
             .iter()
             .position(|(held, _, _)| *held == action)
             .map_or_else(String::new, |index| self.labels_of(Binding::Hooks(index)))
+    }
+    /// The action of a key on the page of the group chats.
+    #[must_use]
+    pub fn resolve_rooms(&self, key: &Key) -> Option<RoomsAction> {
+        let index = (0..ROOMS_BINDINGS.len()).find(|index| {
+            let chords = &self.chords[Binding::Rooms(*index).index()];
+            chords.iter().any(|chord| chord.matches(key))
+        })?;
+        Some(ROOMS_BINDINGS[index].0)
+    }
+
+    /// The chords of an action on the page of the group chats. Empty when it has none.
+    #[must_use]
+    pub fn rooms_labels(&self, action: RoomsAction) -> String {
+        ROOMS_BINDINGS
+            .iter()
+            .position(|(held, _, _)| *held == action)
+            .map_or_else(String::new, |index| self.labels_of(Binding::Rooms(index)))
     }
     /// Browse actions with the labels of the configured bindings, including unbound actions.
     #[must_use]
@@ -3609,7 +3667,8 @@ impl KeyMap {
                 + CRON_BINDINGS.len()
                 + CONNECTORS_BINDINGS.len()
                 + CONFIGURE_BINDINGS.len()
-                + HOOKS_BINDINGS.len()];
+                + HOOKS_BINDINGS.len()
+                + ROOMS_BINDINGS.len()];
         let mut notices = Vec::new();
 
         for (name, texts) in entries {
@@ -3950,7 +4009,8 @@ mod tests {
     use super::{
         Action, Binding, CAP_BINDINGS, CONFIGURE_BINDINGS, CONNECTORS_BINDINGS, CRON_BINDINGS,
         CompletionAction, HOOKS_BINDINGS, Key, KeyChord, KeyContext, KeyMap, MEMORY_BINDINGS,
-        MODEL_ROLES_BINDINGS, ModelAction, ROUTE_PICKER_BINDINGS, SETTINGS_BINDINGS,
+        MODEL_ROLES_BINDINGS, ModelAction, ROOMS_BINDINGS, ROUTE_PICKER_BINDINGS,
+        SETTINGS_BINDINGS,
     };
 
     fn parse(text: &str) -> Result<KeyChord, String> {
@@ -3971,6 +4031,33 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// A hint names a key by its label, so the label has to name that key and no other.
+    #[test]
+    fn a_label_reads_back_as_the_chord_it_names() {
+        let map = KeyMap::defaults();
+        let mut wrong = Vec::new();
+        for binding in Binding::all() {
+            for chord in &map.chords[binding.index()] {
+                let arrow = ["↑", "↓", "←", "→"].contains(&chord.short_label().as_str());
+                let short = (!arrow).then(|| chord.short_label());
+                for label in short.into_iter().chain([chord.label()]) {
+                    let written = match label.rsplit_once('+') {
+                        // `Ctrl+X` needs no Shift. In the configuration it is `ctrl+x`.
+                        Some((held, key)) if !chord.shift && key.len() == 1 => {
+                            format!("{held}+{}", key.to_lowercase())
+                        }
+                        _ => label.clone(),
+                    };
+                    let read = KeyChord::parse(&written, super::parse_context(binding));
+                    if read.as_ref() != Ok(chord) {
+                        wrong.push(format!("{}: {label}", binding.config_name()));
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, Vec::<String>::new());
     }
 
     #[test]
@@ -4169,6 +4256,7 @@ mod tests {
                 "model_roles_review",
                 "providers_details",
                 "providers_save",
+                "rooms_details",
             ]
         );
 
@@ -4662,83 +4750,83 @@ mod tests {
             (Action::Suspend, vec!["Ctrl+Z"]),
             (Action::AttachClipboardImage, vec!["Ctrl+V", "Alt+V"]),
             (Action::TranscriptOpen, vec!["Ctrl+O"]),
-            (Action::PagerLineUp, vec!["Up", "K"]),
-            (Action::PagerLineDown, vec!["Down", "J"]),
-            (Action::PagerPageUp, vec!["PageUp", "B"]),
+            (Action::PagerLineUp, vec!["Up", "k"]),
+            (Action::PagerLineDown, vec!["Down", "j"]),
+            (Action::PagerPageUp, vec!["PageUp", "b"]),
             (Action::PagerPageDown, vec!["PageDown", "Space"]),
             (Action::PagerHalfUp, vec!["Ctrl+U"]),
             (Action::PagerHalfDown, vec!["Ctrl+D"]),
-            (Action::PagerTop, vec!["G", "Home"]),
+            (Action::PagerTop, vec!["g", "Home"]),
             (Action::PagerBottom, vec!["Shift+G", "End"]),
             (Action::PagerPrevPrompt, vec!["{"]),
             (Action::PagerNextPrompt, vec!["}"]),
             (Action::PagerSearch, vec!["/"]),
-            (Action::PagerNextMatch, vec!["N"]),
+            (Action::PagerNextMatch, vec!["n"]),
             (Action::PagerPrevMatch, vec!["Shift+N"]),
-            (Action::PagerDetails, vec!["T"]),
-            (Action::PagerClose, vec!["Q"]),
-            (Action::PagerCopy, vec!["Y"]),
+            (Action::PagerDetails, vec!["t"]),
+            (Action::PagerClose, vec!["q"]),
+            (Action::PagerCopy, vec!["y"]),
             (Action::ToggleTasks, vec!["Ctrl+T"]),
             (Action::ApprovalsToggle, vec!["Shift+Tab"]),
             (Action::QueueSelect, vec!["Alt+Up"]),
-            (Action::QueueEdit, vec!["Enter", "E"]),
-            (Action::QueueRemove, vec!["D", "Delete", "Ctrl+X"]),
-            (Action::QueueSteer, vec!["S"]),
-            (Action::QueueSendNow, vec!["N"]),
+            (Action::QueueEdit, vec!["Enter", "e"]),
+            (Action::QueueRemove, vec!["d", "Delete", "Ctrl+X"]),
+            (Action::QueueSteer, vec!["s"]),
+            (Action::QueueSendNow, vec!["n"]),
             (Action::QueueMoveUp, vec!["Shift+K", "Shift+Up"]),
             (Action::QueueMoveDown, vec!["Shift+J", "Shift+Down"]),
             (Action::QueueLeave, vec!["Esc"]),
-            (Action::QueueResume, vec!["R"]),
+            (Action::QueueResume, vec!["r"]),
             (Action::ComposerSendNow, vec!["Ctrl+Enter"]),
             (Action::ComposerSteer, vec!["Alt+K"]),
             (Action::SessionPickerOpen, vec![]),
-            (Action::PickerUp, vec!["Up", "K"]),
-            (Action::PickerDown, vec!["Down", "J"]),
+            (Action::PickerUp, vec!["Up", "k"]),
+            (Action::PickerDown, vec!["Down", "j"]),
             (Action::PickerPageUp, vec!["PageUp"]),
             (Action::PickerPageDown, vec!["PageDown"]),
-            (Action::PickerTop, vec!["Home", "G"]),
+            (Action::PickerTop, vec!["Home", "g"]),
             (Action::PickerBottom, vec!["End", "Shift+G"]),
             (Action::PickerOpen, vec!["Enter"]),
-            (Action::PickerRename, vec!["R"]),
-            (Action::PickerBranch, vec!["B"]),
-            (Action::PickerExport, vec!["E"]),
+            (Action::PickerRename, vec!["r"]),
+            (Action::PickerBranch, vec!["b"]),
+            (Action::PickerExport, vec!["e"]),
             (Action::PickerSearch, vec!["/"]),
             (Action::PickerProfileNext, vec!["Tab"]),
             (Action::PickerProfilePrev, vec!["Shift+Tab"]),
             (Action::PickerRefresh, vec!["Ctrl+R"]),
-            (Action::PickerSource, vec!["S"]),
-            (Action::PickerOpenCopy, vec!["O"]),
+            (Action::PickerSource, vec!["s"]),
+            (Action::PickerOpenCopy, vec!["o"]),
             (Action::PickerEnd, vec!["Shift+X"]),
             (Action::PickerArchive, vec!["Shift+A"]),
-            (Action::PickerArchived, vec!["A"]),
-            (Action::PickerUndo, vec!["U"]),
-            (Action::PickerClose, vec!["Q"]),
-            (Action::PickerFormatMarkdown, vec!["M"]),
-            (Action::PickerFormatJson, vec!["J"]),
-            (Action::PickerFormatHtml, vec!["H"]),
-            (Action::PickerToggleRedact, vec!["X"]),
+            (Action::PickerArchived, vec!["a"]),
+            (Action::PickerUndo, vec!["u"]),
+            (Action::PickerClose, vec!["q"]),
+            (Action::PickerFormatMarkdown, vec!["m"]),
+            (Action::PickerFormatJson, vec!["j"]),
+            (Action::PickerFormatHtml, vec!["h"]),
+            (Action::PickerToggleRedact, vec!["x"]),
             (Action::AgentsPanel, vec!["Alt+S"]),
             (Action::WorkflowView, vec!["Alt+W"]),
-            (Action::AgentsUp, vec!["Up", "K"]),
-            (Action::AgentsDown, vec!["Down", "J"]),
+            (Action::AgentsUp, vec!["Up", "k"]),
+            (Action::AgentsDown, vec!["Down", "j"]),
             (Action::AgentsTail, vec!["Enter"]),
-            (Action::AgentsTranscript, vec!["T"]),
-            (Action::AgentsDetail, vec!["D", "Right"]),
+            (Action::AgentsTranscript, vec!["t"]),
+            (Action::AgentsDetail, vec!["d", "Right"]),
             (Action::AgentsBack, vec!["Esc", "Left"]),
-            (Action::AgentsClose, vec!["Q"]),
-            (Action::AgentsSteer, vec!["E"]),
-            (Action::AgentsStop, vec!["X"]),
+            (Action::AgentsClose, vec!["q"]),
+            (Action::AgentsSteer, vec!["e"]),
+            (Action::AgentsStop, vec!["x"]),
             (Action::AgentsStopAll, vec!["Shift+X"]),
-            (Action::AgentsPause, vec!["P"]),
+            (Action::AgentsPause, vec!["p"]),
             (Action::AgentsNextSession, vec!["Tab"]),
             (Action::AgentsPageUp, vec!["PageUp"]),
             (Action::AgentsPageDown, vec!["PageDown"]),
-            (Action::AgentsTop, vec!["G", "Home"]),
+            (Action::AgentsTop, vec!["g", "Home"]),
             (Action::AgentsBottom, vec!["Shift+G", "End"]),
-            (Action::AgentsOpenInPane, vec!["O"]),
-            (Action::FleetNew, vec!["N"]),
-            (Action::FleetNewWorktree, vec!["W"]),
-            (Action::FleetReview, vec!["V"]),
+            (Action::AgentsOpenInPane, vec!["o"]),
+            (Action::FleetNew, vec!["n"]),
+            (Action::FleetNewWorktree, vec!["w"]),
+            (Action::FleetReview, vec!["v"]),
         ];
         for (action, want) in expected {
             assert_eq!(labels(&map, action), want, "{}", action.config_name());
@@ -4801,7 +4889,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (413, 413));
+        assert_eq!((listed.len(), distinct.len()), (415, 415));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }
@@ -4818,6 +4906,7 @@ mod tests {
             CONNECTORS_BINDINGS[0].1,
             CONFIGURE_BINDINGS[0].1,
             HOOKS_BINDINGS[0].1,
+            ROOMS_BINDINGS[0].1,
         ] {
             assert!(distinct.contains(name), "{name}");
         }

@@ -613,7 +613,7 @@ fn narrow_rows_keep_the_prompt_and_what_it_waits_for() {
     assert_eq!(
         waiting_rows(&view, 60),
         [
-            "Check the nightl… (+1 lines) · waits for Hermes to come back",
+            "Check the nightly bu… · waits for Hermes · esc takes it back",
             "And the one before · waits for Hermes to confirm it",
             "2 prompts for other sessions wait for Hermes to come back",
         ]
@@ -623,6 +623,22 @@ fn narrow_rows_keep_the_prompt_and_what_it_waits_for() {
         [
             "Check the nightly bu… · waits for Hermes",
             "And the one before · not confirmed",
+        ]
+    );
+    // A row that names no key keeps the longer words.
+    let view = WaitingView {
+        rows: vec![
+            waits("Check the nightly build and say", WaitsFor::Hermes),
+            waits("Check the nightly build again", WaitsFor::Hermes),
+        ],
+        elsewhere: 0,
+        turn_running: false,
+    };
+    assert_eq!(
+        waiting_rows(&view, 60),
+        [
+            "Check the nightly build and… · waits for Hermes to come back",
+            "Check the nightly bu… · waits for Hermes · esc takes it back",
         ]
     );
 }

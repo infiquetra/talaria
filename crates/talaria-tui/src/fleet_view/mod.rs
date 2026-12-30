@@ -553,11 +553,12 @@ impl FleetView {
             }
             return;
         }
-        let footer = cut(
-            &footer_text(state, theme, has_card, panel.as_ref()),
-            width,
-            false,
-        );
+        let footer = footer_text(state, theme, has_card, panel.as_ref());
+        let footer = if state.reply_says().is_some() {
+            cut(&footer, width, false)
+        } else {
+            crate::footer::whole(&footer, area.width)
+        };
         if state.reply_says().is_some() {
             draw_text(buf, area.x, footer_row, &footer, width, theme.notice);
             if let Some(v) = views {

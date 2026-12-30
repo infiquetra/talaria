@@ -825,7 +825,7 @@ impl PromptStack {
         } else if card.sent {
             "sending…"
         } else {
-            "Digits choose · Arrows select · Enter confirm · Esc Skip · Ctrl+C interrupt"
+            "Digits answer at once · Arrows select · Enter confirm · Esc Skip · Ctrl+C interrupt"
         };
         if key_hints {
             rows.add(t::DIALOG_KEY, hint);
@@ -1505,14 +1505,14 @@ impl PromptStack {
                     let count = choices.len();
                     if card.approval_unselected {
                         if count > 1 {
-                            format!("↑↓ select · 1–{count} choose · Tab note")
+                            format!("↑↓ select · 1–{count} answer at once · Tab note")
                         } else if count == 1 {
-                            "↑↓ select · 1 choose · Tab note".into()
+                            "↑↓ select · 1 answers at once · Tab note".into()
                         } else {
                             "Tab note".into()
                         }
                     } else if count > 1 {
-                        format!("Enter confirm · 1–{count} choose · Tab note")
+                        format!("Enter confirm · 1–{count} answer at once · Tab note")
                     } else {
                         "Enter confirm · Tab note".into()
                     }
@@ -1546,7 +1546,9 @@ impl PromptStack {
                 "Waiting for the interruption to finish."
             }
             _ if card.answering() => "Waiting for Hermes to acknowledge the answer.",
-            Content::Connection(_) => "Up / Down select\nEnter or 1–9 choose\nEsc skip",
+            Content::Connection(_) => {
+                "Up / Down select\nEnter confirm\n1–9 answer at once\nEsc skip"
+            }
             Content::UsageLimit(limit) if limit.confirm.is_some() => {
                 "Enter switch the model and retry\nEsc dismiss"
             }
@@ -1559,7 +1561,7 @@ impl PromptStack {
                 "Type a note\nEnter submit the selected answer\nEsc or Tab return to choices"
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
-                "Up / Down select\nEnter or 1–9 answer\nTab add a note"
+                "Up / Down select\nEnter confirm\n1–9 answer at once\nTab add a note"
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Clarify && card.field => {
                 if cell.choices.is_empty() {
@@ -1572,7 +1574,7 @@ impl PromptStack {
                 "Up / Down select\nSpace toggle a choice\nEnter submit\nEsc skip"
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Clarify => {
-                "Up / Down select\nEnter or 1–9 choose\nEsc skip"
+                "Up / Down select\nEnter answer\n1–9 answer at once\nEsc skip"
             }
             _ => "Follow the instructions on the card.",
         })
@@ -2097,6 +2099,12 @@ impl PromptSection<'_> {
                     });
                 }
                 let offers_deny = choices.contains(&"deny");
+                // A number of a choice answers at once. The number of the last row, which tells
+                // Hermes something else, only opens its text.
+                let numbers = match choices.len().min(9) {
+                    1 => "1 answers at once".to_owned(),
+                    last => format!("1-{last} answer at once"),
+                };
                 let esc_hint = if offers_deny { "Esc deny" } else { "Esc close" };
                 let ctrl_c_hint = if offers_deny {
                     "Ctrl+C deny and stop"
@@ -2105,26 +2113,13 @@ impl PromptSection<'_> {
                 };
                 if card.job.is_some() {
                     format!(
-                        "↑/↓ select · Space tick or untick · 1-{} choose · {esc_hint} · {ctrl_c_hint}",
-                        choices.len() + usize::from(correction_row)
+                        "↑/↓ select · Space tick or untick · {numbers} · {esc_hint} · {ctrl_c_hint}"
                     )
                 } else if !correction_row {
                     if card.approval_unselected {
-                        if choices.len() == 1 {
-                            format!("↑/↓ select · 1 choose · Tab note · {esc_hint} · {ctrl_c_hint}")
-                        } else {
-                            format!(
-                                "↑/↓ select · 1-{} choose · Tab note · {esc_hint} · {ctrl_c_hint}",
-                                choices.len()
-                            )
-                        }
-                    } else if choices.len() == 1 {
-                        format!("1 choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}")
+                        format!("↑/↓ select · {numbers} · Tab note · {esc_hint} · {ctrl_c_hint}")
                     } else {
-                        format!(
-                            "1-{} choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}",
-                            choices.len()
-                        )
+                        format!("{numbers} · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}")
                     }
                 } else if card.correcting {
                     "Enter deny and send · Esc/Tab back".into()
@@ -2137,11 +2132,11 @@ impl PromptSection<'_> {
                     };
                     if total > 9 {
                         format!(
-                            "↑/↓ select ({total} rows) · 1-9 choose · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
+                            "↑/↓ select ({total} rows) · {numbers} · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
                         )
                     } else {
                         format!(
-                            "↑/↓ select · 1-{total} choose · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
+                            "↑/↓ select · {numbers} · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
                         )
                     }
                 }

@@ -395,7 +395,7 @@ fn card_hints_keep_whole_actions_at_split_pane_widths() {
     for (rig, first, last, split_width) in [
         (
             Rig::approval(&standard_approval()),
-            "1-4 choose · Enter confirm · Esc deny · Tab note",
+            "1-4 answer at once · Enter confirm · Esc deny · Tab note",
             "Ctrl+C deny and stop",
             60,
         ),
@@ -566,7 +566,7 @@ Hermes denies this after 300 s without an answer.
   2. Allow 'recursive delete' for this session
   3. Always allow 'recursive delete' in profile work (saved to Hermes config)
   4. Deny
-1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
         "approval with its place and reason",
     );
 }
@@ -864,7 +864,7 @@ Why: you said \"Send me reports\"
   2. Allow 'new jobs' for this session
   3. Always allow 'new jobs' in this profile (saved to Hermes config)
   4. Deny
-1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+1-4 answer at once · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
         "two jobs, all with a tick",
     );
     // The card opens on the choices, and the jobs stand above them.
@@ -3042,7 +3042,7 @@ fn correction_row_needs_an_offered_denial_and_the_main_stack() {
     let no_deny = approval("ls", &["once", "always"]);
     let mut rig = correction_rig(&no_deny);
     assert!(!has_row_containing(&rig.rows(), CORRECTION_LABEL));
-    assert!(has_row_containing(&rig.rows(), "1-2 choose"));
+    assert!(has_row_containing(&rig.rows(), "1-2 answer at once"));
     rig.press(ch('3')).nothing();
     assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
 
@@ -3069,7 +3069,7 @@ fn correction_row_needs_an_offered_denial_and_the_main_stack() {
     assert!(has_row(&rows, "… (1 more choices)"));
     assert!(has_row_containing(
         &rows,
-        "↑/↓ select (17 rows) · 1-9 choose"
+        "↑/↓ select (17 rows) · 1-9 answer at once"
     ));
     for _ in 0..20 {
         rig.press(named(KeyCode::Down)).nothing();
@@ -3097,7 +3097,7 @@ fn a_surface_that_borrows_the_main_stack_cannot_start_or_see_a_correction() {
         })
         .collect();
     assert!(!has_row_containing(&drawn, CORRECTION_LABEL));
-    assert!(has_row_containing(&drawn, "1-4 choose"));
+    assert!(has_row_containing(&drawn, "1-4 answer at once"));
 
     // Keys and pastes routed for the fleet view never open the editor or reach its row.
     consumed(rig.stack.handle_key_without_correction(ch('5'), rig.at)).nothing();
@@ -3214,7 +3214,7 @@ fn a_busy_queue_report_unlocks_the_card_with_nothing_sent() {
     let _ = correction(rig.press(named(KeyCode::Enter)));
     // The application took the text back and carries no correction for this approval.
     report(&mut rig, &cell, None);
-    assert!(has_row_containing(&rig.rows(), "1-5 choose"));
+    assert!(has_row_containing(&rig.rows(), "1-4 answer at once"));
     let (_, answer, note) = rig.press(ch('1')).approve();
     assert_eq!((answer.as_str(), note), ("once", None));
 }

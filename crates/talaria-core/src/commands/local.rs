@@ -56,6 +56,8 @@ pub enum LocalAction {
     Instructions,
     /// The shell hooks of the profile.
     Hooks,
+    /// The group chats of Hermes.
+    Rooms,
     /// Compact the conversation to free the window.
     Compact,
     /// Show the session's tokens, calls and cost.
@@ -469,6 +471,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "rooms",
+        aliases: &[],
+        summary: "Read the group chats of Hermes and watch them live",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::Rooms,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "cron",
         aliases: &[],
         summary: "Manage scheduled jobs for this profile",
@@ -766,6 +777,7 @@ const LISTED: &[&str] = &[
     "capabilities",
     "connectors",
     "messaging",
+    "rooms",
     "handoff",
     "instructions",
     "memory-settings",

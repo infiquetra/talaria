@@ -349,6 +349,9 @@ mod profiles_service;
 #[path = "integration/prompt_history.rs"]
 mod prompt_history;
 
+#[path = "integration/prompt_lost.rs"]
+mod prompt_lost;
+
 #[path = "integration/prompt_skills.rs"]
 mod prompt_skills;
 

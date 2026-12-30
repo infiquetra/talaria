@@ -337,7 +337,10 @@ impl PutAway {
             title,
             awaits: None,
         };
-        self.said = Some(format!("Looking at \"{}\"\u{2026}", job.title));
+        self.said = Some(format!(
+            "Looking at \"{}\"\u{2026}",
+            before_a_mark(&job.title)
+        ));
         let order = self.order(&job, Work::Look(deed));
         self.stage = Stage::Looking(job);
         Step::order(order)
@@ -485,6 +488,15 @@ pub fn refusal(deed: Deed, facts: &Facts) -> Option<Outcome> {
     (deed == Deed::Archive && is_busy).then(|| Outcome::Busy(facts.clone()))
 }
 
+/// A title at the end of a sentence that has a mark of its own: `End "Read the camera"?`, not
+/// `End "Read the camera."?`.
+fn before_a_mark(title: &str) -> &str {
+    let bare = title
+        .trim_end_matches(['.', '?', '!', '\u{3002}'])
+        .trim_end();
+    if bare.is_empty() { title } else { bare }
+}
+
 /// A title in a sentence.
 fn named(title: &str) -> String {
     let title = title.trim();
@@ -500,11 +512,11 @@ fn named(title: &str) -> String {
 }
 
 fn progress(job: &Job) -> String {
-    let title = &job.title;
+    let title = before_a_mark(&job.title);
     match job.deed {
         Deed::End => format!("Ending \"{title}\"\u{2026}"),
         Deed::Archive => format!("Archiving \"{title}\"\u{2026}"),
-        Deed::TakeBack => format!("Taking \"{title}\" back\u{2026}"),
+        Deed::TakeBack => format!("Taking \"{}\" back\u{2026}", job.title),
     }
 }
 
@@ -537,10 +549,11 @@ fn capital(text: &str) -> String {
 fn question(place: Place, deed: Deed, title: &str, facts: &Facts) -> String {
     if deed != Deed::End {
         return format!(
-            "Archive \"{title}\"? It leaves /resume and /fleet. Nothing is deleted: /resume has a page with the archived conversations, and one key takes it back."
+            "Archive \"{}\"? It leaves /resume and /fleet. Nothing is deleted: /resume has a page with the archived conversations, and one key takes it back.",
+            before_a_mark(title)
         );
     }
-    let mut text = format!("End \"{title}\"?");
+    let mut text = format!("End \"{}\"?", before_a_mark(title));
     if facts.waiting {
         text.push_str(
             " It waits for an answer: its question is dropped, and its turn and its subagents are stopped.",
@@ -595,7 +608,7 @@ pub fn sentence(place: Place, deed: Deed, title: &str, outcome: &Outcome) -> Str
     };
     match outcome {
         // A look leads to a question, so this is only for a caller that asks for it.
-        Outcome::Found(_) => format!("Hermes has \"{title}\"."),
+        Outcome::Found(_) => format!("Hermes has \"{}\".", before_a_mark(title)),
         Outcome::Over => format!(
             "\"{title}\" is over already. It opens again from {}.",
             match place {
@@ -603,9 +616,10 @@ pub fn sentence(place: Place, deed: Deed, title: &str, outcome: &Outcome) -> Str
                 Place::Resume => "this list",
             }
         ),
-        Outcome::Missing => format!("Hermes no longer has \"{title}\"."),
+        Outcome::Missing => format!("Hermes no longer has \"{}\".", before_a_mark(title)),
         Outcome::Ended(before) => format!(
-            "Ended \"{title}\". {}{}",
+            "Ended \"{}\". {}{}",
+            before_a_mark(title),
             match place {
                 Place::Fleet => "It opens again from /resume.",
                 Place::Resume => "It stays in this list and opens again.",
@@ -620,7 +634,7 @@ pub fn sentence(place: Place, deed: Deed, title: &str, outcome: &Outcome) -> Str
             "Hermes did not say whether \"{title}\" ended ({why}). The list shows it once the connection is back.{}",
             so_far(*before)
         ),
-        Outcome::Archived(_) => format!("Archived \"{title}\"."),
+        Outcome::Archived(_) => format!("Archived \"{}\".", before_a_mark(title)),
         Outcome::TakenBack => format!("\"{title}\" is back in the lists."),
         Outcome::Scheduled if deed == Deed::Archive => format!(
             "A scheduled job runs in \"{title}\", so it is not archived. Hermes would hide it and let the job go on. /cron has the job."

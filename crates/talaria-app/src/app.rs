@@ -22,6 +22,7 @@ mod old_conversation;
 pub(crate) mod older;
 mod prompt_skills;
 mod put_away;
+mod rooms;
 mod work_ends;
 pub use put_away::Done as PutAwayDone;
 mod session_yes;
@@ -320,6 +321,8 @@ pub enum UserAction {
     Instructions(talaria_core::instructions::InstructionsInput),
     /// A key of the shell hooks page, or an answer for it.
     Hooks(Box<talaria_core::hooks::HooksInput>),
+    /// A key of the page of group chats, or what the screen says about it.
+    Rooms(Box<talaria_core::rooms::RoomsInput>),
     /// The transcript view goes up where older history is missing.
     OlderHistory,
     /// A key for the doctor overlay.
@@ -582,6 +585,7 @@ pub struct View<'a> {
     pub permission_rules: Option<&'a RulesView>,
     pub instructions: Option<&'a talaria_core::instructions::InstructionsView>,
     pub hooks: Option<&'a talaria_core::hooks::HooksState>,
+    pub rooms: Option<&'a talaria_core::rooms::RoomsState>,
     /// What the transcript view loaded of the older part of the session.
     pub older: Option<&'a talaria_core::session::OlderHistory>,
     pub doctor: Option<&'a DoctorView>,
@@ -1579,6 +1583,10 @@ pub struct AppState {
     instructions: Box<instructions::Page>,
     /// The page of the shell hooks. A draft in it outlives the page.
     hooks: Box<talaria_core::hooks::HooksState>,
+    /// The page of the group chats.
+    rooms: Box<talaria_core::rooms::RoomsState>,
+    /// The host whose rooms the page shows.
+    rooms_host: u64,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1697,6 +1705,7 @@ struct HeldAttachments {
     pasted: Option<String>,
 }
 
+#[derive(Clone)]
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
@@ -2003,6 +2012,8 @@ impl AppState {
             permission_rules: RulesState::default(),
             instructions: Box::default(),
             hooks: Box::default(),
+            rooms: Box::default(),
+            rooms_host: 0,
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -2157,6 +2168,7 @@ impl AppState {
             permission_rules: self.permission_rules.view(),
             instructions: self.instructions.view(),
             hooks: hooks::view(self),
+            rooms: rooms::view(self),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -2773,6 +2785,8 @@ pub enum AppMessage {
         text: String,
     },
     Handoff(Box<crate::handoff::Reply>),
+    /// An answer of Hermes for the page of group chats.
+    Rooms(Box<talaria_core::rooms::RoomsInput>),
     Kanban {
         board: String,
         input: talaria_core::kanban::KanbanInput,
@@ -3117,6 +3131,10 @@ pub enum AppMessage {
         session_id: String,
         admission_id: String,
         receipt: Option<talaria_core::session::TurnReceipt>,
+    },
+    /// What Hermes's receipts say about prompts it took before the connection was lost.
+    PromptReceipts {
+        answers: Vec<(String, talaria_core::queue::taken::Verdict)>,
     },
     /// A local command's answer came back.
     ContextDone {
@@ -3550,6 +3568,11 @@ pub enum AppEffect {
         session_id: String,
         admission_id: String,
     },
+    /// Ask once, after a reconnect, what became of prompts whose end is not known.
+    PromptReceipts {
+        session_id: String,
+        admission_ids: Vec<String>,
+    },
     /// Read the context or the usage of the open session.
     ContextRead {
         action: LocalAction,
@@ -3701,6 +3724,8 @@ pub enum AppEffect {
     Instructions(talaria_core::instructions::InstructionsEffect),
     /// A request of the shell hooks page.
     Hooks(Box<talaria_core::hooks::HooksEffect>),
+    /// A request of the page of group chats.
+    Rooms(talaria_core::rooms::RoomsEffect),
     /// Ask Hermes for older history of the session.
     Older(older::OlderRequest),
     /// Open one text of a swarm charter in the external editor.
@@ -5468,6 +5493,7 @@ pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         effects.push(notice_lines(text));
         effects.push(AppEffect::Redraw);
     }
+    effects.extend(rooms::follow(state));
     let effects = choice::yield_to_card(state, cards.as_deref(), effects);
     choice::before_switch(state, effects)
 }
@@ -5554,6 +5580,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::ThemeFileLooked(_)
         | AppMessage::SavedModelsRead(..)
         | AppMessage::Handoff(_)
+        | AppMessage::Rooms(_)
+        | AppMessage::User(UserAction::Rooms(_))
         | AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
@@ -5583,6 +5611,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
     let mut effects = match message {
         AppMessage::FlightWhy { request, text } => state.flight_why.reply(request, text),
         AppMessage::Handoff(reply) => crate::handoff::reply(state, &reply),
+        AppMessage::Rooms(input) => rooms::input(state, *input),
         AppMessage::Configure {
             generation,
             service,
@@ -6385,6 +6414,9 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             {
                 return cron_input(state, CronInput::Changed);
             }
+            if let Some(changed) = rooms::changed(state, &event) {
+                return changed;
+            }
             let mut effects = voice_link(state, &event);
             if matches!(&event, LinkEvent::Inbound { item: Inbound::Event(event), .. }
                 if event.frame.type_name() == Some("sessions.changed"))
@@ -6843,6 +6875,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             admission_id,
             receipt,
         } => turn_receipt(state, &session_id, &admission_id, receipt),
+        AppMessage::PromptReceipts { answers } => waiting::hear_receipts(state, answers),
         AppMessage::CompactDone {
             request,
             outcome,
@@ -9484,12 +9517,14 @@ fn local_effect(
         if let Some(refusal) = session_busy(state) {
             return refusal;
         }
+        // `/new` and `/reset` of Hermes lead here too.
+        let command = typed.split_whitespace().next().unwrap_or("/clear");
         if opened.state.turn() == &talaria_core::session::TurnState::Running
             || opened.state.open_prompts().next().is_some()
         {
-            return vec![AppEffect::CommitLines(vec![
-                "Finish or interrupt the current turn before /clear.".to_owned(),
-            ])];
+            return vec![AppEffect::CommitLines(vec![format!(
+                "Finish or interrupt the current turn before {command}."
+            )])];
         }
         if !state.held.is_empty() {
             return vec![notice_lines(crate::switch::HELD_PROMPTS_TEXT)];
@@ -9505,7 +9540,9 @@ fn local_effect(
         let confirm_folder =
             state.launched_in_worktree && !state.remote_gateway && state.remote_target.is_none();
         if confirm_folder && let Some(folder) = cwd.as_deref().filter(|folder| !folder.is_dir()) {
-            return vec![notice_lines(&crate::launch::clear_folder_missing(folder))];
+            return vec![notice_lines(&crate::launch::clear_folder_missing(
+                folder, command,
+            ))];
         }
         state.start_switch(SessionOperation::Open(None));
         return vec![AppEffect::ClearSession {
@@ -9794,6 +9831,9 @@ fn local_effect(
     if action == LocalAction::Hooks {
         return hooks::open(state);
     }
+    if action == LocalAction::Rooms {
+        return rooms::open(state);
+    }
     if action == LocalAction::Help {
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
@@ -9994,6 +10034,14 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
     {
         state.first_replies.hold(run, event);
         return vec![AppEffect::Redraw];
+    }
+    if let Event::SubmitCommand {
+        submission_id,
+        display,
+        text,
+    } = &event
+    {
+        waiting::shows(state, submission_id, display, text);
     }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
@@ -10314,16 +10362,25 @@ fn route(
 ) -> Vec<AppEffect> {
     let mut effects = Vec::new();
     for effect in produced {
+        if let Effect::ReplaceQueued {
+            submission_id,
+            text,
+            ..
+        } = &effect
+        {
+            waiting::goes_out(state, &submission_id.0, text);
+        }
         match effect {
             Effect::SendPrompt {
                 ref session_id,
                 ref submission_id,
+                ref text,
                 ..
             } => {
                 let owner = session_owner_row(state, session_id.as_str());
                 let ticket = state.issue_ticket(owner, OpKind::Submit);
                 state.submissions.insert(submission_id.clone(), ticket);
-                waiting::goes_out(state, submission_id);
+                waiting::goes_out(state, submission_id, text);
                 effects.push(AppEffect::Send(effect));
             }
             Effect::Interrupt { .. } => {
@@ -10963,6 +11020,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Instructions(input) => instructions::input(state, input),
         UserAction::Hooks(input) => hooks::input(state, *input),
+        UserAction::Rooms(input) => rooms::input(state, *input),
         UserAction::OlderHistory => older::step(state),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Hosts(input) => {
@@ -11652,6 +11710,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             ToggleContext::Completion | ToggleContext::Card => Vec::new(),
         },
         UserAction::Picker(input) => picker_input(state, input),
+        UserAction::AttentionNext if rooms::view(state).is_some() => rooms::attention(state),
         UserAction::AttentionNext => attention_next(state),
     }
 }
@@ -14900,8 +14959,14 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     } else if let Some(command) = local_line(&text) {
         return match command {
             Ok((action, argument)) => {
-                let typed = text.trim().to_owned();
-                local_effect(state, action, argument, typed)
+                // What it answers names the command that the person typed.
+                let line = if action == LocalAction::Clear {
+                    &typed
+                } else {
+                    &text
+                };
+                let line = line.trim().to_owned();
+                local_effect(state, action, argument, line)
             }
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
@@ -15434,6 +15499,9 @@ fn correction_submit_done(
     };
     let text = std::mem::take(&mut pending.text);
     let away = pending.away;
+    for event in &events {
+        waiting::hear_answer(state, &op.origin, event);
+    }
     let mut effects = Vec::new();
     if correction_in_front(state, &op) && !away {
         // The session still holds this prompt, so its ordinary bookkeeping applies. A lost
@@ -16765,6 +16833,9 @@ fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
 }
 
 fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec<AppEffect> {
+    for event in &events {
+        waiting::hear_answer(state, &ticket.owner, event);
+    }
     match admit(state, &ticket) {
         Admit::Stale => Vec::new(),
         Admit::Foreground => {
@@ -17079,6 +17150,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 ..
             }) => sign_in_notices(state, &[report], false),
             Inbound::Event(mut inbound) => {
+                waiting::hear_event(state, &inbound.raw);
                 // What was learned is on a page that is closed on a remote.
                 let points_to_learned = inbound.raw.get("type").and_then(Value::as_str)
                     == Some("review.summary")
@@ -23519,6 +23591,17 @@ fn apply<S: Screen>(
                     admission_id,
                 ));
             }
+            AppEffect::PromptReceipts {
+                session_id,
+                admission_ids,
+            } => {
+                let client = state.service.as_ref().and_then(|service| service.client());
+                executor.send_later(crate::turn_receipt::ask_about_prompts(
+                    client.cloned(),
+                    session_id,
+                    admission_ids,
+                ));
+            }
             AppEffect::CommitChecklist(commit) => screen.commit_checklist(&commit),
             AppEffect::CommitCells(range) => {
                 if let Some(opened) = &state.opened {
@@ -24219,6 +24302,7 @@ fn apply<S: Screen>(
                 instructions::run(effect, state, executor, screen);
             }
             AppEffect::Hooks(effect) => hooks::run(*effect, state, executor),
+            AppEffect::Rooms(effect) => rooms::run(effect, state, executor),
             AppEffect::Older(request) => older::run(request, state, executor),
             AppEffect::SwarmCharterOpenEditor(request) => {
                 let edited = match recording_in_the_way(state) {
@@ -31639,7 +31723,7 @@ impl WorkflowResults {
 
     fn start_compare(&mut self) -> Vec<ResultsRequest> {
         let [from, to] = self.marked.as_slice() else {
-            return self.say("Mark two rows with Space, then press C to compare them.");
+            return self.say("Mark two rows with Space, then press c to compare them.");
         };
         let (from, to) = (from.clone(), to.clone());
         self.compare = Some(ResultsCompare {
@@ -31661,16 +31745,16 @@ impl WorkflowResults {
         };
         if row.saved {
             return self.say(
-                "A saved branch has no folder to review. Mark it and another row with Space, then press C to compare them.",
+                "A saved branch has no folder to review. Mark it and another row with Space, then press c to compare them.",
             );
         }
         if !row.folder_exists {
             return self.say(
-                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press C.",
+                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press c.",
             );
         }
         let Some(source) = self.source.clone() else {
-            return self.say("The run's checkout has not been read yet. Press R to read it again.");
+            return self.say("The run's checkout has not been read yet. Press r to read it again.");
         };
         let title = row.agent.clone().unwrap_or_else(|| {
             row.branch

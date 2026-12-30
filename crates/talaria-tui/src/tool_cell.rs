@@ -1332,6 +1332,13 @@ fn object_text(cell: &ToolCell, view: &ToolView) -> Option<String> {
     serde_json::to_string_pretty(&Value::Object(map)).ok()
 }
 
+const OUTPUT_NOT_SENT: &str = "Hermes does not send the output of earlier calls";
+
+/// A session that is opened again brings its calls back, for most tools without what they gave.
+fn output_not_sent(cell: &ToolCell) -> bool {
+    cell.status == ToolStatus::Unknown && cell.result.is_none()
+}
+
 fn full_lines(
     cell: &ToolCell,
     view: &ToolView,
@@ -1395,6 +1402,9 @@ fn full_lines(
         push_section(&mut out, "Error", &text, theme.error, ctx);
     } else if let Some(text) = object_text(cell, view) {
         push_section(&mut out, "Output", &text, theme.output, ctx);
+    } else if output_not_sent(cell) {
+        let text = format!("{OUTPUT_NOT_SENT}.");
+        push_section(&mut out, "Output", &text, theme.meta, ctx);
     }
     if let Some(note) = view
         .output
@@ -1698,6 +1708,36 @@ impl CellLines for ToolCellLines {
             waiting,
             self.display,
         )
+    }
+
+    fn left_out(&self, cell: &Cell, width: u16) -> Option<String> {
+        let Cell::Tool(tool) = cell else {
+            return self.inner.left_out(cell, width);
+        };
+        if output_not_sent(tool) {
+            return Some(OUTPUT_NOT_SENT.to_owned());
+        }
+        let options = ToolRenderOptions {
+            width,
+            theme: self.options.theme.clone(),
+            color: false,
+            detail: Detail::Full,
+            expand_hint: None,
+            elapsed: None,
+        };
+        let full = tool_lines_with_layout(
+            tool,
+            &options,
+            self.conversation,
+            self.home.as_deref(),
+            None,
+            self.display,
+        );
+        match full.len().saturating_sub(1) {
+            0 => None,
+            1 => Some("+1 line".to_owned()),
+            rest => Some(format!("+{rest} lines")),
+        }
     }
 }
 

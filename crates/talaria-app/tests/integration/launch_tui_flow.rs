@@ -312,12 +312,12 @@ fn n_and_w_open_the_dialog_from_the_fleet_view() {
     let map = KeyMap::defaults();
     assert_eq!(
         map.label(Action::FleetNew).as_deref(),
-        Some("N"),
+        Some("n"),
         "n is unbound"
     );
     assert_eq!(
         map.label(Action::FleetNewWorktree).as_deref(),
-        Some("W"),
+        Some("w"),
         "w is unbound"
     );
     let key = Key {

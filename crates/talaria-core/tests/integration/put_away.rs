@@ -12,7 +12,7 @@ use talaria_core::fleet_view::{
     FleetAction, FleetViewEffect, FleetViewInput, FleetViewState, Focus, update as fleet_update,
 };
 use talaria_core::put_away::{
-    Before, Deed, Facts, Input, Numbers, Order, Outcome, Place, Work, refusal, sentence,
+    Before, Deed, Facts, Input, Numbers, Order, Outcome, Place, PutAway, Work, refusal, sentence,
 };
 
 const NOW: f64 = 1_798_502_428.0;
@@ -188,6 +188,47 @@ fn an_end_asks_once_and_names_the_title() {
     let titles = picker.titles();
     assert!(titles.contains(&("Fix the parser", RowOrigin::Stored)));
     assert!(!titles.contains(&("Fix the parser", RowOrigin::Live)));
+}
+
+/// A title that Hermes made from a prompt can end like a sentence.
+#[test]
+fn a_title_that_ends_with_a_mark_has_no_second_one_behind_it() {
+    let title = "Clean the camera.";
+    let answers = |deed, outcome| {
+        let mut state = PutAway::new(Place::Resume);
+        state.start(deed, key("camera"), title, false);
+        state.awaits(1);
+        let mut said = vec![state.notice().unwrap_or_default().to_owned()];
+        state.answer(1, Outcome::Found(at_rest()));
+        said.push(state.question().unwrap_or_default());
+        state.yes();
+        said.push(state.notice().unwrap_or_default().to_owned());
+        state.awaits(2);
+        state.answer(2, outcome);
+        said.push(state.notice().unwrap_or_default().to_owned());
+        said
+    };
+    let ended = answers(Deed::End, Outcome::Ended(Before::default()));
+    assert_eq!(ended[0], "Looking at \"Clean the camera\"\u{2026}");
+    assert!(ended[1].starts_with("End \"Clean the camera\"? It stays"));
+    assert_eq!(ended[2], "Ending \"Clean the camera\"\u{2026}");
+    assert!(ended[3].starts_with("Ended \"Clean the camera\". It stays"));
+    let archived = answers(Deed::Archive, Outcome::Archived(NUMBERS));
+    assert!(archived[1].starts_with("Archive \"Clean the camera\"? It leaves"));
+    assert_eq!(archived[3], "Archived \"Clean the camera\".");
+    assert_eq!(
+        sentence(Place::Resume, Deed::End, "Why?", &Outcome::Missing),
+        "Hermes no longer has \"Why\"."
+    );
+    // In the middle of a sentence, and when it is nothing else, the title stays as it is.
+    assert_eq!(
+        sentence(Place::Resume, Deed::End, title, &Outcome::Over),
+        "\"Clean the camera.\" is over already. It opens again from this list."
+    );
+    assert_eq!(
+        sentence(Place::Resume, Deed::End, "...", &Outcome::Missing),
+        "Hermes no longer has \"...\"."
+    );
 }
 
 #[test]

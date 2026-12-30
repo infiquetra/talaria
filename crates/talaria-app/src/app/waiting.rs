@@ -8,7 +8,14 @@
 //! A prompt that waited too long goes back to the person, and so does one whose session is gone.
 //! One that Hermes may have run already never comes back into the composer, where Enter would
 //! send it a second time under a new id.
+//!
+//! In the moment of a stop Hermes can also take a prompt and then not run it. What Hermes took is
+//! kept in [`TakenPrompts`] until its end is known. After a reconnect Talaria asks once for its
+//! receipt, and a prompt that Hermes did not run goes back in the same way.
 
+use hermes_contract::schemas::Status;
+use talaria_core::queue::AdmissionId;
+use talaria_core::queue::taken::{self, TakenPrompts, Verdict};
 use talaria_core::queue::waiting::{
     CONFIRM_MS, RETRY_MS, Waiting, WaitingPrompts, WaitingRow, WaitingView, WaitsFor,
 };
@@ -21,6 +28,8 @@ use super::*;
 const AWAY: [&str; 2] = ["not_connected", "runtime_draining"];
 /// The longest part of a prompt that a line names.
 const NAMED_CHARS: usize = 60;
+/// The longest part of Hermes's reason that a line repeats.
+const REASON_CHARS: usize = 200;
 
 const FULL: &str =
     "Ten prompts already wait for Hermes. This one was not added: it is back in the composer.";
@@ -51,26 +60,33 @@ pub(super) struct Prompts {
     is_back: bool,
     /// The sessions that are attached again since then.
     here: Vec<RowKey>,
+    /// What Hermes took, until its end is known.
+    taken: TakenPrompts<Prompt>,
+    /// What is on its way to Hermes and has no other place where it is kept.
+    sent: Vec<(String, Expanded)>,
 }
 
 /// Why a prompt goes back to the person.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Back {
     TooLong,
     LinkStopped,
     OtherProfile,
     SessionGone,
     OtherHost,
+    /// Hermes took it and did not run it. The words are Hermes's own.
+    NotRun(String),
 }
 
 impl Back {
-    fn words(self) -> &'static str {
+    fn words(&self) -> &str {
         match self {
             Self::TooLong => "Hermes did not come back within two minutes",
             Self::LinkStopped => "The connection to Hermes has stopped",
             Self::OtherProfile => "The session it was typed for belongs to another profile",
             Self::SessionGone => "The session it was typed for cannot be opened any more",
             Self::OtherHost => "Talaria now talks to another Hermes",
+            Self::NotRun(reason) => reason,
         }
     }
 }
@@ -286,8 +302,177 @@ pub(super) fn answered(
 }
 
 /// This prompt goes out, whoever sends it.
-pub(super) fn goes_out(state: &mut AppState, id: &str) {
+pub(super) fn goes_out(state: &mut AppState, id: &str, text: &str) {
     state.waiting.list.goes_out(id);
+    let is_kept =
+        state.submitted_attachments.contains_key(id) || state.waiting.list.get(id).is_some();
+    if !is_kept {
+        shows(state, id, talaria_core::hivecode::shown_text(text), text);
+    }
+}
+
+/// What the conversation shows for a prompt that nothing else keeps. The first word about it
+/// stays: a command is shown as it was typed, and sends other text.
+pub(super) fn shows(state: &mut AppState, id: &str, display: &str, text: &str) {
+    let sent = &mut state.waiting.sent;
+    if sent.iter().any(|(known, _)| known == id) {
+        return;
+    }
+    if sent.len() >= taken::MAX_TAKEN {
+        sent.remove(0);
+    }
+    let expanded = Expanded {
+        display: display.to_owned(),
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        reference_count: talaria_core::attachments::count_references(text),
+    };
+    sent.push((id.to_owned(), expanded));
+}
+
+/// Hermes answered a call of the queue: keep what it took under the id it has there.
+pub(super) fn hear_answer(state: &mut AppState, owner: &RowKey, event: &Event) {
+    let Event::QueueCallResult {
+        action,
+        admission_id,
+        submission_id: Some(id),
+        result,
+    } = event
+    else {
+        return;
+    };
+    let payload = match action {
+        QueueAction::Submit => sent_payload(state, &id.0),
+        // The service reports a move as an edit. Both give the prompt a new id.
+        QueueAction::Edit | QueueAction::Move | QueueAction::SendNow => {
+            let old = admission_id.as_ref();
+            let old = old.and_then(|old| state.waiting.taken.remove(old));
+            let sent = take_sent(state, &id.0);
+            old.zip(sent).map(|(old, expanded)| {
+                let mut payload = old.payload.payload;
+                if payload.expanded.text != expanded.text {
+                    let attachments = std::mem::take(&mut payload.expanded.attachments);
+                    payload.expanded = Expanded {
+                        attachments,
+                        ..expanded
+                    };
+                }
+                payload
+            })
+        }
+        _ => return,
+    };
+    let is_ended = result.status == Status::Terminal;
+    let has_run = is_ended && result.outcome.as_deref() != Some("completed");
+    let Some(payload) = payload.filter(|_| !has_run) else {
+        return;
+    };
+    if taken::is_command(&payload.expanded.text) {
+        return;
+    }
+    let kept = Kept {
+        payload,
+        skills: Vec::new(),
+    };
+    let prompt = Prompt::new(id.clone(), owner.clone(), kept, state.now_ms);
+    let admission = AdmissionId(result.admission_id.clone());
+    // One that waited for the connection was sent again under its id, and had ended before that.
+    let is_asked_now = is_ended && state.waiting.is_back;
+    let connection = connection(state);
+    let taken = &mut state.waiting.taken;
+    let since = if is_asked_now { 0 } else { connection };
+    taken.add(admission, owner.clone(), prompt, since);
+    if is_asked_now {
+        taken.attached(owner, connection);
+    }
+}
+
+/// The number of this connection. Zero stands for one before the first.
+fn connection(state: &AppState) -> u64 {
+    state.connection_generation.max(1)
+}
+
+fn take_sent(state: &mut AppState, id: &str) -> Option<Expanded> {
+    let at = (state.waiting.sent.iter()).position(|(sent, _)| sent == id)?;
+    Some(state.waiting.sent.remove(at).1)
+}
+
+/// What was sent under this id, with what is needed to give it back.
+fn sent_payload(state: &mut AppState, id: &str) -> Option<SubmittedAttachments> {
+    let submitted = state.submitted_attachments.get(id);
+    let submitted = submitted.map(|(_, payload)| payload);
+    let waits = || (state.waiting.list.get(id)).map(|prompt| &prompt.payload.payload);
+    if let Some(payload) = submitted.or_else(waits) {
+        return Some(payload.clone());
+    }
+    take_sent(state, id).map(|expanded| SubmittedAttachments {
+        expanded,
+        media: Vec::new(),
+        literal: false,
+    })
+}
+
+/// An event of Hermes can tell the end of a turn.
+pub(super) fn hear_event(state: &mut AppState, event: &Value) {
+    let Some((admission, end)) = taken::turn_end(event) else {
+        return;
+    };
+    let session = event.get("session_id").and_then(Value::as_str);
+    let owner = session_owner_row(state, session.unwrap_or_default());
+    let connection = connection(state);
+    let admission = AdmissionId(admission.to_owned());
+    (state.waiting.taken).ended(&admission, &owner, end, connection);
+}
+
+/// The receipts came that were asked for after a reconnect.
+pub(super) fn hear_receipts(
+    state: &mut AppState,
+    answers: Vec<(String, Verdict)>,
+) -> Vec<AppEffect> {
+    let mut effects = Vec::new();
+    for (admission, verdict) in answers {
+        let admission = AdmissionId(admission);
+        if verdict == Verdict::Open {
+            state.waiting.taken.still_open(&admission);
+            continue;
+        }
+        let Some(prompt) = state.waiting.taken.remove(&admission) else {
+            continue;
+        };
+        if let Verdict::NotRun(reason) = verdict {
+            effects.extend(not_run(state, prompt, reason));
+        }
+    }
+    effects
+}
+
+/// Hermes took this prompt and did not run it. It goes back when the message has been handled.
+fn not_run(state: &mut AppState, mut prompt: Prompt, reason: String) -> Vec<AppEffect> {
+    prompt.maybe_ran = false;
+    let session = SessionId::new(prompt.owner.session_id.clone());
+    let sent = &prompt.payload.payload.expanded;
+    state.planner.refused(&prompt.id.0);
+    // The next prompt that Hyper routes says again what this one would have said.
+    state.hivecode.submission_failed(&prompt.id.0);
+    if talaria_core::hivecode::loads_skill(&sent.text) {
+        state.hivecode.rearm(&session);
+    }
+    if talaria_core::hivecode::sent_session_model(&sent.text).is_some() {
+        state.hivecode.forget_model(&session);
+    }
+    if session_yes::is_word(&sent.display) {
+        return vec![notice_lines(talaria_core::hivecode::PLAN_STARTED_LOST)];
+    }
+    let why = Back::NotRun(reason);
+    match state.waiting.back.last_mut() {
+        Some((prompts, last))
+            if *last == why && prompts.iter().all(|other| other.owner == prompt.owner) =>
+        {
+            prompts.push(prompt);
+        }
+        _ => state.waiting.back.push((vec![prompt], why)),
+    }
+    Vec::new()
 }
 
 /// Hermes took the prompt, or refused it for a reason that waiting does not change.
@@ -325,10 +510,12 @@ pub(super) fn connected(state: &mut AppState, is_back: bool) {
 
 /// This session is attached again, so its prompts can leave.
 pub(crate) fn attached(state: &mut AppState, session_id: &str) {
+    let owner = session_owner_row(state, session_id);
+    let connection = connection(state);
+    state.waiting.taken.attached(&owner, connection);
     if !state.waiting.is_back && state.waiting.list.is_empty() {
         return;
     }
-    let owner = session_owner_row(state, session_id);
     is_here(state, &owner);
     state.waiting.list.attached(&owner);
 }
@@ -346,17 +533,22 @@ pub(crate) fn session_gone(state: &mut AppState, owner: &RowKey) {
         .list
         .take(|prompt| prompt.owner == *owner && !prompt.is_out());
     state.waiting.back.push((gone, Back::SessionGone));
+    state.waiting.taken.forget(owner);
 }
 
 /// The person changes to the Hermes of another machine: nothing typed for this one goes there.
 pub(super) fn leave_host(state: &mut AppState) {
     let all = state.waiting.list.take(|_| true);
     state.waiting.back.push((all, Back::OtherHost));
+    state.waiting.taken.clear();
 }
 
 /// Look at the list after every message: give back what waited too long, and send what can go.
 pub(super) fn look(state: &mut AppState) -> Vec<AppEffect> {
-    if state.waiting.list.is_empty() && state.waiting.back.is_empty() {
+    if state.waiting.list.is_empty()
+        && state.waiting.back.is_empty()
+        && !state.waiting.taken.has_due()
+    {
         return Vec::new();
     }
     drop_confirmed(state);
@@ -383,6 +575,14 @@ pub(super) fn look(state: &mut AppState) -> Vec<AppEffect> {
         for id in state.waiting.list.due(state.now_ms) {
             effects.extend(send(state, &id.0));
         }
+        let (taken, recoveries) = (&mut state.waiting.taken, &state.recoveries);
+        // A session that is being read again is asked about when that is done.
+        for (owner, admission_ids) in taken.take_due(|owner| !recoveries.contains_key(owner)) {
+            effects.push(AppEffect::PromptReceipts {
+                session_id: owner.session_id,
+                admission_ids,
+            });
+        }
     }
     effects
 }
@@ -391,15 +591,26 @@ pub(super) fn look(state: &mut AppState) -> Vec<AppEffect> {
 fn drop_confirmed(state: &mut AppState) {
     let (opened, retained) = (&state.opened, &state.retained_sessions);
     let front = foreground_row(state);
-    state.waiting.list.take(|prompt| {
+    let connection = connection(state);
+    let mut admissions = Vec::new();
+    let confirmed = state.waiting.list.take(|prompt| {
         let session = if front.as_ref() == Some(&prompt.owner) {
             opened.as_ref()
         } else {
             retained.get(&prompt.owner)
         };
         let mut rows = session.iter().flat_map(|open| &open.state.queue.rows);
-        !prompt.is_out() && rows.any(|row| row.input_id == prompt.id)
+        let row = rows.find(|row| !prompt.is_out() && row.input_id == prompt.id);
+        admissions.extend(row.map(|row| row.admission_id.clone()));
+        row.is_some()
     });
+    for (prompt, admission) in confirmed.into_iter().zip(admissions) {
+        let is_command = taken::is_command(&prompt.payload.payload.expanded.text);
+        if !is_command {
+            let owner = prompt.owner.clone();
+            (state.waiting.taken).add(admission, owner, prompt, connection);
+        }
+    }
 }
 
 /// Where the session of a prompt is now.
@@ -600,7 +811,7 @@ fn give_back(state: &mut AppState, prompts: Vec<Prompt>, why: Back) -> Vec<AppEf
     }
     let kept: Vec<Kept> = unsent.into_iter().map(|prompt| prompt.payload).collect();
     let is_below = holds_returned(state);
-    let mut line = not_sent_line(why, kept.len(), title.as_deref());
+    let mut line = not_sent_line(&why, kept.len(), title.as_deref());
     if is_below || has_room(state) {
         line.push_str(match (kept.len(), is_below) {
             (1, false) => " It is back in the composer.",
@@ -630,12 +841,25 @@ fn give_back(state: &mut AppState, prompts: Vec<Prompt>, why: Back) -> Vec<AppEf
     effects
 }
 
-fn not_sent_line(why: Back, count: usize, title: Option<&str>) -> String {
+fn not_sent_line(why: &Back, count: usize, title: Option<&str>) -> String {
+    let whose = title.map_or_else(String::new, |title| format!(" to the session \"{title}\""));
+    if let Back::NotRun(reason) = why {
+        let what = match count {
+            1 => "this prompt".to_owned(),
+            count => format!("these {count} prompts"),
+        };
+        let words: Vec<&str> = reason.split_whitespace().collect();
+        let words = cut(&plain(&words.join(" ")), REASON_CHARS);
+        let mut line = format!("Hermes did not run {what}{whose}: {words}");
+        if !line.ends_with(['.', '!', '?', '\u{2026}']) {
+            line.push('.');
+        }
+        return line;
+    }
     let what = match count {
         1 => "this prompt was not sent".to_owned(),
         count => format!("these {count} prompts were not sent"),
     };
-    let whose = title.map_or_else(String::new, |title| format!(" to the session \"{title}\""));
     format!("{}, so {what}{whose}.", why.words())
 }
 

@@ -276,6 +276,7 @@ pub(crate) const OVERLAYS: &[&str] = &[
     "permission_rules",
     "instructions",
     "hooks",
+    "rooms",
     "focus_help",
     "kanban",
     "WorkflowProgress",
@@ -310,7 +311,7 @@ pub(crate) const ACTIONS: &str =
     hooks instructions interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
     menu_focus model_confirm model_filter_paste model_picker model_roles move_down move_left
     move_right move_up newline notice open open_in_pane open_models palette paste permission_rules picker processes
-    profiles profiles_layout providers queue quit review review_paste rewind rewind_viewport
+    profiles profiles_layout providers queue quit review review_paste rewind rewind_viewport rooms
     select_model_row session_yes_off settings subagent subagent_clear_flash subagent_next_session subagent_panel
     submit toggle toggle_agents toggle_menu_bar toggle_tasks usage_limit voice_record workflow
     workflow_agent_back workflow_view";
@@ -327,7 +328,7 @@ pub(crate) const MESSAGE_KINDS: &str =
     cron_prepared disconnected display.install.done display.install.log display.lease
     display.status doctor_facts doctor_restart draft_synced effect effect_result error event
     exported fleet fleet_open_at fleet_view folders_listed foreground_key free_tier.challenge gateway
-    gateway.ready hivecode_catalog hivecode_done hivecode_notice hivecode_runs hivecode_setup input
+    gateway.ready groups.changed hivecode_catalog hivecode_done hivecode_notice hivecode_runs hivecode_setup input
     interrupt_done kanban kanban_prepared launch launch_tick link mcp mcp_bound memory
     message.complete message.delta message.interim message.reaction message.start moa.aggregating
     moa.phase moa.progress moa.reference model_roles models mutated notice notification.clear
@@ -336,7 +337,7 @@ pub(crate) const MESSAGE_KINDS: &str =
     pr_status preview.close preview.open preview.restart.complete preview.restart.progress profiles
     projects.changed prompt_done provider_ready providers reaction reasoning.available
     reasoning.delta recovered registry request.cancel resize review review.summary review_located
-    review_notice rewind rewind_reply row_renamed saved_models_read session session.control.update session.info
+    review_notice rewind rewind_reply rooms row_renamed saved_models_read session session.control.update session.info
     session.reclaimed session.replay_gap session.resume_progress session.title session.usage
     session_cleared sessions.changed settings setup.ready side_done skills.changed skin.changed
     status.update subagent.complete subagent.progress subagent.spawn_requested subagent.start
@@ -364,7 +365,7 @@ const EFFECT_KINDS: &str =
     open_branch_child open_fleet_view_at permissions prepare_cron prepare_kanban prepare_mcp
     profiles prompts_changed providers queue quit read_saved_models reconcile_later record_submit recover redraw
     refresh refresh_theme_profile rename_row report_pane report_seat request request_completion
-    resize respond resync review review_locate rewind run_command send server_request
+    resize respond resync review review_locate rewind rooms run_command send server_request
     set_session_off settings settings_choices side skin start_in_profile submit switch
     theme_file_command theme_report track transcript unrecord_submit voice voice_status wake_at
     workflow_agent_read workflow_discover workflow_execute workflow_log workflow_open workflow_poll

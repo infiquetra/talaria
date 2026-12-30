@@ -125,6 +125,52 @@ fn a_long_name_does_not_hide_that_it_is_in_use() {
     }
 }
 
+/// The names that Hermes gives them, in a window that is not wide.
+#[test]
+fn names_are_whole_and_columns_stand_in_line_at_84() {
+    let names = [
+        "Firecrawl Self-Hosted",
+        "Brave Search (Free)",
+        "OpenAI Native Web Search (Codex Responses)",
+        "Perplexity",
+        "xAI Web Search (Grok)",
+    ];
+    let rows: Vec<_> = names
+        .iter()
+        .map(|name| {
+            json!({"name":name,"status":"needs_keys","badge":"free",
+                "is_active":*name == "Perplexity","web_backend":name,
+                "capabilities":["search","extract"]})
+        })
+        .collect();
+    let setup = json!({"name":"web","has_category":true,"active_provider":"Perplexity",
+        "providers":rows,"active_search_backend":"Brave Search (Free)",
+        "active_extract_backend":"Perplexity"});
+    let mut state = state();
+    state.update(
+        CapInput::SetupLoaded {
+            generation: 1,
+            result: Ok(ToolsetSetup::from_json(&setup).unwrap()),
+        },
+        0,
+    );
+    let rows = screen(&state, "", 84, 24);
+    let row = |name: &str| {
+        rows.iter()
+            .rfind(|row| row.contains(name))
+            .unwrap()
+            .trim_end()
+    };
+    for name in names {
+        assert!(!row(name).contains("\u{2026}"), "{}", row(name));
+        assert!(row(name).contains("key missing"), "{}", row(name));
+    }
+    assert!(row("Perplexity").contains("in use for reading pages"));
+    let state_at = |name: &str| row(name).find("key missing");
+    assert_eq!(state_at(names[0]), state_at(names[1]));
+    assert_eq!(state_at(names[0]), state_at(names[4]));
+}
+
 #[test]
 fn a_wide_window_shows_a_long_name_whole() {
     let name = "OpenAI Native Web Search (Codex Responses)";

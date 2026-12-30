@@ -798,7 +798,7 @@ fn session(
             if let Some(text) = payload["text"]
                 .as_str()
                 .map(str::trim)
-                .filter(|text| !text.is_empty())
+                .filter(|text| !text.is_empty() && !is_routing_line(text))
             {
                 state.notice(NoticeKind::System, text.to_owned(), None);
                 if is_interrupt_line(text) {
@@ -1204,6 +1204,14 @@ fn unseen_reasoning(state: &SessionState, text: &str) -> String {
 /// "\u{26a1} Interrupted during API call.", with an optional log prefix in front.
 fn is_interrupt_line(text: &str) -> bool {
     text.contains('\u{26a1}') && text.to_lowercase().contains("interrupt")
+}
+
+/// Whether a gateway print only says by which way a call goes. Hermes prints one before each call
+/// of a tool that it loads on demand (`agent/turn_tool_validation.py`). The call itself follows
+/// and names the tool, and a line between two calls would keep them from drawing as one.
+fn is_routing_line(text: &str) -> bool {
+    text.split_once("\u{1f527} Routed deferred tool '")
+        .is_some_and(|(_, rest)| rest.ends_with("' through 'tool_call'") && !rest.contains('\n'))
 }
 
 fn interrupted_notice(state: &mut SessionState) {

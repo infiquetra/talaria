@@ -2,6 +2,14 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-30
+
+### A prompt that Hermes loses in the moment of a stop
+
+It [comes back to the person](../guide.md#when-hermes-restarts) with Hermes's reason, and nothing is sent again by itself. The entry
+said that a lost prompt and one that ran look the same. The [whole receipt](LEARNINGS.md#2026-12-30--the-result-in-a-receipt-tells-a-lost-prompt-from-one-that-ran)
+tells them apart. DECISIONS.md has [the rule](DECISIONS.md#a-prompt-that-hermes-took-comes-back-only-when-its-receipt-proves-that-nothing-ran).
+
 ## Outcomes of 2026-12-29
 
 These left QUEUED.md because they are done. DECISIONS.md has the reasons for
@@ -15,7 +23,8 @@ for [instruction files](DECISIONS.md#an-instruction-file-opens-without-a-questio
 [what finished while Talaria was closed](DECISIONS.md#finished-while-talaria-was-closed-is-a-claim-about-hermes-and-about-every-window), for
 [words in messages](DECISIONS.md#a-hit-in-the-messages-is-a-message-that-hermes-names), for
 [the ways of sub-agents](DECISIONS.md#a-key-stays-with-the-provider-it-was-stored-for-and-the-review-names-what-the-page-does-not-show), for
-[panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command) and for
+[panes](DECISIONS.md#a-pane-counts-as-open-when-zellij-lists-it-and-no-shell-reads-the-command), for
+[group chats](DECISIONS.md#a-room-is-followed-by-its-numbers-and-every-request-has-a-cause) and for
 [the size of the window](DECISIONS.md#the-reader-of-keys-compares-the-size-of-the-window-itself).
 
 ### The prompt of a turn that began in the moment of the attach
@@ -59,6 +68,11 @@ choice of one and takes its key. DECISIONS.md has [what the page claims](DECISIO
 and [where a typed key may be](DECISIONS.md#a-typed-key-of-a-toolset-is-only-in-the-field-and-in-its-request). It installs nothing, signs in
 nowhere and does not choose the models of image tools.
 
+### Read the group chats of Hermes (the first part of `#885`)
+
+[`/rooms`](../terminal-ui.md#group-chats) lists the rooms of all profiles with what needs a person, opens one at its newest messages,
+loads the older ones and follows it live. It only reads; [posting](QUEUED.md#hermes-group-chats) is the next part.
+
 ### A screen for shell hooks (#217)
 
 [`/hooks`](../terminal-ui.md#shell-hooks) shows every shell hook of the profile, says why one doesn't run, and adds or removes one after a
@@ -101,8 +115,8 @@ What is left of I-131 [waits for Hermes](QUEUED.md#i-131-the-model-beside-each-r
 
 It [waits above the input box](../guide.md#when-hermes-restarts) and is sent once when its session is attached again, also when the
 connection broke before Hermes confirmed it. Esc takes it back. After two minutes, and at the end of Talaria, it goes back to the
-person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses is in
-[QUEUED.md](QUEUED.md#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
+person. A command that starts with `/` is not repeated. A prompt that Hermes itself loses
+[comes back too](#a-prompt-that-hermes-loses-in-the-moment-of-a-stop).
 
 ### I-024. The commands that the shared gateway refuses
 

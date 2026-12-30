@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use talaria_core::session::tool_view::{OutcomeView, tool_view};
 use talaria_core::session::{Cell, SessionState, ToolCell, ToolStatus};
 use talaria_tui::history::PlainCellLines;
-use talaria_tui::pager::{Details, Pager, SearchIndex};
+use talaria_tui::pager::{Details, Pager, PagerAction, SearchIndex};
 use talaria_tui::tool_cell::{Detail, ToolCellLines, ToolRenderOptions};
 
 const RECORDING: &str = "edit-and-resume.jsonl";
@@ -54,25 +54,34 @@ fn reopened() -> SessionState {
 
 /// Every row of the transcript view between its top row and its last one, drawn as Talaria does.
 fn rows(state: &SessionState) -> Vec<String> {
+    rows_of(state.cells(), WIDTH, Details::Expanded)
+}
+
+fn rows_of(cells: &[Cell], width: u16, details: Details) -> Vec<String> {
     let theme = full_theme();
     let tools = ToolCellLines::new(
-        Box::new(
-            support::lines_for(Details::Expanded, WIDTH, &PLAIN_CELLS).with_theme(&theme.views),
-        ),
+        Box::new(support::lines_for(details, width, &PLAIN_CELLS).with_theme(&theme.views)),
         ToolRenderOptions {
-            width: WIDTH,
+            width,
             theme: theme.tool.clone(),
             color: theme.color,
-            detail: Detail::Full,
+            detail: match details {
+                Details::Expanded => Detail::Full,
+                Details::Compact => Detail::Compact,
+            },
             expand_hint: None,
             elapsed: None,
         },
     )
     .in_conversation();
-    let ctx = support::context(state.cells());
-    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let ctx = support::context(cells);
+    let area = Rect::new(0, 0, width, HEIGHT);
     let mut buf = Buffer::empty(area);
-    let mut pager = Pager::open(&ctx, WIDTH, HEIGHT, &mut SearchIndex::new());
+    let mut index = SearchIndex::new();
+    let mut pager = Pager::open(&ctx, width, HEIGHT, &mut index);
+    if details == Details::Compact {
+        pager.handle_action(PagerAction::ToggleDetails, &ctx, &mut index);
+    }
     pager.draw_with_theme(area, &mut buf, &ctx, &tools, &theme.views);
     (1..HEIGHT - 1)
         .map(|row| support::row_text(&buf, row))
@@ -145,6 +154,51 @@ fn a_reopened_session_looks_like_the_live_one_except_for_these_differences() {
     assert_eq!(after.status, ToolStatus::Unknown);
     assert!(before_view.duration.is_some());
     assert_eq!(after_view.duration, None);
+}
+
+/// Hermes stores what a tool gave, but leaves it out of a session that is opened again.
+#[test]
+fn a_call_whose_output_hermes_leaves_out_says_so_in_both_forms() {
+    let mut call = support::tool(1, "terminal", ToolStatus::Unknown);
+    call.context = None;
+    call.args = Some(serde_json::json!({"command": "echo one"}));
+    call.result = None;
+    let mut told = call.clone();
+    told.result = Some("one".to_owned());
+    for width in [84, 60] {
+        let long = rows_of(&[Cell::Tool(call.clone())], width, Details::Expanded);
+        assert_eq!(
+            long[long.len() - 2..],
+            [
+                "   Output",
+                "     Hermes does not send the output of earlier calls."
+            ],
+            "{long:?}"
+        );
+        let short = rows_of(&[Cell::Tool(call.clone())], width, Details::Compact);
+        assert_eq!(short.len(), 2, "{short:?}");
+        assert_eq!(
+            short[1],
+            " (Hermes does not send the output of earlier calls)"
+        );
+        // With an output nothing is missing.
+        let long = rows_of(&[Cell::Tool(told.clone())], width, Details::Expanded);
+        assert!(!long.join("\n").contains("does not send"), "{long:?}");
+    }
+}
+
+/// The short form draws only the first line of most calls, so it counts what the long one adds.
+#[test]
+fn the_short_form_never_says_that_nothing_is_left_out_of_a_call_with_an_output() {
+    let mut call = support::tool(1, "mcp__lab__echo", ToolStatus::Succeeded);
+    call.context = None;
+    call.args = Some(serde_json::json!({"text": "one"}));
+    call.result = Some("one".to_owned());
+    let cells = [Cell::Tool(call)];
+    let long = rows_of(&cells, 84, Details::Expanded);
+    let short = rows_of(&cells, 84, Details::Compact);
+    assert_eq!(short.len(), 2, "{short:?}");
+    assert_eq!(short[1], format!(" (+{} lines)", long.len() - 1));
 }
 
 #[test]

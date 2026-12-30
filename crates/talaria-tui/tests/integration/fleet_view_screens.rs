@@ -305,6 +305,18 @@ fn listed(names: &[&str]) -> Vec<(String, ProfileStatus)> {
         .collect()
 }
 
+/// The hints of a footer that fit. One is there as a whole or not at all, and the way out stays.
+fn whole_hints(footer: &str, width: usize) -> String {
+    let mut hints: Vec<&str> = footer.split(" · ").collect();
+    while UnicodeWidthStr::width(hints.join(" · ").as_str()) > width {
+        let Some(last) = hints.iter().rposition(|hint| !hint.starts_with("esc")) else {
+            break;
+        };
+        hints.remove(last);
+    }
+    hints.join(" · ")
+}
+
 fn fit(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -612,7 +624,7 @@ fn expect_screen(spec: Expect<'_>) -> (Vec<String>, Marks) {
         lines[spec.height - 2] = PUT_AWAY_KEYS.to_owned();
     }
     // A footer wider than the screen is cut with an ellipsis, like every other value.
-    lines[spec.height - 1] = fit(footer, spec.width).trim_end().to_owned();
+    lines[spec.height - 1] = whole_hints(footer, spec.width);
     (lines, marks)
 }
 
@@ -1357,7 +1369,7 @@ fn peek_approval_card_clause_follows_focus() {
     let footer = actual.last().expect("footer row");
     assert_eq!(
         footer.trim_end(),
-        "Esc back to list · Enter confirm · 1–2 choose · Tab note"
+        "Esc back to list · Enter confirm · 1–2 answer at once · Tab note"
     );
     assert!(!actual.join("\n").contains("Esc deny"));
     assert!(!actual.join("\n").contains("Ctrl+C"));
