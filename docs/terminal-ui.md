@@ -1507,6 +1507,39 @@ an automatic resend. Drafts survive a refusal. A successful earlier save leaves 
 place. Use Tab to switch tabs, `/` to filter, and Escape to close one layer. Editor letters remain
 literal text; confirmation cards accept only their confirm, cancel, and close actions.
 
+### Webhooks
+
+With a webhook, another program can start work in Hermes by a request to an address. Open **Webhooks** in
+`/messaging` and press Enter on **Webhooks of this profile**. Each one has its name, its address, its target, and
+whether it is on. The secret of a webhook is never shown.
+
+- `Space` switches the chosen one on or off. This counts at once, without a restart. A request to one that is off
+  gets error 403.
+- `x` removes it, after a question with its name, its address and its target. `y` counts only after the whole
+  question was on the screen, and only as a press of its own. Hermes can't bring a removed webhook or its secret back.
+- `c` copies the command that makes a new one, `hermes -p <profile> webhook subscribe NAME`. Talaria makes none itself.
+- `Ctrl+R` reads the list again. Talaria never does so by a timer.
+
+The first line says whether a webhook can answer at all: the webhook part of Hermes can be off, the gateway can be
+stopped, or it can need a restart. The webhooks are shown all the same. Three more things can make an address wrong,
+and the page names them:
+
+- Hermes tells an address by its `config.yaml`. A port in the file `.env` (`WEBHOOK_PORT`) goes before it.
+- A webhook of another profile has `/p/PROFILE` in front of `/webhooks`. If Hermes names the profile, Talaria shows the
+  whole address. Hermes v1.1.1 doesn't name it, so the page shows what Hermes tells and says what can be missing.
+- If one gateway serves all profiles, it reads only the list of its own profile. In the others the page says that none
+  of theirs answers, and the command it offers makes one that does.
+
+A webhook that somebody wrote into `config.yaml` by hand is not in the list. If it has the same name as one in the
+list, it is the one that answers, also when the one in the list is off.
+
+Before a change goes out, Talaria reads the list again. If another program has changed or removed the webhook since it
+was on your screen, nothing is sent. After the answer it reads the list once more and tells what is there. If the
+connection is lost on the way, it says that it isn't known whether Hermes did it, and sends nothing twice.
+
+While there is no connection to Hermes, the page says so instead of showing an old list. It reads again by itself when the
+connection is back.
+
 ## Hand off a session to messaging
 
 Run `/handoff` to list enabled messaging platforms with a home channel on the current profile.

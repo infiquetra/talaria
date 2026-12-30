@@ -224,6 +224,15 @@ What `/rooms` shows is treated as a [conversation](#what-stays-on-disk) is. A fu
 while the page is open has what Hermes answered and what was on the screen: the names of rooms and members, their messages and
 the commands they want to run. A screen recording has what was on the screen. A recording with `mode = "metadata"` has none of it, only that a room was read. No name of a room and no message is in the
 log. Talaria keeps a room in memory while it is open, and writes it to no file.
+### Webhooks
+
+Hermes keeps a secret with each [webhook](terminal-ui.md#webhooks), and a request with it is let in. Talaria never asks for it.
+Of what Hermes tells about a webhook, only its name, its address, its target, its state, its profile, when it was made and
+whether it has a secret are kept, and only while `/messaging` is open. Its description and its prompt are dropped, because
+a person can have written a key into them. When Hermes refuses something, you see the number of the error and never its
+words. The page is in no flight recording, screen recording or screen image, and the requests are recorded without the
+name of the webhook. If you leave the page before Hermes answers a change, the notice about it in the conversation has
+the name. `c` puts the command for a new one on the clipboard of your terminal; it has no secret in it.
 
 ### Instruction files
 

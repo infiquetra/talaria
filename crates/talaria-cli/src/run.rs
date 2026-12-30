@@ -591,6 +591,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     start_guard: StartGuard,
     hooks_watch: talaria_tui::hooks_view::Watch,
     rooms_sheet: Box<talaria_tui::rooms_view::Sheet>,
+    webhooks_watch: crate::webhooks_wiring::WebhooksWatch,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -2923,10 +2924,20 @@ impl<W: io::Write> TuiScreen<W> {
         key: Key,
         view: &talaria_core::connectors::ConnectorsView,
         filtering: bool,
+        now: Instant,
     ) -> Vec<UserAction> {
         use talaria_core::connectors::{ConnectorsInput, ConnectorsKey as K, Screen as S};
         if key.kind == KeyKind::Release {
             return Vec::new();
+        }
+        if let S::Webhooks(_) = view.screen {
+            let action = self.keymap.resolve_connectors(KeyContext::Connectors, &key);
+            let area = self.terminal.screen_area();
+            let before = self.start_guard.before;
+            let input = self
+                .webhooks_watch
+                .key(view, key, action, area, before, now);
+            return input.map(UserAction::Connectors).into_iter().collect();
         }
         let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.super_key && !key.mods.other;
         if matches!(view.screen, S::SecretEditor { .. }) {
@@ -5502,6 +5513,7 @@ impl<W: io::Write> TuiScreen<W> {
                         Key::from(raw),
                         connectors,
                         view.connectors_filtering,
+                        now,
                     );
                 }
                 if let Some(memory) = &view.memory {
@@ -7152,6 +7164,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             || view.permission_rules.is_some()
             || view.instructions.is_some_and(|page| page.shows_a_path())
             || view.hooks.is_some()
+            // The address of a webhook lets another program in.
+            || view.connectors.as_ref().is_some_and(|connectors| {
+                matches!(connectors.screen, talaria_core::connectors::Screen::Webhooks(_))
+            })
             || view.settings.is_some()
             // What another program wrote on this computer is in no recording.
             || view.private_draft
@@ -8384,7 +8400,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let lens = self.connectors_wiring.secret_lens();
             let palette = self.palette;
             self.open_overlay(Overlay::Connectors);
+            let mut shown = ratatui::layout::Rect::default();
             let _ = self.terminal.draw_overlay(|area, buf| {
+                shown = area;
                 talaria_tui::connectors::draw_connectors_with_theme(
                     &connectors,
                     &lens,
@@ -8394,8 +8412,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                     &self.theme.views,
                 );
             });
+            self.webhooks_watch
+                .drawn(Some(&connectors), shown, Instant::now());
             return;
         }
+        self.webhooks_watch
+            .drawn(None, ratatui::layout::Rect::default(), Instant::now());
         if self.overlay == Overlay::Connectors {
             self.connectors_wiring.forget();
         }
@@ -10877,6 +10899,7 @@ fn session(
         start_guard: Default::default(),
         hooks_watch: Default::default(),
         rooms_sheet: Default::default(),
+        webhooks_watch: Default::default(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -17451,6 +17474,7 @@ mod tests {
             start_guard: Default::default(),
             hooks_watch: Default::default(),
             rooms_sheet: Default::default(),
+            webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -18630,6 +18654,141 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_held_key_changes_no_webhook_and_its_page_is_in_no_recording() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_core::connectors::{
+            ConnectorsEffect as E, ConnectorsInput as I, Listener, Screen as Page, Webhook,
+            WebhookAction, WebhookAnswer, WebhookChange, WebhookList, WebhookOutcome, WebhooksBody,
+        };
+
+        let folder = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            folder.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let settings = talaria_app::config::FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &settings));
+        let mut state = AppState::new("webhooks-cast");
+        let give = |state: &mut AppState, input| {
+            update(state, AppMessage::User(UserAction::Connectors(input)))
+        };
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/messaging".into())),
+        );
+        let row = serde_json::from_value(json!({
+            "id": "webhook", "name": "Webhooks", "enabled": true, "state": "connected",
+        }));
+        give(&mut state, I::PlatformsReply(Ok(vec![row.unwrap()])));
+        let list = WebhookList {
+            is_on: Some(true),
+            webhooks: vec![Webhook {
+                name: "canary-hook".into(),
+                url: "http://localhost:8644/webhooks/canary-hook".into(),
+                target: "log".into(),
+                is_on: Some(true),
+                profile: None,
+                made_at: None,
+                has_secret: Some(true),
+            }],
+            listener: Some(Listener {
+                is_on: true,
+                state: Some("connected".into()),
+                served_at: None,
+                has_env_port: false,
+            }),
+        };
+        let start = Instant::now();
+        let mut send = |state: &mut AppState, code, kind, after_ms| -> Vec<WebhookChange> {
+            screen.draw(&state.view());
+            screen.flight_after_draw(&state.view());
+            let is_page = matches!(state.view().connectors.unwrap().screen, Page::Webhooks(_));
+            assert_eq!(screen.flight.as_ref().unwrap().private_frame, is_page);
+            // A limit that no speed of this machine can reach by itself.
+            let now = start + Duration::from_secs(600) + Duration::from_millis(after_ms);
+            let event = Event::Key(KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind));
+            let actions = screen.input(super::ScreenInput::Terminal(event), &state.view(), now);
+            let effects: Vec<_> = actions
+                .into_iter()
+                .flat_map(|action| update(state, AppMessage::ForegroundKey(action)))
+                .collect();
+            let requests = effects.into_iter().filter_map(|effect| match effect {
+                AppEffect::Connectors { effects, .. } => Some(effects),
+                _ => None,
+            });
+            let changes = requests.flatten().filter_map(|effect| match effect {
+                E::ChangeWebhook(change) => Some(*change),
+                _ => None,
+            });
+            changes.collect()
+        };
+        let (press, repeat) = (KeyEventKind::Press, KeyEventKind::Repeat);
+        let (space, yes) = (KeyCode::Char(' '), KeyCode::Char('y'));
+        let answer = |change, list: &WebhookList| {
+            I::WebhookAnswered(Box::new(WebhookAnswer {
+                change,
+                outcome: WebhookOutcome::Done,
+                list: Ok(list.clone()),
+            }))
+        };
+        send(&mut state, KeyCode::Enter, press, 0);
+        send(&mut state, KeyCode::Enter, press, 1000);
+        give(&mut state, I::WebhooksRead(Ok(list.clone())));
+        // A key that is held switches once, also when Hermes answers in between.
+        let sent = send(&mut state, space, press, 2000);
+        assert_eq!(sent[0].action, WebhookAction::Switch(false));
+        give(&mut state, answer(sent[0].clone(), &list));
+        assert!(send(&mut state, space, repeat, 2500).is_empty());
+        assert!(send(&mut state, space, press, 2550).is_empty());
+        assert!(send(&mut state, space, press, 3200).is_empty());
+        let sent = send(&mut state, space, press, 4000);
+        assert_eq!(sent.len(), 1);
+        give(&mut state, answer(sent[0].clone(), &list));
+
+        // The yes to the question before a webhook is removed.
+        assert!(send(&mut state, KeyCode::Char('x'), press, 5000).is_empty());
+        let is_asking = |state: &AppState| match state.view().connectors.unwrap().screen {
+            Page::Webhooks(page) => matches!(page.body, WebhooksBody::Question { .. }),
+            _ => false,
+        };
+        assert!(send(&mut state, yes, press, 5200).is_empty());
+        assert!(send(&mut state, KeyCode::Enter, press, 6500).is_empty());
+        assert!(send(&mut state, yes, press, 7000).is_empty());
+        assert!(send(&mut state, yes, repeat, 9000).is_empty());
+        assert!(is_asking(&state));
+        let sent = send(&mut state, yes, press, 10_000);
+        assert_eq!(sent[0].webhook, list.webhooks[0]);
+        assert_eq!(sent[0].action, WebhookAction::Remove);
+
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, manifest) = flight_recorder::query::select(folder.path(), None).unwrap();
+        let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+        for file in ["events.jsonl", "terminal.cast"] {
+            let text = std::fs::read_to_string(recording.dir.join(file)).unwrap();
+            assert!(!text.contains("canary"), "{file}");
+        }
+    }
+
     fn exercise_permission_rules<W: std::io::Write>(
         screen: &mut TuiScreen<W>,
         state: &mut AppState,
@@ -19060,6 +19219,7 @@ mod tests {
             start_guard: Default::default(),
             hooks_watch: Default::default(),
             rooms_sheet: Default::default(),
+            webhooks_watch: Default::default(),
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,

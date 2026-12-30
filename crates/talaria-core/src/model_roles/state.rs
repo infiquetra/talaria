@@ -393,23 +393,34 @@ impl ModelRolesState {
         effects
     }
 
+    /// Where a person stands in the section Subagents who has not moved yet: on the one route for
+    /// all while it is in force, so its keys work at once, and else on the first row.
+    fn home_in_subagents(&self, items: &[super::items::Item]) -> Option<usize> {
+        let one = self
+            .routing
+            .value()
+            .is_none_or(|routing| routing.way == super::routing::ONE_ROUTE);
+        items
+            .iter()
+            .position(|item| one && item.kind == super::items::Kind::SubRoute)
+            .or_else(|| items.iter().position(super::items::Item::selectable))
+    }
+
     /// The row under the cursor of the section Subagents, whose rows change with each answer.
-    /// `None` at the first one, where a person stands who has not moved yet.
+    /// `None` where a person stands who has not moved yet.
     fn place_in_subagents(&self) -> Option<super::items::Kind> {
         let items = self.items(Section::Subagents);
         let cursor = self.cursor[index_of(Section::Subagents)];
-        let first = items.iter().position(super::items::Item::selectable);
-        let here = items.into_iter().nth(cursor)?;
-        (first < Some(cursor)).then_some(here.kind)
+        let here = items.get(cursor).filter(|item| item.selectable())?;
+        (self.home_in_subagents(&items) != Some(cursor)).then(|| here.kind.clone())
     }
 
     fn back_to(&mut self, place: Option<super::items::Kind>) {
         let items = self.items(Section::Subagents);
-        let row = items.iter().position(|item| {
-            place
-                .as_ref()
-                .map_or_else(|| item.selectable(), |kind| item.kind == *kind)
-        });
+        let row = match place {
+            Some(kind) => items.iter().position(|item| item.kind == kind),
+            None => self.home_in_subagents(&items),
+        };
         if let Some(row) = row {
             self.cursor[index_of(Section::Subagents)] = row;
         }

@@ -582,6 +582,8 @@ fn flight_route(path: &str) -> (&'static str, bool) {
         "/api/learning/node" => ("/api/learning/node", false),
         // A shell hook is a command, and a command can hold a key: the route, never the body.
         "/api/ops/hooks" => ("/api/ops/hooks", false),
+        // A webhook has a secret, and its address lets another program in: the route, never the rest.
+        "/api/webhooks" => ("/api/webhooks", false),
         // Usage totals name the models and what was spent on them: the route, never the body.
         "/api/analytics/usage" => ("/api/analytics/usage", false),
         // Titles and first words of conversations: the route, never the body.
@@ -602,6 +604,7 @@ fn flight_route(path: &str) -> (&'static str, bool) {
                 ("/api/pairing/", "/api/pairing/*"),
                 ("/api/skills/", "/api/skills/*"),
                 ("/api/cron/", "/api/cron/*"),
+                ("/api/webhooks/", "/api/webhooks/*"),
                 // Named routes of sub-agents can hold a key: the route, never the body.
                 ("/api/delegation/", "/api/delegation/*"),
             ]
@@ -805,6 +808,20 @@ mod tests {
             flight_route("/api/ops/hooks?profile=work"),
             ("/api/ops/hooks", false)
         );
+    }
+
+    #[test]
+    fn a_webhook_is_in_no_recording_of_a_request() {
+        for (path, route) in [
+            ("/api/webhooks?profile=work", "/api/webhooks"),
+            ("/api/webhooks/alerts?profile=work", "/api/webhooks/*"),
+            (
+                "/api/webhooks/alerts/enabled?profile=work",
+                "/api/webhooks/*",
+            ),
+        ] {
+            assert_eq!(flight_route(path), (route, false));
+        }
     }
 
     #[test]

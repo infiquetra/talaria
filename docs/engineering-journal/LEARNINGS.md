@@ -27,6 +27,23 @@ version of the page said "h1 needs your approval" above a message of "two".
 
 **Rule.** Take the name of a member from the list of members by its id, everywhere. Use the name in an event only for somebody who has left.
 
+## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
+
+**Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.
+
+| Case | Listed address | What answered |
+|---|---|---|
+| `hermes webhook subscribe beta --route-profile work` | `/webhooks/beta`: 404 | `/p/work/webhooks/beta`: 202 |
+| `config.yaml` without a port, `.env` with `WEBHOOK_ENABLED=true` and `WEBHOOK_PORT=8777` | port 8644: refused | port 8777: 202, while the list said `enabled: false` |
+| `hermes -p work webhook subscribe gamma`, with the gateway of the default profile serving both | `/webhooks/gamma`: 404 | none; `/p/work/webhooks/gamma` is a 404 too |
+| `both` in the list and by hand in `config.yaml` | the secret of the list: 404 | the secret of `config.yaml`: 202, also after the one in the list was switched off |
+
+The list has no field for the profile. A webhook that was switched off answered 403 `Route disabled` to the next request, without a
+restart. With the webhook part off in `config.yaml`, `hermes webhook subscribe` makes nothing and prints how to switch it on, also when `.env`
+has it on.
+
+**Rule.** Show an address of Hermes together with what can make it wrong, and never as one that works.
+
 ## 2026-12-29 — An open session chooses from the old list, and Hermes routes by the new one
 
 **Evidence.** Stock Hermes v1.1.1 in the lab, a session that began with named routes. After the way was changed to `default`, its next
@@ -63,6 +80,16 @@ find the key, and this later step does not know it.
 
 **Generalizable rule.** When a program gives back a value that it shortened, look at the file after a rename. The step that restores a value and
 the step that restores how it was written can look for it by different names.
+
+## 2026-12-30 — Two late signals make one size come twice
+
+A test failed once on a busy Linux machine: the reader of keys sent the same new size twice. It sends a new size as soon as it sees it, and
+drops the report of the library that comes after. It remembered only one such report. When the size changed again before the first report was
+read, both reports were still to come, and the second one went through as a wish of the terminal to be drawn again.
+
+**Proof.** 24 copies of the test at once, 6,000 runs: 239 failed before the change, none after it. On one processor none failed in 1,500.
+
+**Rule.** Count what is still to come, and let the count run out. And try a race on several processors: on one it can hide.
 
 ## 2026-12-29 — Hermes allows the text of a hook and lists what it became
 

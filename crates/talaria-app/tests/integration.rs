@@ -546,6 +546,8 @@ mod workspace_service;
 mod hooks_service;
 #[path = "integration/instructions.rs"]
 mod instructions;
+#[path = "integration/webhooks_service.rs"]
+mod webhooks_service;
 #[path = "integration/worktree_base.rs"]
 mod worktree_base;
 #[path = "integration/worktree_git.rs"]
