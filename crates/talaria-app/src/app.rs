@@ -1705,6 +1705,7 @@ struct HeldAttachments {
     pasted: Option<String>,
 }
 
+#[derive(Clone)]
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
@@ -3131,6 +3132,10 @@ pub enum AppMessage {
         admission_id: String,
         receipt: Option<talaria_core::session::TurnReceipt>,
     },
+    /// What Hermes's receipts say about prompts it took before the connection was lost.
+    PromptReceipts {
+        answers: Vec<(String, talaria_core::queue::taken::Verdict)>,
+    },
     /// A local command's answer came back.
     ContextDone {
         block: ContextBlock,
@@ -3562,6 +3567,11 @@ pub enum AppEffect {
     TurnReceipt {
         session_id: String,
         admission_id: String,
+    },
+    /// Ask once, after a reconnect, what became of prompts whose end is not known.
+    PromptReceipts {
+        session_id: String,
+        admission_ids: Vec<String>,
     },
     /// Read the context or the usage of the open session.
     ContextRead {
@@ -6865,6 +6875,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             admission_id,
             receipt,
         } => turn_receipt(state, &session_id, &admission_id, receipt),
+        AppMessage::PromptReceipts { answers } => waiting::hear_receipts(state, answers),
         AppMessage::CompactDone {
             request,
             outcome,
@@ -10024,6 +10035,14 @@ fn reduce(state: &mut AppState, event: Event) -> Vec<AppEffect> {
         state.first_replies.hold(run, event);
         return vec![AppEffect::Redraw];
     }
+    if let Event::SubmitCommand {
+        submission_id,
+        display,
+        text,
+    } = &event
+    {
+        waiting::shows(state, submission_id, display, text);
+    }
     let observed = observe_context(state, &event);
     let mut effects = automation_from_session(state, &event);
     let wall_ms = state.wall_at(state.now_ms);
@@ -10343,16 +10362,25 @@ fn route(
 ) -> Vec<AppEffect> {
     let mut effects = Vec::new();
     for effect in produced {
+        if let Effect::ReplaceQueued {
+            submission_id,
+            text,
+            ..
+        } = &effect
+        {
+            waiting::goes_out(state, &submission_id.0, text);
+        }
         match effect {
             Effect::SendPrompt {
                 ref session_id,
                 ref submission_id,
+                ref text,
                 ..
             } => {
                 let owner = session_owner_row(state, session_id.as_str());
                 let ticket = state.issue_ticket(owner, OpKind::Submit);
                 state.submissions.insert(submission_id.clone(), ticket);
-                waiting::goes_out(state, submission_id);
+                waiting::goes_out(state, submission_id, text);
                 effects.push(AppEffect::Send(effect));
             }
             Effect::Interrupt { .. } => {
@@ -15471,6 +15499,9 @@ fn correction_submit_done(
     };
     let text = std::mem::take(&mut pending.text);
     let away = pending.away;
+    for event in &events {
+        waiting::hear_answer(state, &op.origin, event);
+    }
     let mut effects = Vec::new();
     if correction_in_front(state, &op) && !away {
         // The session still holds this prompt, so its ordinary bookkeeping applies. A lost
@@ -16802,6 +16833,9 @@ fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
 }
 
 fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec<AppEffect> {
+    for event in &events {
+        waiting::hear_answer(state, &ticket.owner, event);
+    }
     match admit(state, &ticket) {
         Admit::Stale => Vec::new(),
         Admit::Foreground => {
@@ -17116,6 +17150,7 @@ fn route_link_event(state: &mut AppState, event: LinkEvent, arrived_ms: u64) -> 
                 ..
             }) => sign_in_notices(state, &[report], false),
             Inbound::Event(mut inbound) => {
+                waiting::hear_event(state, &inbound.raw);
                 // What was learned is on a page that is closed on a remote.
                 let points_to_learned = inbound.raw.get("type").and_then(Value::as_str)
                     == Some("review.summary")
@@ -23554,6 +23589,17 @@ fn apply<S: Screen>(
                     client.cloned(),
                     session_id,
                     admission_id,
+                ));
+            }
+            AppEffect::PromptReceipts {
+                session_id,
+                admission_ids,
+            } => {
+                let client = state.service.as_ref().and_then(|service| service.client());
+                executor.send_later(crate::turn_receipt::ask_about_prompts(
+                    client.cloned(),
+                    session_id,
+                    admission_ids,
                 ));
             }
             AppEffect::CommitChecklist(commit) => screen.commit_checklist(&commit),

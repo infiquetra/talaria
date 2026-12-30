@@ -95,6 +95,8 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ### Fixed
 
+- A prompt that Hermes took in the last moment before a stop, and then did not run, [comes back to you](docs/guide.md#when-hermes-restarts) when Hermes is there again, with Hermes's reason. Before, it was gone without a word. Nothing is sent again by itself, and a prompt that ran never comes back.
+
 - [A letter in a hint is exactly what you type](docs/keybindings.md#how-keys-are-written), on every page: `x remove` is the key alone, `X discard` is the key with Shift. Before, `/messaging`, `/memory-settings`, the key sheet and the hint for opening a file in `/changes` wrote a capital for both, and the planner showed `[C]` where only `c` worked. No key has changed.
 - The cards that ask for an approval, a choice or a connection say that a number answers at once. Before, they said "1-4 choose · Enter confirm". An Enter right after such a number no longer reaches what is behind the card, such as the list of `/fleet`.
 - When you choose a web provider for search and Hermes takes the same one for reading pages, which it can't do, [`/capabilities` says so](docs/terminal-ui.md#choose-the-provider-of-a-toolset-and-enter-its-key) and names what to choose. "Use it for search and reading pages" now also replaces an earlier choice for one of the two. Before, search silently stayed with the old provider.

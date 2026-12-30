@@ -1,11 +1,15 @@
 //! Asks Hermes once what a finished turn cost, for the person's own status command.
 //!
+//! After a reconnect it also asks what became of prompts whose end is not known.
+//!
 //! Nothing waits for the answer. A refusal, a gateway that does not know the call and one that
 //! never answers all mean that the cost stays unknown, and none of them is told or tried again.
 
 use std::time::Duration;
 
+use hermes_client::rpc::CallError;
 use hermes_client::{CallOptions, Client};
+use talaria_core::queue::taken::{Verdict, verdict};
 use talaria_core::session::{SessionState, TurnReceipt};
 
 use crate::app::{AppEffect, AppMessage};
@@ -45,4 +49,35 @@ pub(crate) async fn ask(
         admission_id,
         receipt,
     }
+}
+
+/// Ask for the receipts of prompts that Hermes took, one after the other. Without an answer the
+/// others are not asked for either. A prompt without an answer is asked about on the next connection.
+pub(crate) async fn ask_about_prompts(
+    client: Option<Client>,
+    session_id: String,
+    admission_ids: Vec<String>,
+) -> AppMessage {
+    let mut answers = Vec::new();
+    if let Some(client) = client {
+        for admission_id in admission_ids {
+            let params = crate::headless::wire::receipt_params(&session_id, &admission_id);
+            let limit = CallOptions {
+                timeout: Some(LIMIT),
+            };
+            let said = match client.call_raw("prompt.receipt", params, limit).await {
+                Ok(receipt) => verdict(&receipt, &session_id, &admission_id),
+                // An older Hermes does not know the call.
+                Err(CallError::Rpc(error))
+                    if error.code == -32601 || error.reason.as_deref() == Some("not_found") =>
+                {
+                    Verdict::Over
+                }
+                Err(CallError::Rpc(_)) => continue,
+                Err(_) => break,
+            };
+            answers.push((admission_id, said));
+        }
+    }
+    AppMessage::PromptReceipts { answers }
 }

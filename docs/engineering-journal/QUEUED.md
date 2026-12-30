@@ -65,14 +65,6 @@ A session has exactly one folder. Look for a session setting with more than one.
 
 Look for `created_at` or `queued_at` on `CanonicalPendingAdmission`.
 
-### A prompt that Hermes loses in the moment of a stop
-
-In one series, prompts that Hermes had answered with `queued` in the last 50 ms before a stop were marked as completed without being
-stored or run. In 49 further tries [every one ran once](LEARNINGS.md#2026-12-29--a-prompt-that-hermes-took-right-before-a-stop-still-runs), before the
-exit or in the next process, so what makes the difference is not known. Talaria says nothing of it, because the same three signs are there for a prompt that ran: a
-receipt with `completed`, no event, and no stored message, after `/undo` or once older messages were summarized. Look for a receipt
-that says more than `completed`, such as the id of the stored message.
-
 ### I-046. A recording on the gateway after a lost connection
 
 It goes on until there is silence, or 120 seconds by default. `tui_gateway/ws.py` stops nothing when a connection closes. Talaria asks
