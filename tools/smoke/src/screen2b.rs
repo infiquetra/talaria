@@ -196,14 +196,27 @@ pub fn context_rows(text: &str, header_line: usize) -> ContextRows {
 /// Reads the `/usage` block of one screen.
 pub fn usage_block(text: &str) -> Option<UsageBlock> {
     let lines = normalised(text);
-    let title_index = lines.iter().rposition(|line| line == USAGE_TITLE)?;
+    let title_index = lines
+        .iter()
+        .rposition(|line| line == USAGE_TITLE || line == "Usage")?;
+    let card = lines[title_index] == "Usage";
+    if card && lines.get(title_index + 1)?.as_str() != "Session" {
+        return None;
+    }
     let mut block = UsageBlock {
         title_index,
         tokens_row: false,
         cost_row: false,
     };
+    // The card separates sections with a blank row. Its closing border also normalises to empty.
     for line in &lines[title_index + 1..] {
-        if block_end(line) {
+        if block_end(line)
+            || (card
+                && matches!(
+                    line.as_str(),
+                    "" | "Subscription & Model Quota" | "Other Accounts"
+                ))
+        {
             break;
         }
         block.tokens_row |= starts_row(line, "Tokens");
@@ -358,7 +371,20 @@ fn number_prefix(value: &str) -> Option<(u32, &str)> {
 
 fn status_segments(visible: &str) -> Option<Vec<&str>> {
     visible.lines().rev().find_map(|line| {
-        if line.trim_start().starts_with("profile ") && line.contains(" · ") {
+        let line = line.trim_start();
+        // A saved remote adds one host segment directly before the profile.
+        let line = line
+            .strip_prefix('@')
+            .and_then(|rest| rest.split_once(" · "))
+            .filter(|(alias, _)| {
+                alias.len() <= 32
+                    && alias.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && alias
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+            .map_or(line, |(_, rest)| rest);
+        if line.starts_with("profile ") && line.contains(" · ") {
             let parts: Vec<_> = line.split(" · ").map(str::trim).collect();
             return (parts.len() >= 3 && parts.iter().any(|part| part.starts_with("approvals: ")))
                 .then_some(parts);

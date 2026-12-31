@@ -161,6 +161,16 @@ version of the page said "h1 needs your approval" above a message of "two".
 
 **Rule.** Take the name of a member from the list of members by its id, everywhere. Use the name in an event only for somebody who has left.
 
+## 2026-12-31 — A host name and a box hid two answers from the release check
+
+**Evidence.** The phase 2b rehearsal showed `@local · profile fixture` before the model and
+`approvals: manual`. The reader expected the profile first. It also looked for
+`Usage · this session` while `/usage` showed a `Usage` box with a `Session` heading.
+Both new screen tests returned no match with the old readers.
+
+**Rule.** Read the optional host only at the start of the status bar and require both
+`Tokens` and `Cost` in the same session section, before the next section or the closing border.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.
