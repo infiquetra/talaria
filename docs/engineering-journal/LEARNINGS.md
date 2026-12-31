@@ -2,6 +2,56 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — Interactive Linux run of a shipped Talaria binary
+
+**Evidence.** The operator checked the archive against `SHA256SUMS` with
+`sha256sum -c SHA256SUMS --ignore-missing`. Before the session, `talaria doctor` reported
+10 ok, 0 warnings and 0 failures against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- uname: Linux
+- install: standalone release archive `talaria-0.9.9-rc.3-x86_64-unknown-linux-musl.tar.gz`
+- version: `talaria 0.9.9-rc.3`
+- tag: `v0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+Only the `x86_64-unknown-linux-musl` standalone archive was exercised interactively in this run.
+The `aarch64-unknown-linux-musl` archive and Linux Homebrew installation were outside its scope.
+
+**Mechanism.** The operator started `talaria --no-ensure`, sent a prompt, saw the reply and
+returned to the shell with `/quit`. The GitHub command line tool packaged on this Ubuntu 24.04
+machine was version 2.45.0. It returned `unknown command "attestation" for "gh"` because
+`gh attestation verify` needs version 2.50.0 or newer. The checksum matched, and the build
+provenance went unchecked.
+
+**Rule.** Record the checksum, build attestation and interactive result separately for each archive.
+
+## 2026-12-24 — Talaria inside Zellij
+
+**Evidence.** Before the session, `talaria doctor` reported 10 ok, 0 warnings and 0 failures
+against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- machine: Darwin
+- install: standalone release archive `talaria-0.9.9-rc.3-aarch64-apple-darwin.tar.gz`
+- tag: `v0.9.9-rc.3`
+- zellij: `zellij 0.46.2`
+- version: `talaria 0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+This run did not open the opt-in workspace, so it does not prove that mode.
+
+**Mechanism.** The operator started `talaria --no-ensure` in a Zellij pane and sent a prompt.
+In default inline mode the reply streamed into the pane and the status row stayed readable.
+Zellij's top tab bar and bottom shortcut bar stayed intact. `/quit` returned to the shell
+in the same pane.
+
+**Rule.** Check the reply, status row, both Zellij bars and the return to the shell in each display mode.
+
 ## 2026-12-31 — Every command pays for all recordings that are kept
 
 **Evidence.** On 2026-12-30 five tests of `talaria fleet list` ran into their limit of 30 seconds, in a home with about 4,800 recordings and right after a
