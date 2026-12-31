@@ -38,9 +38,9 @@ fn workspace_version_has_one_source() {
     );
     assert_eq!(
         workspace_version(&root),
-        "0.9.9-rc.5",
+        "0.9.9-rc.6",
         "{}",
-        blame("Cargo.toml", 1, "workspace version is not 0.9.9-rc.5")
+        blame("Cargo.toml", 1, "workspace version is not 0.9.9-rc.6")
     );
     for manifest_path in member_manifests(&root) {
         let rel = rel_to(&root, &manifest_path);
