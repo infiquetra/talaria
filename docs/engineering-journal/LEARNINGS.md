@@ -90,6 +90,13 @@ new second: 15 failures in 60 rounds. With the clock read once: none in 60.
 **Rule.** A test that needs a recent time reads the clock once and works with that value. To see whether one depends on the clock, start it right
 before a new second.
 
+## 2026-12-31 — An awk error looked like an unpinned action
+
+**Evidence.** In `workflow-file-shape`, mawk 1.3.4 stopped at `{40}` on a valid workflow. The test reported an unpinned action for
+every nonzero exit. When asked to write to a path under `/dev/null`, both mawk and GNU awk gave the same misleading report.
+
+**Rule.** Count the full run of hex digits with `match` and `RLENGTH`, and read the findings only after awk succeeds.
+
 ## 2026-12-30 — A message to a room can be sent twice with one id, and is there once
 
 **Evidence.** Stock Hermes v1.1.1 in the lab with three members, and a door between Talaria and the gateway that drops an answer or a request.

@@ -1441,10 +1441,14 @@ case_workflow() {
     fail "a job is missing its timeout"
     return
   fi
-  if ! awk '
-    /uses:/ { if ($0 !~ /@[0-9a-fA-F]{40}([^0-9a-fA-F]|$)/) bad = 1 }
-    END { exit bad ? 1 : 0 }
-  ' "$wf"; then
+  # mawk 1.3.4 can panic on {40}. Count the @ and the whole run of hex digits.
+  if ! unpinned=$(awk '
+    /uses:/ && (!match($0, /@[0-9a-fA-F]+/) || RLENGTH != 41) { print }
+  ' "$wf"); then
+    fail "awk failed while checking action pins"
+    return
+  fi
+  if [ -n "$unpinned" ]; then
     fail "an action is not pinned to 40 hex"
     return
   fi
