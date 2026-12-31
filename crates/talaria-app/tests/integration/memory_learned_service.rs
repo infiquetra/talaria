@@ -133,6 +133,7 @@ async fn the_list_says_which_texts_hermes_cut() {
     let LearnedInput::Listed {
         op: 3,
         at,
+        pending: Ok(pending),
         result: Ok(entries),
     } = run(&service, LearnedEffect::List { op: 3 }).await
     else {
@@ -158,8 +159,18 @@ async fn the_list_says_which_texts_hermes_cut() {
             (LearnedKind::Profile, false, None, false),
         ]
     );
-    // The list of a busy Hermes is one request, whatever it holds.
-    assert_eq!(methods(&mock).await, ["GET"]);
+    // One request per list, regardless of how many items it holds. No pending route on v1.1.1.
+    assert!(pending.is_empty());
+    assert_eq!(methods(&mock).await, ["GET", "GET"]);
+    let mut paths: Vec<_> = mock.requests().await.into_iter().map(|r| r.path).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "/api/learning/graph?profile=work",
+            "/api/memory/pending?profile=work"
+        ]
+    );
 
     // Before two texts are compared, every one of them is read whole.
     let effect = LearnedEffect::Check {
@@ -290,4 +301,110 @@ async fn a_gateway_without_the_routes_and_a_foreign_profile_are_told_apart() {
             LearnedProblem::Profile("profile_scope_mismatch".into())
         ]
     );
+}
+
+const PENDING: &str = "/api/memory/pending";
+
+/// The review route returns whole entries beside the short spans used to find them.
+#[tokio::test]
+async fn pending_memories_on_the_learned_tab_belong_to_the_profile_and_show_whole_entries() {
+    let (mock, service, _) = hermes().await;
+    mock.set_route("GET", PENDING, |request| {
+        assert_eq!(request.path, "/api/memory/pending?profile=work");
+        (200, json!({"write_approval":true, "items":[{
+            "id":"1234abcd", "origin":"foreground", "action":"patch", "target":"user",
+            "summary":"Change indentation", "stale":true, "unpinned":false, "created_at":1.0,
+            "operations":[{"action":"patch","target":"user", "old_text":"tabs", "new_text":"spaces",
+                "before":"Sam prefers tabs.", "after":"Sam prefers spaces.", "stale":true, "pinned":true}]
+        }]}))
+    });
+    let now = std::time::Instant::now();
+    let mut page = MemoryState::new();
+    page.update(
+        MemoryInput::Open {
+            profile: "work".into(),
+        },
+        now,
+    );
+    for effect in page.update(MemoryInput::Key(MemoryKey::Tab), now) {
+        for input in service.execute(effect).await {
+            let log = format!("{input:?}");
+            assert!(!log.contains("Sam prefers") && !log.contains("Change indentation"));
+            page.update(input, now);
+        }
+    }
+    let view = page.view(now).learned.unwrap();
+    let LearnedBody::List {
+        about,
+        rows,
+        selected,
+        ..
+    } = view.body
+    else {
+        panic!("a list")
+    };
+    assert!(about.contains("1 pending"), "{about}");
+    assert_eq!(selected, 0);
+    assert_eq!(rows[0].title.as_str(), "Change indentation");
+    assert!(rows[0].facts.contains("out of date"));
+    assert_eq!(rows[1].title.as_str(), "deploy");
+    page.update(MemoryInput::Key(MemoryKey::Learned(LearnedKey::Open)), now);
+    let LearnedBody::Text { text, .. } = page.view(now).learned.unwrap().body else {
+        panic!("a text")
+    };
+    assert!(text.as_str().contains("Sam prefers tabs."));
+    assert!(text.as_str().contains("Sam prefers spaces."));
+    assert!(text.as_str().contains("USER.md"));
+}
+
+#[tokio::test]
+async fn a_pending_review_distinguishes_a_missing_write_from_a_missing_profile_and_a_lost_reply() {
+    let (mock, service, _) = hermes().await;
+    let path = "/api/memory/pending/1234abcd/approve";
+    let request = || LearnedEffect::Review {
+        op: 8,
+        ids: vec!["1234abcd".into()],
+        all: false,
+        approve: true,
+    };
+    for (status, body, expected) in [
+        (
+            404,
+            json!({"detail":"No pending memory write with id '1234abcd'."}),
+            ReviewOutcome::Count {
+                done: 0,
+                failed: 0,
+                gone: 1,
+                warned: false,
+            },
+        ),
+        (
+            403,
+            json!({"detail":"profile_scope_mismatch"}),
+            ReviewOutcome::Refused(LearnedProblem::Profile("profile_scope_mismatch".into())),
+        ),
+        (
+            200,
+            json!({"ok":false,"applied":0,"failed":[{"id":"1234abcd","error":"private text"}]}),
+            ReviewOutcome::Count {
+                done: 0,
+                failed: 1,
+                gone: 0,
+                warned: false,
+            },
+        ),
+        (200, json!({"ok":true}), ReviewOutcome::Lost),
+    ] {
+        mock.set_route("POST", path, move |_| (status, body.clone()));
+        let input = run(&service, request()).await;
+        assert_eq!(
+            input,
+            LearnedInput::Reviewed {
+                op: 8,
+                outcome: expected
+            }
+        );
+        assert!(!format!("{input:?}").contains("private text"));
+    }
+    assert_eq!(methods(&mock).await, ["POST"; 4]);
 }

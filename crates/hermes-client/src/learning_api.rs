@@ -7,6 +7,9 @@ use crate::rest::{Method, RequestOpts, RestClient, RestError};
 use serde_json::{Value, json};
 use std::fmt;
 
+mod pending;
+pub use pending::{PendingOperation, PendingWrite, ReviewReport, pending_memories, review_pending};
+
 const GRAPH: &str = "/api/learning/graph";
 const NODE: &str = "/api/learning/node";
 /// The most characters of a memory that the list carries. A longer one is cut there.

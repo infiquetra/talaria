@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hermes_client::learning_api::{self as api, LearningError};
 use talaria_core::memory::{
     LearnedChange, LearnedCheck, LearnedEffect, LearnedEntry, LearnedInput, LearnedKind,
-    LearnedProblem, LearnedText, LearnedWritten,
+    LearnedProblem, LearnedText, LearnedWritten, PendingMemory, ReviewOutcome,
 };
 
 use super::{MemoryApiError, MemoryService, sanitize};
@@ -14,12 +14,53 @@ impl MemoryService {
     pub(super) async fn learned(&self, effect: LearnedEffect) -> Option<LearnedInput> {
         Some(match effect {
             LearnedEffect::List { op } => {
-                let result = self.entries().await;
+                let (result, pending) = tokio::join!(
+                    self.entries(),
+                    api::pending_memories(&self.rest, &self.profile)
+                );
+                let pending = match pending {
+                    Ok(items) => Ok(items.into_iter().map(pending_entry).collect()),
+                    Err(LearningError::NoRoute) => Ok(Vec::new()),
+                    Err(error) => Err(self.problem(error)),
+                };
                 LearnedInput::Listed {
                     op,
+                    pending,
                     at: seconds_now(),
                     result,
                 }
+            }
+            LearnedEffect::Review {
+                op,
+                ids,
+                all,
+                approve,
+            } => {
+                let outcome = match api::review_pending(
+                    &self.rest,
+                    &self.profile,
+                    &ids,
+                    all,
+                    approve,
+                )
+                .await
+                {
+                    Ok(report) => ReviewOutcome::Count {
+                        done: report.done,
+                        failed: report.failed,
+                        gone: report.gone,
+                        warned: report.warned,
+                    },
+                    Err(LearningError::Gone(_)) => ReviewOutcome::Count {
+                        done: 0,
+                        failed: 0,
+                        gone: 1,
+                        warned: false,
+                    },
+                    Err(error) if error.outcome_unknown() => ReviewOutcome::Lost,
+                    Err(error) => ReviewOutcome::Refused(self.problem(error)),
+                };
+                LearnedInput::Reviewed { op, outcome }
             }
             LearnedEffect::Check { op, skill } => {
                 let result = self.check(skill.as_deref()).await;
@@ -117,6 +158,48 @@ impl MemoryService {
                 LearnedProblem::Other(format!("Hermes returned an invalid reply field: {field}."))
             }
         }
+    }
+}
+
+// The old_text/new_text fields of a patch are search spans. Only before/after contain
+// the whole entries, including the surrounding text a replacement would erase.
+fn pending_entry(item: api::PendingWrite) -> PendingMemory {
+    let mut lines = vec![item.summary.clone()];
+    let mut unpinned = item.unpinned || item.operations.is_empty();
+    let mut stale = item.stale;
+    for (number, operation) in item.operations.into_iter().enumerate() {
+        let file = match operation.target.as_str() {
+            "user" => "USER.md",
+            "memory" => "MEMORY.md",
+            other => other,
+        };
+        stale |= operation.stale;
+        unpinned |= !operation.pinned;
+        let warning = if operation.stale {
+            " · out of date"
+        } else if !operation.pinned {
+            " · original entry unknown"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "\n{}. {} · {file}{warning}",
+            number + 1,
+            sanitize(&operation.action)
+        ));
+        for (label, entry) in [("Before", operation.before), ("After", operation.after)] {
+            if let Some(text) = entry {
+                lines.push(label.into());
+                lines.extend(text.split('\n').map(|line| format!("  {line}")));
+            }
+        }
+    }
+    PendingMemory {
+        id: item.id,
+        summary: LearnedText::new(item.summary),
+        text: LearnedText::new(lines.join("\n")),
+        stale,
+        unpinned,
     }
 }
 
