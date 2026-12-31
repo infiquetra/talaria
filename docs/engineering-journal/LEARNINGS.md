@@ -171,6 +171,16 @@ Both new screen tests returned no match with the old readers.
 **Rule.** Read the optional host only at the start of the status bar and require both
 `Tokens` and `Cost` in the same session section, before the next section or the closing border.
 
+## 2026-12-31 — A server list without a catalogue needs an answer of its own
+
+**Evidence.** The phase 4b release check expected ten remote rows after Tab. On Hermes
+v1.1.2 the Servers page stayed open. Talaria hides the tab when the catalogue is empty.
+The same page can appear while the request is still in flight. Only a successful empty
+reply to `/mcp catalogue` gives the notice “This Hermes has no catalogue of MCP servers.”
+
+**Rule.** Check that Tab leaves Servers open, the filter works and Esc clears it. Ask
+for the catalogue by name and require the notice before counting the hidden case as a pass.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.

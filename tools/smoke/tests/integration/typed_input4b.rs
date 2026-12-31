@@ -104,6 +104,53 @@ fn assert_script(events: &[Event]) {
 }
 
 #[test]
+fn hidden_catalogue_adds_only_a_read_only_request_from_the_idle_composer() {
+    let run = exec_4b(
+        &script_4b(&[("@mcp-hidden", "", ""), ("@delayed-mcp-confirm", "", "")]),
+        true,
+        false,
+        1.0,
+        900,
+    );
+    assert_eq!(run.report.exit_code(), 0, "{}", run.report.step_lines());
+    let events = captured_input(&run);
+    let mut expected = expected_screen_events();
+    expected.splice(
+        6..6,
+        [
+            Event::Text("/mcp catalogue".into()),
+            Event::Key("enter".into()),
+            Event::Key("esc".into()),
+        ],
+    );
+    assert_eq!(screen_events(&events), expected);
+    let calls = run.term.calls();
+    let request = calls
+        .iter()
+        .position(|record| {
+            matches!(
+                &record.call, Call::SendText { text, .. } if text == "/mcp catalogue"
+            )
+        })
+        .unwrap();
+    let before = run.reads.iter().rfind(|read| read.index < request).unwrap();
+    assert!(smoke::screen4b::idle_screen(&before.text));
+    let after = run
+        .reads
+        .iter()
+        .find(|read| {
+            read.index > request
+                && read
+                    .text
+                    .contains("This Hermes has no catalogue of MCP servers.")
+        })
+        .unwrap();
+    assert!(run.reads.iter().any(|read| read.index > request
+        && read.index < after.index
+        && read.text.contains("[Catalogue]")));
+}
+
+#[test]
 fn nothing_typed_contains_unattended_or_finite() {
     let events = input();
     assert_script(&events);

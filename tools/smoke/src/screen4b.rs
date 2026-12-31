@@ -107,6 +107,51 @@ pub fn catalogue_transport_found(text: &str) -> bool {
     text.contains(MCP_BAD_TRANSPORT)
 }
 
+/// The Servers page without a tab strip, either at rest or with the browse filter active.
+pub(crate) fn mcp_servers_only(text: &str, filtered: bool) -> bool {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.chars().all(|c| matches!(c, '─' | '═' | '-')));
+    let title = MCP_TITLE_FMT.replace("<name>", "fixture");
+    let (filter, empty) = if filtered {
+        (
+            format!("Keyboard only · filter: {MCP_FILTER}"),
+            format!("No server matches \"{MCP_FILTER}\"."),
+        )
+    } else {
+        (
+            "Keyboard only · type to filter".to_owned(),
+            format!(
+                "{} Ctrl+N adds one.",
+                MCP_EMPTY_FMT.replace("<name>", "fixture")
+            ),
+        )
+    };
+    if lines.next() != Some(title.as_str()) || lines.next() != Some(filter.as_str()) {
+        return false;
+    }
+    let body = lines.next();
+    let rows = mcp_rows(text);
+    let valid = if rows.is_empty() {
+        body == Some(empty.as_str())
+    } else {
+        body != Some(empty.as_str())
+            && (!filtered
+                || rows
+                    .iter()
+                    .all(|row| row.name.to_lowercase().contains(MCP_FILTER)))
+    };
+    valid
+        && lines
+            .last()
+            .is_some_and(|line| line.starts_with("Enter tools · "))
+        && !text.contains("Catalogue")
+        && !text.contains("Hermes's catalogue")
+        && !text.contains("Could not load")
+        && !catalogue_transport_found(text)
+}
+
 pub fn capabilities_tab_rows(text: &str) -> Vec<CapabilityRow> {
     text.lines()
         .filter_map(|line| {

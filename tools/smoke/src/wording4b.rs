@@ -3,6 +3,7 @@
 // Server management: profile title, empty list, and catalogue transport labels.
 pub const MCP_TITLE_FMT: &str = "MCP servers · profile <name>";
 pub const MCP_EMPTY_FMT: &str = "No MCP servers in profile <name> yet.";
+pub(crate) const MCP_NO_CATALOGUE: &str = "This Hermes has no catalogue of MCP servers.";
 pub const MCP_REMOTE: &str = "remote";
 pub const MCP_BAD_TRANSPORT: &str = "TransportSpec(";
 pub const MCP_KINDS: [&str; 2] = [MCP_REMOTE, "local"];

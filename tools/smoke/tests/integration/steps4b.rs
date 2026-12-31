@@ -405,6 +405,74 @@ pair!(
     ),]
 );
 #[test]
+fn hidden_catalogue_requires_an_explicit_answer_and_working_server_filter() {
+    let hidden = ("@mcp-hidden", "", "");
+    let exec = exec_4b(&script_4b(&[hidden]), true, false, 1.0, 900);
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    let notice = "This Hermes has no catalogue of MCP servers.";
+    for change in [
+        (
+            "@mcp-servers",
+            "fixture\n",
+            "fixture  [Servers]  Catalogue\n",
+        ),
+        ("@mcp-tab", "Enter tools", "Enter install"),
+        (
+            "@mcp-tab",
+            "Ctrl+N adds one.",
+            "Ctrl+N adds one; Tab opens Hermes's catalogue.",
+        ),
+        (
+            "@mcp-tab",
+            "Ctrl+N adds one.",
+            "Ctrl+N adds one.\nCould not load catalogue: timeout.",
+        ),
+        ("@mcp-filter", "filter: deepwiki", "type to filter"),
+        ("@mcp-filter", "No server matches", "Could not load"),
+        (
+            "@mcp-filter",
+            "No server matches \"deepwiki\".",
+            "› unrelated  remote  off",
+        ),
+        ("@mcp-cleared", "type to filter", "filter: deepwiki"),
+        ("@mcp-confirm", notice, ""),
+        ("@mcp-confirm", notice, "Could not load catalogue: timeout."),
+        (
+            "@mcp-confirm",
+            notice,
+            "agent: This Hermes has no catalogue of MCP servers.",
+        ),
+        (
+            "@mcp-confirm",
+            notice,
+            "This Hermes has no catalogue of MCP servers.\nCould not load catalogue: timeout.",
+        ),
+        ("@mcp-confirm", "profile fixture", "profile default"),
+        ("@mcp-confirm", "Enter tools", "Enter install"),
+        ("mcp-browse-teardown.txt", ">", "> draft"),
+    ] {
+        let failed = exec_4b(&script_4b(&[hidden, change]), true, false, 1.0, 900);
+        assert!(
+            matches!(
+                failed.report.outcomes.last(),
+                Some(StepOutcome::Fail {
+                    step: "mcp-browse",
+                    ..
+                })
+            ),
+            "{change:?}: {}",
+            failed.lines()
+        );
+        assert_eq!(failed.close_tabs(), 1);
+    }
+    check_failure(
+        "mcp-browse",
+        &[hidden, ("@mcp-confirm", notice, "Saved.")],
+        "a write banner appeared; the suite must never change anything",
+    );
+}
+
+#[test]
 fn empty_catalogue_filters_and_clears_without_installing() {
     let initial = scripts4b::fixture("mcp-browse-r2.txt", &[]);
     let filtered = scripts4b::fixture("mcp-browse-r3.txt", &[]);
