@@ -128,23 +128,16 @@ fn failed(detail: &str) -> ! {
 
 fn talaria_command(cwd: &Path, args: &[&str]) -> Command {
     let home = hermes_home();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    // Use the Git fixture's private home beside the checkout so recordings leave it clean.
+    let user_home = cwd.parent().expect("fixture root").join("home");
+    let mut command = crate::support::command(&user_home);
     command
         .args(args)
         .current_dir(cwd)
-        .env_clear()
-        .env("HOME", &home)
         .env("HERMES_HOME", &home)
-        .env(
-            "PATH",
-            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_owned()),
-        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command
 }
 

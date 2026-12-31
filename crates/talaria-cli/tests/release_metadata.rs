@@ -1,3 +1,5 @@
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -562,15 +564,12 @@ fn release_notes_flags_exist_in_help() {
             }
         }
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut child = support::command_without_home();
     child
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .current_dir(&root)
         .arg("--help");
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        child.env("LLVM_PROFILE_FILE", profile);
-    }
+
     let output = child.output().expect("help command failed");
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);

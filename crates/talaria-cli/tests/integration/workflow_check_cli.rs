@@ -1,15 +1,11 @@
 use clap::CommandFactory;
 use serde_json::Value;
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+use std::{fs, path::Path, process::Output};
 
 const GOOD: &str = "export const meta = { name: 'sample', description: 'A sample.' };\nconst r = await agent('say hi', { schema: { type: 'object', properties: { ok: { type: 'boolean' } } } });\nreturn r;\n";
 
 fn talaria(args: &[&str], home: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    crate::support::command(home)
         .args(args)
         .env("TALARIA_CONFIG_DIR", home.join("cfg"))
         .env("HERMES_HOME", home.join("no-hermes"))

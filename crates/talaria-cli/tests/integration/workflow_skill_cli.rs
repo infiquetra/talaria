@@ -1,7 +1,6 @@
-use std::process::Command;
 #[test]
 fn skill_names_only_real_commands_and_flags() {
-    let executable = env!("CARGO_BIN_EXE_talaria");
+    let home = tempfile::tempdir().unwrap();
     for (path, flags) in [
         (
             vec!["workflow", "roster"],
@@ -37,7 +36,7 @@ fn skill_names_only_real_commands_and_flags() {
             vec!["--profile", "--force", "--json"],
         ),
     ] {
-        let output = Command::new(executable)
+        let output = crate::support::command(home.path())
             .args(&path)
             .arg("--help")
             .output()
@@ -84,7 +83,7 @@ fn discovery_never_runs_ensure() {
         ],
         vec!["workflow", "roster", "--profile", "fixture", "--json"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        let output = crate::support::command(tmp.path())
             .args(args)
             .env("HERMES_HOME", &home)
             .env("TALARIA_CONFIG_DIR", &config)
@@ -102,7 +101,7 @@ fn json_output_golden() {
     let home = tmp.path().join("hermes");
     let config = tmp.path().join("talaria");
     std::fs::create_dir_all(home.join("profiles/fixture")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = crate::support::command(tmp.path())
         .args([
             "workflow",
             "skill",
@@ -149,7 +148,7 @@ fn install_target_does_not_wait_for_the_profile_roster() {
     let gateway = StandaloneGateway::start(&hermes);
     gateway.set_silent("profiles.list", true);
     // The home is passed as given, not canonicalised: on macOS a temp folder sits behind a link.
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = crate::support::command(tmp.path())
         .args([
             "workflow",
             "skill",
@@ -187,7 +186,7 @@ fn the_roster_warns_when_no_builtin_workflow_is_installed() {
     let config = tmp.path().join("talaria");
     std::fs::create_dir_all(home.join("profiles/fixture")).unwrap();
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_talaria"))
+        crate::support::command(tmp.path())
             .args(args)
             .env("HERMES_HOME", &home)
             .env("TALARIA_CONFIG_DIR", &config)

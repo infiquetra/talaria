@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -144,7 +144,8 @@ async fn live_detached_review_run() {
     let script = temp.path().join("review.js");
     fs::write(&script,"export const meta={name:'review',description:'live fixture'};\nreturn await agent('Reply with the single word READY.',{label:'review',model:'minimax-m3.1-flash',provider:'ollama-cloud'});\n").unwrap();
     let initial_record = temp.path().join("initial.jsonl");
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = crate::support::command(temp.path())
+        .env("HERMES_HOME", &home)
         .args([
             "workflow",
             "run",
@@ -215,7 +216,8 @@ async fn live_detached_review_run() {
     let saved: Value =
         serde_json::from_slice(&fs::read(folder.join("outcome.json")).unwrap()).unwrap();
     let replay_record = temp.path().join("replay.jsonl");
-    let replay = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let replay = crate::support::command(temp.path())
+        .env("HERMES_HOME", &home)
         .args(["workflow", "resume", "--json", "--record"])
         .arg(&replay_record)
         .arg("--runs-dir")

@@ -1,4 +1,4 @@
-//! Operator-configured real agent acceptance.
+//! Operator-configured real agent acceptance. Set TALARIA_CONFIG_DIR to the fixture folder.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -32,11 +32,14 @@ async fn live_acp_session_reaches_the_fleet() {
         }
     }
 
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        println!("LIVE_ACP_RESULT: SKIPPED (configuration home is unavailable)");
+    let Some(config_dir) = std::env::var_os("TALARIA_CONFIG_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    else {
+        println!("LIVE_ACP_RESULT: SKIPPED (set TALARIA_CONFIG_DIR to the agent fixture folder)");
         return;
     };
-    let Ok(text) = std::fs::read_to_string(home.join(".talaria/config.toml")) else {
+    let Ok(text) = std::fs::read_to_string(config_dir.join("config.toml")) else {
         println!("LIVE_ACP_RESULT: SKIPPED (no agent configuration)");
         return;
     };
@@ -51,7 +54,7 @@ async fn live_acp_session_reaches_the_fleet() {
     };
     let id = entry.id.clone();
     let fleet = FleetService::start(
-        home,
+        hermes_client::default_home(),
         hermes_contract::pinned::live_profile(),
         FleetConfig::default(),
         |_| {},

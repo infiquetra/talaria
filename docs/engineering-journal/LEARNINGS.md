@@ -14,6 +14,18 @@ against many small recordings.
 
 **Rule.** Tidying that runs at the end of every command has to be cheap when there is nothing to do, and must not wait for another one that tidies.
 
+## 2026-12-31 — A test gateway has its own home, and the client needs one too
+
+**Evidence.** With an empty parent home, `fleet_cmd::text_and_json_output` left one recording in the parent's
+`.talaria/flights` and failed the new assertion that the fixture held the recording. With the fixture home
+passed to the child, the assertion passed and the parent had no `.talaria` folder.
+
+**Mechanism.** `HERMES_HOME` locates the gateway and `TALARIA_RUNS_DIR` locates workflows. The recorder uses
+`HOME` unless another recording folder is set. A child inherits all three unless the test sets its environment.
+
+**Rule.** Start Talaria through the test helpers with a private home. For live tests, pass the gateway's
+home separately. The boundary check catches direct launches that would bypass the helpers.
+
 ## 2026-12-31 — "In no release yet" is true only on the day it is written
 
 **Evidence.** QUEUED.md said on 2026-12-30 that five functions of Hermes were in no release. They had been looked up in the newest source. The tag v1.1.2 of

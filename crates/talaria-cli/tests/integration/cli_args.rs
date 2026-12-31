@@ -1,5 +1,3 @@
-use std::process::Command;
-
 use clap::{CommandFactory, Parser};
 use talaria_app::launch::{StartMode, parse_effort};
 use talaria_cli::args::{Cli, validate_print_options};
@@ -146,16 +144,9 @@ fn flags_help_and_neutralised_errors() {
         "the resume sentence appears {copies} times beside --resume"
     );
 
-    let coverage = crate::support::coverage_profile();
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = crate::support::command_without_home()
         .arg("--bo\u{1b}[31mgus")
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .envs(
-            coverage
-                .iter()
-                .map(|profile| ("LLVM_PROFILE_FILE", profile)),
-        )
         .output()
         .expect("spawn");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -172,15 +163,9 @@ fn flags_help_and_neutralised_errors() {
     assert!(stderr.contains('\n'), "{stderr}");
 
     let long = format!("--{}", "a".repeat(80));
-    let long_output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let long_output = crate::support::command_without_home()
         .arg(&long)
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .envs(
-            coverage
-                .iter()
-                .map(|profile| ("LLVM_PROFILE_FILE", profile)),
-        )
         .output()
         .expect("spawn");
     let long_err = String::from_utf8_lossy(&long_output.stderr);

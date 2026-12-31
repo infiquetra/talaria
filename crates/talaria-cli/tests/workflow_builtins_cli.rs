@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 fn run(args: &[&str], home: &std::path::Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    support::command(home)
         .args(args)
         .env("TALARIA_CONFIG_DIR", home.join("cfg"))
         .env("HERMES_HOME", home.join("empty-hermes"))

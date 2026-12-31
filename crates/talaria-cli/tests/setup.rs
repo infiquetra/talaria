@@ -58,7 +58,7 @@ impl Fixture {
         );
         Launch::new(self.home())
             .script(&script)
-            .env("TEST_TALARIA", env!("CARGO_BIN_EXE_talaria"))
+            .env("TEST_TALARIA", crate::support::BINARY)
             .env("PATH", self.bin.to_str().unwrap())
             .env("HTTPS_PROXY", "http://127.0.0.1:1")
             .env("HTTP_PROXY", "http://127.0.0.1:1")

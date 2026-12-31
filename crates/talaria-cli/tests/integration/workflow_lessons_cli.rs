@@ -1,21 +1,12 @@
 use serde_json::Value;
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
+use std::{fs, path::Path, process::Output};
 
 fn talaria(args: &[&str], home: &Path) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home);
     command
         .args(args)
-        .env_clear()
-        .env("HOME", home)
         .env("TALARIA_CONFIG_DIR", home.join("cfg"))
         .env("HERMES_HOME", home.join("no-hermes"));
-    if let Some(profile) = crate::support::coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command.output().unwrap()
 }
 fn out(output: &Output) -> String {
@@ -252,10 +243,9 @@ fn a_listing_of_long_entries_fits_what_hermes_shows_whole() {
 fn a_relative_configuration_folder_is_refused_and_writes_nothing() {
     let t = tempfile::tempdir().unwrap();
     for config in [None, Some("relative-cfg")] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command_without_home();
         command
             .args(["workflow", "lessons", "add", "--run", "r1", "x"])
-            .env_clear()
             .env("HERMES_HOME", t.path().join("no-hermes"))
             .current_dir(t.path());
         if let Some(config) = config {

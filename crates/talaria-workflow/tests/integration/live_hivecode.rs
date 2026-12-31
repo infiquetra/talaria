@@ -30,7 +30,12 @@ fn live_roster_envelope_fixture() {
         }
     });
 
+    let home = tempfile::tempdir().expect("home");
     let output = std::process::Command::new("talaria")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HERMES_HOME", hermes_client::default_home())
         .args([
             "workflow",
             "roster",

@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,7 +27,7 @@ async fn dry_run_writes_nothing() {
     let dir = tempfile::tempdir().expect("temp");
     let script = dir.path().join("sequential.js");
     std::fs::write(&script, SEQUENTIAL).expect("script");
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = crate::support::command(dir.path())
         .args([
             "workflow",
             "compile",

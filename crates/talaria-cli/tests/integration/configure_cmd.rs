@@ -8,10 +8,9 @@ use mock_gateway::{Behavior, Fixture, StandaloneGateway, fixture_event};
 use serde_json::{Value, json};
 
 fn run(home: &Path, args: &[&str]) -> Output {
-    let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let child = crate::support::command(home)
         .args(args)
         .env("HERMES_HOME", home)
-        .env("HOME", home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -238,7 +237,7 @@ fn dry_run_args_exit_codes_and_json() {
     let temp = tempfile::tempdir().expect("temporary folder");
     let server = gateway(temp.path(), "ignored");
     server.replay_after("prompt.submit", Vec::new());
-    let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let child = crate::support::command(temp.path())
         .args([
             "--profile",
             "fixture",
@@ -248,7 +247,6 @@ fn dry_run_args_exit_codes_and_json() {
             "test",
         ])
         .env("HERMES_HOME", temp.path())
-        .env("HOME", temp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -288,7 +286,7 @@ fn dry_run_never_writes() {
         "```talaria-configure\n{\"kind\":\"proposal\",\"summary\":\"Bell\",\"changes\":[{\"op\":\"set\",\"key\":\"display.bell_on_complete\",\"value\":true}]}\n```",
     );
     server.replay_after("prompt.submit", Vec::new());
-    let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let child = crate::support::command(temp.path())
         .args([
             "--profile",
             "fixture",
@@ -298,7 +296,6 @@ fn dry_run_never_writes() {
             "turn on bell",
         ])
         .env("HERMES_HOME", temp.path())
-        .env("HOME", temp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -364,10 +361,9 @@ fn one_interrupt_ends_a_dry_run_while_the_reply_streams() {
         let server = gateway(temp.path(), "ignored");
         let delta = fixture_event(Fixture::PlainAnswer, "message.delta");
         server.replay_after("prompt.submit", vec![delta; 5_000]);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        let mut child = crate::support::command(temp.path())
             .args(["--profile", "fixture", "configure", "--dry-run", "test"])
             .env("HERMES_HOME", temp.path())
-            .env("HOME", temp.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
