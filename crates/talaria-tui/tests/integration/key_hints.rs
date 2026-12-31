@@ -172,6 +172,10 @@ const PAGES: &[(&str, &[Keys])] = &[
         "talaria-tui/src/permission_rules_view.rs",
         &[File("talaria-tui/src/permission_rules_view.rs")],
     ),
+    (
+        "talaria-tui/src/prompts/stack.rs",
+        &[File("talaria-tui/src/prompts/stack.rs")],
+    ),
     ("talaria-tui/src/put_away.rs", PICKER),
     ("talaria-tui/src/queue/preview.rs", QUEUE),
     (
