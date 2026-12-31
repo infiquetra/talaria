@@ -73,6 +73,9 @@ cargo clippy --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+Export `CARGO_TARGET_DIR` if Cargo uses a non-default build folder so nested tests find the binaries.
+Use a headless shell with isolated loopback if desktop crash reporting or port probes disturb timing or mock connections.
+
 Line coverage must reach 80% across the workspace. Generated source under
 `/generated/` is excluded; inline test code counts. The measurement and `tools/prepush.sh`
 run tests through `cargo-nextest`, so install it beside `cargo-llvm-cov`.

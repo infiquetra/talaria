@@ -29,6 +29,17 @@ so the app read the user's settings and created the folder under the process hom
 **Rule.** Start Talaria through the test helpers with a private home. Pass the same choice in `RunSetup` when
 driving the app loop in-process. The gateway home is a separate input in both cases.
 
+## 2026-12-31 — A mock gateway can hear from other programs on the machine
+
+**Evidence.** A remote page test counted two connections for one session ticket. Tracing the mock showed
+the expected `GET /api/ws` followed by a separate `GET /` from a Go HTTP client. The mock counts an
+unrecognised request as a WebSocket connection. The same tests passed with a private loopback interface.
+On Ubuntu, a separate workflow fixture that exits on a signal took over a second to exit with the desktop
+bus available. Without the bus it exited in under a third of a second with the same signal.
+
+**Rule.** Run these tests in a headless shell with a private loopback interface when the host probes
+new ports or its crash reporter delays the signal fixture. Keep the timing and connection assertions.
+
 ## 2026-12-31 — "In no release yet" is true only on the day it is written
 
 **Evidence.** QUEUED.md said on 2026-12-30 that five functions of Hermes were in no release. They had been looked up in the newest source. The tag v1.1.2 of

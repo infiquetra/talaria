@@ -239,7 +239,7 @@ fn talaria_launch_violations(root: &Path) -> Vec<String> {
         }
         for constructor in ["Command::new(", "CommandBuilder::new("] {
             for call in compact.split(constructor).skip(1) {
-                let program = call.split(')').next().unwrap();
+                let program = call.split(')').next().unwrap().trim_end_matches(',');
                 if matches!(program, r#""talaria""# | "BINARY") || program.ends_with("::BINARY") {
                     found.push(format!("{relative}: {constructor}{program})"));
                 }
@@ -257,7 +257,7 @@ fn talaria_tests_use_the_isolated_launch_helpers() {
         "crates/x/tests/t.rs",
         r#"
         std::process::Command::new(
-            "talaria"
+            "talaria",
         ).output();
         Command::new(env!("CARGO_BIN_EXE_talaria")).spawn();
         Command::new(crate::support::BINARY).status();
