@@ -2,6 +2,34 @@
 
 > Terminal history for shipped, rejected, and superseded journal items.
 
+## Outcomes of 2026-12-31
+
+### Platform checks for 1.0
+
+The operator's [Linux run](LEARNINGS.md#2026-12-24--interactive-linux-run-of-a-shipped-talaria-binary) and
+[inline Zellij run](LEARNINGS.md#2026-12-24--talaria-inside-zellij) are recorded, along with the decision to
+[keep Apple notarisation deferred](DECISIONS.md#whether-to-notarize-the-macos-archives) (#615).
+Trying the workspace in a personal Zellij layout remains in the queue.
+
+### Hermes v1.1.2
+
+- The [contract](../../crates/hermes-contract/PINNED) was generated from v1.1.2 (#1264). The tested floor remains
+  v0.23.0. Talaria accepts newer gateways and warns when a gateway predates the tested floor.
+- Live and waiting approvals now show the [change to a file](LEARNINGS.md#2026-12-31--a-file-approval-can-carry-two-different-excerpts).
+  Press `d` to expand it. Both views identify an omitted middle (#1265).
+- The Learned tab of `/memory-settings` shows pending writes for the selected profile. A
+  [bulk decision](LEARNINGS.md#2026-12-31--a-bulk-memory-review-can-succeed-after-another-reviewer-took-an-entry)
+  covers only the entries shown to the person (#1267).
+- An attached session and `/fleet` use the [start of the running turn](LEARNINGS.md#2026-12-31--a-turn-can-start-before-the-first-frame)
+  when Hermes supplies it (#1268).
+
+### Tests on a developer's machine
+
+- Command tests use [private client homes](LEARNINGS.md#2026-12-31--a-test-gateway-has-its-own-home-and-the-client-needs-one-too)
+  so their recordings and drafts stay out of the developer's home (#1269).
+- The release test checks all 40 hexadecimal digits of an action revision with mawk, gawk and macOS awk.
+  It reports [an awk error](LEARNINGS.md#2026-12-31--an-awk-error-looked-like-an-unpinned-action) separately from an invalid pin (#1270).
+
 ## Outcomes of 2026-12-30
 
 ### A prompt that Hermes loses in the moment of a stop
