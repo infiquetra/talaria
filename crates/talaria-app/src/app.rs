@@ -18295,6 +18295,7 @@ fn opened_session(
         opened.carry_background_from(&old);
         opened.state.carry_times_from(&old.state);
     }
+    state.anchor_turn(&mut opened.state);
     update_replayed_prompts(
         &mut state.replayed_prompts,
         &opened.session_id,
@@ -25857,10 +25858,14 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
         }
     }
     if state.fleet.is_none() {
-        let now = state
-            .fleet_snapshot
-            .as_ref()
-            .map_or(0.0, |snapshot| snapshot.as_of);
+        let now = if state.fleet_clock > 0.0 {
+            state.fleet_clock + state.now_ms as f64 / 1_000.0
+        } else {
+            state
+                .fleet_snapshot
+                .as_ref()
+                .map_or(0.0, |snapshot| snapshot.as_of)
+        };
         state.fleet = Some(FleetViewState::new(fleet_foreground_key(state), now));
         fleet_steer::opened(state);
         fleet_costs::restart(state);
@@ -27683,6 +27688,17 @@ async fn run_inner<S: Screen>(
         let cron_deadline = state.cron.deadline;
         let deadline = earliest_of([deadline, cron_deadline]);
         let other_deadline = deadline;
+        // Quiet gateways leave the row data unchanged. Schedule the next age change directly.
+        let fleet_due = state
+            .fleet
+            .as_ref()
+            .filter(|_| state.fleet_clock > 0.0)
+            .and_then(|view| {
+                let at = view.next_working_age()?;
+                let due_ms = ((at - state.fleet_clock) * 1_000.0).ceil() as u64;
+                executor.started.checked_add(Duration::from_millis(due_ms))
+            });
+        let deadline = earliest_of([deadline, fleet_due]);
         let deadline = earliest_of([deadline, workflow_due]);
         let deadline = earliest_of([deadline, queue_due]);
         let deadline = earliest_of([deadline, notice_due]);
@@ -27739,7 +27755,7 @@ async fn run_inner<S: Screen>(
                 screen.on_tick(now);
                 state.now_ms = executor.now_ms();
                 state.keys_waiting = !inputs.is_empty();
-                if voice_due.is_some_and(|due| due <= now) || interrupt_due.is_some_and(|due| due <= now) || side_due.is_some_and(|due| due <= now) || background_due.is_some_and(|due| due <= now) || notice_due.is_some_and(|due| due <= now) || workflow_due.is_some_and(|due| due <= now) || queue_due.is_some_and(|due| due <= now) || state.configure_tick_at.is_some_and(|due| due <= now) {
+                if fleet_due.is_some_and(|due| due <= now) || voice_due.is_some_and(|due| due <= now) || interrupt_due.is_some_and(|due| due <= now) || side_due.is_some_and(|due| due <= now) || background_due.is_some_and(|due| due <= now) || notice_due.is_some_and(|due| due <= now) || workflow_due.is_some_and(|due| due <= now) || queue_due.is_some_and(|due| due <= now) || state.configure_tick_at.is_some_and(|due| due <= now) {
                     let now_ms = executor.now_ms();
                     redraw |= apply(&mut state, AppMessage::Tick { now_ms }, screen, &executor);
                 }

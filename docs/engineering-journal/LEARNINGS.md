@@ -173,6 +173,29 @@ provider that has its key, whatever that one can do.
 
 **Generalizable rule.** After a write, compare what Hermes uses with every part of what the person chose, not only with the part that was sent.
 
+## 2026-12-31 — A turn can start before the first frame
+
+**Evidence.** Hermes v1.1.2 `tui_gateway/server.py` reads `turn_started_at` in epoch seconds from
+the in-flight turn. `session_registry.py` includes it in the snapshot and the active list. The list's
+`started_at` belongs to the session. A fleet test saw 102 seconds where Hermes had sent 42.25.
+
+**Mechanism.** A turn can predate the entire application clock. Subtracting its age from the
+application's elapsed time would lose the part before launch. The working row and receipt now
+use the age at first observation plus the time measured since. A reconnect to the same running
+generation keeps that observation. A future start or one over a year old falls back to local timing
+so a clock error or a placeholder near 1970 cannot produce millions of minutes.
+
+**Rule.** Pair the reported start with both clocks once and carry that reading only for the same turn.
+
+**Fleet verification.** In a live run the fleet opened at 24 seconds still showed `now` at 1m 03s.
+A fresh attachment at 1m 05s showed `1m`. A new snapshot updates the rows, but only a tick advances
+the overlay clock. A quiet gateway may never change the rows. The app now advances a cached
+snapshot's clock when opening the fleet and schedules the next change of a visible working age.
+In the retest the turn began at 08:45:49 UTC. The client attached at 17 seconds and the untouched
+fleet changed to `1m` at 08:46:49 UTC. A fresh attachment at 1m 05s showed the same age in the fleet.
+
+**Rule.** A label that changes with time needs a deadline even when its source sends no updates.
+
 ## 2026-12-30 — A capital from `to_uppercase` in a label names another key
 
 **Evidence.** `KeyChord::label` made `X` of the chord `x`, and `KeyChord::parse("X")` is Shift+X. About a hundred default keys had such a

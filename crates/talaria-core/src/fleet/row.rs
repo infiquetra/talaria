@@ -266,6 +266,8 @@ pub struct LiveItem {
     pub status: LiveStatus,
     /// Seconds since 1970.
     pub last_active: Option<f64>,
+    /// When the running turn began, in seconds since 1970.
+    pub turn_started_at: Option<f64>,
     /// Message count.
     pub message_count: u64,
     /// Model. An empty string and JSON null are both absent.
@@ -285,6 +287,7 @@ impl LiveItem {
             session_id: session_id.to_string(),
             status: LiveStatus::parse(item.get("status")?.as_str()?),
             last_active: optional_number(item, "last_active")?,
+            turn_started_at: item["turn_started_at"].as_f64(),
             message_count: count_field(item, "message_count")?,
             model: optional_text(item, "model")?,
             title: text_field(item, "title")?,

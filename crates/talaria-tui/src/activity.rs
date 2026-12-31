@@ -16,6 +16,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_app::app::SessionOperation;
 use talaria_core::session::state::TurnStep;
+use talaria_core::session::{SessionState, TurnState};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::history::{grapheme_width, sanitize};
@@ -358,7 +359,9 @@ pub fn step_label(step: &TurnStep) -> Cow<'_, str> {
 /// only while the row is on screen.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActivityClock {
-    started: Option<(u64, Instant)>,
+    started: Option<u64>,
+    /// Elapsed time at the latest draw, including time before this window joined the turn.
+    frame: Option<(u64, Instant)>,
     shown_at: Option<Instant>,
     /// The latest session event's marker and when it was first seen, while a turn runs.
     last_event: Option<(u64, u64)>,
@@ -372,13 +375,42 @@ impl ActivityClock {
 
     /// Note whether the turn runs at `now_ms`; while it runs, how long it has run.
     pub fn turn(&mut self, running: bool, now_ms: u64, now: Instant) -> Option<u64> {
+        self.turn_at(running, now_ms, now, None)
+    }
+
+    /// Use the session's clock if it knows the start. Otherwise count from the first frame.
+    pub fn session(
+        &mut self,
+        state: Option<&SessionState>,
+        now_ms: u64,
+        now: Instant,
+    ) -> Option<u64> {
+        let running = state.is_some_and(|state| *state.turn() == TurnState::Running);
+        self.turn_at(
+            running,
+            now_ms,
+            now,
+            state.and_then(|state| state.turn_elapsed_ms(now_ms)),
+        )
+    }
+
+    fn turn_at(
+        &mut self,
+        running: bool,
+        now_ms: u64,
+        now: Instant,
+        elapsed: Option<u64>,
+    ) -> Option<u64> {
         if !running {
             self.started = None;
+            self.frame = None;
             self.last_event = None;
             return None;
         }
-        let (since_ms, _) = *self.started.get_or_insert((now_ms, now));
-        Some(now_ms.saturating_sub(since_ms))
+        let since_ms = *self.started.get_or_insert(now_ms);
+        let elapsed = elapsed.unwrap_or_else(|| now_ms.saturating_sub(since_ms));
+        self.frame = Some((elapsed, now));
+        Some(elapsed)
     }
 
     /// How long no session event has arrived while the turn runs, at `now_ms`.
@@ -387,7 +419,7 @@ impl ActivityClock {
     /// count of applied events. A new turn counts from its first frame. Call it after
     /// [`Self::turn`] in each frame.
     pub fn quiet(&mut self, marker: u64, now_ms: u64) -> Option<u64> {
-        self.started?;
+        self.frame?;
         let (seen, since) = self.last_event.get_or_insert((marker, now_ms));
         if *seen != marker {
             *seen = marker;
@@ -406,12 +438,13 @@ impl ActivityClock {
     /// turn runs.
     pub fn next_wake(&self, motion: Motion, now: Instant) -> Option<Instant> {
         let shown_at = self.shown_at?;
-        let (_, start) = self.started?;
+        let (elapsed, drawn) = self.frame?;
         match motion {
             Motion::Full => Some(shown_at + Duration::from_millis(FRAME_MS)),
             Motion::Reduced => {
-                let seconds = now.saturating_duration_since(start).as_secs() + 1;
-                Some(start + Duration::from_secs(seconds))
+                let elapsed =
+                    Duration::from_millis(elapsed % 1_000) + now.saturating_duration_since(drawn);
+                Some(now + Duration::from_nanos(1_000_000_000 - u64::from(elapsed.subsec_nanos())))
             }
         }
     }

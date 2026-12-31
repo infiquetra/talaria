@@ -717,6 +717,7 @@ fn an_archived_session_that_stays_open_is_in_no_row_until_it_works() {
             session_id: "one".into(),
             status,
             last_active: Some(NOW),
+            turn_started_at: None,
             message_count: 2,
             model: None,
             title: String::new(),

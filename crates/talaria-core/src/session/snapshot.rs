@@ -56,6 +56,7 @@ pub(crate) fn with_page(
         .unwrap_or(false);
     state.resumed_running = snapshot.running;
     state.turn = if snapshot.running {
+        state.turn_clock.started_at = snapshot.turn_started_at.or(snapshot.info.turn_started_at);
         TurnState::Running
     } else {
         TurnState::Idle

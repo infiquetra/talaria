@@ -464,9 +464,11 @@ turn starts with `interrupted` in place of the check mark, even if the
 reply never started. Failed turns keep their failure card. Reopening a
 session adds no receipts to past turns.
 
-The elapsed time runs from the live start to the end of the turn. A turn
-under one second shows `<1s`. If you attach partway through, Talaria omits
-the duration. Talaria counts only the calls Hermes reports as finished,
+The working row and the receipt count from the start of the turn. If you
+attach partway through, Talaria uses the start Hermes reports. The clock
+keeps going through a reconnect. When Hermes gives no usable start, the
+working row counts from the first draw and the receipt leaves the duration
+out. A turn under one second shows `<1s`. Talaria counts only the calls Hermes reports as finished,
 including failed calls. File counts come from successful edits with inline diffs.
 Repeated edits count a file once and add up the changed lines from each
 edit. `partial` means Hermes shortened a diff.

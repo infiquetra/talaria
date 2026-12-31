@@ -2,7 +2,6 @@
 
 use super::{ConfigureBackends, wire};
 use hermes_client::{CallError, CallOptions, Client, ServerRequest};
-use hermes_contract::schemas::CanonicalSnapshot;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 use talaria_core::{
@@ -121,7 +120,7 @@ impl<B: ConfigureBackends> ConfigureService<B> {
                 .call("session.create", wire::create_params(&spec), 30)
                 .await
             {
-                Ok(value) => match serde_json::from_value::<CanonicalSnapshot>(value) {
+                Ok(value) => match crate::sessions::decode_snapshot(value) {
                     Ok(snapshot) => {
                         let closing = {
                             let mut handles = self

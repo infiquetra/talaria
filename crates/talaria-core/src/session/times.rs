@@ -11,6 +11,27 @@ use super::{Cell, CellId, SessionState, TurnState};
 /// No stored time lies after the year 2099.
 const LATEST_MS: i64 = 4_102_444_800_000;
 
+/// A year bounds the reading so an epoch placeholder cannot become millions of minutes.
+pub(crate) fn turn_start(start: Option<f64>, now: f64) -> Option<f64> {
+    start.filter(|&start| start > 0.0 && start <= now && now - start <= 365.0 * 86_400.0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct TurnClock {
+    pub(crate) started_at: Option<f64>,
+    /// Elapsed milliseconds at the first observation, and when that observation arrived.
+    anchor: Option<(u64, u64)>,
+}
+
+impl TurnClock {
+    pub(super) fn live(now_ms: Option<u64>) -> Self {
+        Self {
+            started_at: None,
+            anchor: now_ms.map(|now| (0, now)),
+        }
+    }
+}
+
 /// The most messages of one session that are compared with each other after it was read again.
 const MOST_COMPARED: usize = 4_000;
 
@@ -82,6 +103,13 @@ impl MessageTimes {
         self.clock = now_ms.map_or(Clock::Unknown, Clock::Live);
     }
 
+    pub(super) fn live_ms(&self) -> Option<i64> {
+        match self.clock {
+            Clock::Live(at) => Some(at),
+            _ => None,
+        }
+    }
+
     /// The event is over. A time never serves a later one.
     pub(super) fn over(&mut self) {
         self.clock = Clock::Unknown;
@@ -130,6 +158,23 @@ impl MessageTimes {
 }
 
 impl SessionState {
+    /// Pair the gateway's start with the application's clocks when the snapshot arrives.
+    pub fn anchor_turn(&mut self, now_ms: u64, wall_s: f64) {
+        let clock = &mut self.turn_clock;
+        clock.started_at = turn_start(clock.started_at, wall_s);
+        if clock.anchor.is_none()
+            && let Some(start) = clock.started_at
+        {
+            clock.anchor = Some((((wall_s - start) * 1_000.0).round() as u64, now_ms));
+        }
+    }
+
+    /// The working row and the receipt use the same clock, even after a reconnect.
+    pub fn turn_elapsed_ms(&self, now_ms: u64) -> Option<u64> {
+        let (elapsed, observed) = self.turn_clock.anchor?;
+        Some(elapsed.saturating_add(now_ms.checked_sub(observed)?))
+    }
+
     /// When each prompt and each reply was said.
     #[must_use]
     pub fn times(&self) -> &MessageTimes {
@@ -157,6 +202,14 @@ impl SessionState {
                 && self.stored_session_id == old.stored_session_id);
         if !is_same {
             return;
+        }
+        if self.turn == TurnState::Running
+            && old.turn == TurnState::Running
+            && self.execution_generation.is_some()
+            && self.execution_generation == old.execution_generation
+        {
+            self.turn_clock.anchor = old.turn_clock.anchor;
+            self.turn_clock.started_at = old.turn_clock.started_at.or(self.turn_clock.started_at);
         }
         let before = messages(old);
         let after = messages(self);

@@ -322,6 +322,8 @@ struct RowEntry {
     view: Option<SubscribedView>,
     /// The held view's turn was running, so a finished view is a finished turn.
     view_running: bool,
+    /// A request can temporarily replace the working row with its own waiting time.
+    turn_started_at: Option<f64>,
     /// Consecutive successful rosters that left the row out.
     misses: u8,
     /// The latest roster's `running` flag.
@@ -362,6 +364,7 @@ impl RowEntry {
             probe: None,
             view: None,
             view_running: false,
+            turn_started_at: None,
             misses: 0,
             roster_running: false,
             cost: CostMemo::default(),
@@ -841,6 +844,9 @@ fn set_state(entry: &mut RowEntry, state: RowState, at: f64) {
     } else {
         state
     };
+    if !running(state) {
+        entry.turn_started_at = None;
+    }
     if entry.row.state == state {
         return;
     }
@@ -848,7 +854,35 @@ fn set_state(entry: &mut RowEntry, state: RowState, at: f64) {
         entry.row.outcome = None;
     }
     entry.row.state = state;
-    entry.row.state_since = at;
+    entry.row.state_since = if state == RowState::Working {
+        entry.turn_started_at.unwrap_or(at)
+    } else {
+        at
+    };
+}
+
+/// A later poll can supply a missing start or report a new turn between polls.
+fn note_turn_start(entry: &mut RowEntry, start: Option<f64>, at: f64) {
+    if let Some(start) = crate::session::turn_start(start, at) {
+        entry.turn_started_at = Some(start);
+        if entry.row.state == RowState::Working {
+            entry.row.state_since = start;
+        }
+    }
+}
+
+fn note_polled_start(entry: &mut RowEntry, start: Option<f64>, at: f64) {
+    // The owner is authoritative. A poll can fill in a missing clock for a running view.
+    if entry.view.is_some() && (!entry.view_running || entry.turn_started_at.is_some()) {
+        return;
+    }
+    if entry.latest == Some(LiveStatus::Idle) {
+        if entry.view.is_none() {
+            entry.turn_started_at = None;
+        }
+    } else {
+        note_turn_start(entry, start, at);
+    }
 }
 
 /// Done or failed while an unacknowledged outcome is held, else idle.
@@ -1397,6 +1431,7 @@ fn on_roster(
                         probe_first_sight(entry, item.message_count, next_probe_id, effects);
                     }
                     seed_idle_since(entry, true, item.last_active, at);
+                    note_polled_start(entry, item.turn_started_at, at);
                 }
             } else if was_unlisted
                 && entry.view.is_none()
@@ -1627,6 +1662,7 @@ fn on_liveness(
                 probe_first_sight(entry, item.message_count, next_probe_id, effects);
             }
             seed_idle_since(entry, first_sight, item.last_active, at);
+            note_polled_start(entry, item.turn_started_at, at);
         });
     }
     if unmatched > 0
@@ -2102,14 +2138,13 @@ fn on_subscribed(
                 entry.view_running = true;
                 if has_items {
                     set_state(entry, RowState::NeedsYou, at);
-                } else if entry.row.state != RowState::Working {
+                } else {
                     set_state(entry, RowState::Working, at);
-                    if let Some(started) = started_at {
-                        entry.row.state_since = *started;
-                    }
                 }
+                note_turn_start(entry, *started_at, at);
             }
             SubscribedTurn::Finished(outcome) => {
+                entry.turn_started_at = None;
                 entry.view_running = false;
                 if was_running && !foreground {
                     entry.row.outcome = Some(*outcome);
@@ -2123,6 +2158,7 @@ fn on_subscribed(
                 set_state(entry, state, at);
             }
             SubscribedTurn::Idle => {
+                entry.turn_started_at = None;
                 entry.view_running = false;
                 let state = if has_items {
                     RowState::NeedsYou

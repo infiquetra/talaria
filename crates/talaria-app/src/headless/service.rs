@@ -8,7 +8,6 @@ use hermes_client::liveness::{Link, LinkEvent, LinkState};
 use hermes_client::replay::ReplayGap;
 use hermes_client::rpc::{CallError, CallOptions};
 use hermes_client::{Client, Inbound, Responder};
-use hermes_contract::schemas::CanonicalSnapshot;
 use serde_json::Value;
 use talaria_workflow::hermes::{brief, correction_message, validate_output};
 use talaria_workflow::tokens::{Reading, Tokens};
@@ -382,7 +381,7 @@ async fn refresh(client: &Client, mut opened: OpenedSession, limit: Duration) ->
         )
         .await;
     let snapshot = match reply {
-        Ok(raw) => match serde_json::from_value::<CanonicalSnapshot>(raw.clone()) {
+        Ok(raw) => match crate::sessions::decode_snapshot(raw.clone()) {
             Ok(snapshot) if snapshot.session_id == opened.session_id => {
                 opened = OpenedSession::from_snapshot(snapshot);
                 Ok(raw)

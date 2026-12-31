@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::detail::{last_active_age, quiet_mark, row_detail, title_or_untitled};
 use crate::command_notice::CommandNotice;
-use crate::directory::rows::{RowKey, format_age};
+use crate::directory::rows::{RowKey, format_age, next_age_change};
 use crate::fleet::{
     FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ParkedAnswer, ParkedCall, ProfileStatus,
     RowState, RunRow,
@@ -737,6 +737,16 @@ impl FleetViewState {
     #[must_use]
     pub fn now(&self) -> f64 {
         self.now
+    }
+
+    /// When a visible working row's age will next change, even with no new gateway events.
+    pub fn next_working_age(&self) -> Option<f64> {
+        self.visible()
+            .into_iter()
+            .filter(|group| group.state == RowState::Working)
+            .flat_map(|group| group.rows)
+            .filter_map(|(row, _)| next_age_change(row.state_since, self.now))
+            .min_by(f64::total_cmp)
     }
 
     /// Whether a snapshot has arrived yet.
