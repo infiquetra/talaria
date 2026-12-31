@@ -62,6 +62,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+Use fresh request and submission IDs for each independent live test run. Reuse them only to retry
+the same operation because Hermes remembers finished turns.
+
 When a file first shows a letter shortcut, register its key handler in `PAGES` in
 `crates/talaria-tui/tests/integration/key_hints.rs` and run the `key_hints` tests.
 

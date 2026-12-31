@@ -288,6 +288,19 @@ version of the page said "h1 needs your approval" above a message of "two".
 
 **Rule.** Take the name of a member from the list of members by its id, everywhere. Use the name in an event only for somebody who has left.
 
+## 2026-12-31 — A second live check can ask for a turn that has already finished
+
+**Evidence.** The remote release check passed once on stock Hermes v1.1.2. On the same
+gateway the next handshake succeeded, but no first token arrived in 120 seconds. The gateway
+still had just one completed admission for the fixed submission ID. With fresh identifiers
+two more runs on that gateway both streamed and completed. The gateway then had three distinct
+completed admissions.
+
+**Mechanism.** Repeating the session request and submission IDs asks Hermes to recognise a
+retry. The test was waiting for a new stream even though its turn had already finished.
+
+**Rule.** Give each independent run fresh IDs. Keep them stable for retries within that run.
+
 ## 2026-12-31 — A host name and a box hid two answers from the release check
 
 **Evidence.** The phase 2b rehearsal showed `@local · profile fixture` before the model and
