@@ -2,6 +2,25 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — Every command pays for all recordings that are kept
+
+**Evidence.** On 2026-12-30 five tests of `talaria fleet list` ran into their limit of 30 seconds, in a home with about 4,800 recordings and right after a
+restart of the machine. One command that ends there took 3.3 seconds with cold files and 0.2 seconds with warm ones. With
+`~/.talaria/flights/.ring.lock` held by hand for 8 seconds, `fleet list` took 8.9. A second run of all tests passed.
+
+**Mechanism.** At its end each command calls `cleanup` of `flight-recorder` v0.1.0. It takes that lock and waits for it, then opens every
+recording to add up what is stored. Commands that end together stand in a line. The size limit of 512 MB and the 14 days don't help
+against many small recordings.
+
+**Rule.** Tidying that runs at the end of every command has to be cheap when there is nothing to do, and must not wait for another one that tidies.
+
+## 2026-12-31 — "In no release yet" is true only on the day it is written
+
+**Evidence.** QUEUED.md said on 2026-12-30 that five functions of Hermes were in no release. They had been looked up in the newest source. The tag v1.1.2 of
+2026-12-28 had three of them already. The tags had not been looked at.
+
+**Rule.** When the queue is compared with Hermes, read the list of stable releases first, then the newest one, then its source of today.
+
 ## 2026-12-30 — A test that reads the real clock twice fails when a second passes in between
 
 **Evidence.** `what_is_replayed_has_no_time_of_its_own` failed once on `main` on a Mac: `left: ("ask", Some(9))`, `right: ("ask", Some(10))`. Its

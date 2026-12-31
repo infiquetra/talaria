@@ -73,7 +73,7 @@ nowhere and does not choose the models of image tools.
 
 In [`/rooms`](../terminal-ui.md#write-in-a-room) a line says who will answer before a message goes out, and a message is there exactly once, also after a lost answer or a
 killed gateway. The members can be stopped, and a paused discussion goes on. Retry, discard and approvals in the room are
-[still open](QUEUED.md#hermes-group-chats).
+[still open](QUEUED.md#retry-discard-and-approvals-in-a-group-chat-the-rest-of-885).
 
 ### Read the group chats of Hermes (the first part of `#885`)
 
@@ -304,7 +304,7 @@ Hermes does not say about an update [waits for it](QUEUED.md#i-099-what-hermes-d
 
 `s` in the Skill hub narrows a search to a source that Hermes lists. Hermes has no list of providers, so there is no choice of
 them. A next page and the reason of a short list
-[wait for Hermes](QUEUED.md#i-082-and-i-084-a-next-page-of-a-hub-search-and-why-a-list-is-short).
+[wait for Hermes](QUEUED.md#i-082-a-next-page-of-a-hub-search).
 
 ### Two skills with one name, and the reason of a refused hub skill
 
