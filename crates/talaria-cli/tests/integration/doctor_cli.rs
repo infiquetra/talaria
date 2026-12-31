@@ -1,7 +1,7 @@
 use std::{
     fs,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Output, Stdio},
 };
 use talaria_core::doctor::{Check, CheckId, Report, RestartOutcome, Severity, exit_code};
 
@@ -36,10 +36,9 @@ fn invoke(home: &Path, fake_bin: &Path, marker: &Path, args: &[&str]) -> Output 
     if let Some(original) = std::env::var_os("PATH") {
         paths.extend(std::env::split_paths(&original));
     }
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    crate::support::command(home)
         .arg("doctor")
         .args(args)
-        .env("HOME", home)
         .env("TALARIA_FLIGHT_DIR", home.join("flights"))
         .env("HERMES_HOME", home)
         .env("PATH", std::env::join_paths(paths).expect("path list"))

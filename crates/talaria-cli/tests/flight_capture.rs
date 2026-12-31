@@ -3,7 +3,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::time::Duration;
 
 use capabilities_fixture::mock_gateway::{
@@ -227,7 +227,7 @@ fn remote_interactive_start_saves_settings_even_with_capture_disabled() {
             .script(&format!(
                 "unset HERMES_HOME; exec \"$TEST_TALARIA\" --no-flight {args}"
             ))
-            .env("TEST_TALARIA", env!("CARGO_BIN_EXE_talaria"))
+            .env("TEST_TALARIA", crate::support::BINARY)
             .spawn();
         assert_eq!(terminal.wait_exit(WAIT).code, Some(1));
         terminal.settle();
@@ -288,7 +288,7 @@ fn first_run_setup_uses_selected_gateway_and_original_privacy_settings() {
     let mut terminal = support::Launch::new(home.path())
         .size(40, 180)
         .script("unset HERMES_HOME; exec \"$TEST_TALARIA\"")
-        .env("TEST_TALARIA", env!("CARGO_BIN_EXE_talaria"))
+        .env("TEST_TALARIA", crate::support::BINARY)
         .env("PATH", home.path().to_str().unwrap())
         .env(
             "TALARIA_FLIGHT_DIR",
@@ -727,9 +727,8 @@ fn panic_hook_restores_terminal_before_flushing_pinned_flight_within_250ms() {
 }
 
 fn invoke(home: &Path, root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    support::command(home)
         .args(args)
-        .env("HOME", home)
         .env("HERMES_HOME", home)
         .env("TALARIA_FLIGHT_DIR", root)
         .env_remove("TALARIA_PARENT_FLIGHT_ID")
@@ -749,9 +748,8 @@ fn background_invocation_records_its_parent_and_respects_cast_configuration() {
     )
     .unwrap();
     let parent = "1234567890abcdef1234567890abcdef";
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let output = support::command(temp.path())
         .args(["--bg", "--no-ensure", "background test"])
-        .env("HOME", temp.path())
         .env("HERMES_HOME", temp.path().join("hermes"))
         .env("TALARIA_FLIGHT_DIR", &root)
         .env("TALARIA_PARENT_FLIGHT_ID", parent)

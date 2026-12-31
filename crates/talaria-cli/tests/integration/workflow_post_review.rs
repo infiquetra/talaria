@@ -127,23 +127,17 @@ exit 0
 
     fn command(&self, extra: &[&str]) -> Command {
         let root = self.run.temp.path().canonicalize().unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command(&root.join("home"));
         command
             .args(["workflow", "post-review", RUN, "--runs-dir"])
             .arg(self.run.dir.parent().unwrap())
             .args(extra)
             .current_dir(&root)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", root.join("home"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             // Another repository than the one of the run.
             .env("GH_REPO", "stranger/else")
             .env("TALARIA_GH_BIN", self.gh.join("gh"));
-        if let Some(profile) = crate::support::coverage_profile() {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
         command
     }
 

@@ -1605,6 +1605,7 @@ pub struct AppState {
     pub(crate) folder: SessionFolder,
     /// The home folder `~` stands for in `/cd` (#237).
     pub home: Option<PathBuf>,
+    talaria_home: Option<PathBuf>,
     /// How the `/cd` refusal names the interrupt key (#237).
     pub interrupt_label: Option<String>,
     /// How workflow run notices name the key that opens the run.
@@ -2022,6 +2023,7 @@ impl AppState {
             cd_ledger,
             folder: SessionFolder::default(),
             home: None,
+            talaria_home: None,
             interrupt_label: None,
             workflow_key_label: None,
             transcript_key_label: Some(DEFAULT_TRANSCRIPT_LABEL.into()),
@@ -9844,7 +9846,11 @@ fn local_effect(
     if action == LocalAction::Hosts {
         return if argument.trim().is_empty() {
             vec![
-                AppEffect::Hosts(state.hosts.open(state.home.clone())),
+                AppEffect::Hosts(
+                    state
+                        .hosts
+                        .open(state.home.clone(), state.talaria_home.clone()),
+                ),
                 AppEffect::Redraw,
             ]
         } else {
@@ -12200,7 +12206,7 @@ fn plan_owner(state: &AppState) -> Option<RowKey> {
 impl AppState {
     pub(crate) fn setup_test_planner(&mut self, home: &Path) -> std::io::Result<()> {
         self.planner.setup(home)?;
-        self.charters.setup(home)
+        self.charters.setup(home, &home.join("runs"))
     }
 }
 
@@ -12209,10 +12215,11 @@ fn setup_drafts(
     planner: &mut crate::hivecode_plan::Planner,
     charters: &mut crate::swarm_charter::Charters,
     home: &Path,
+    runs: &Path,
 ) -> Result<(), String> {
     planner
         .setup(home)
-        .and_then(|()| charters.setup(home))
+        .and_then(|()| charters.setup(home, runs))
         .map_err(|error| format!("Cannot open the drafts folder: {error}"))
 }
 
@@ -20897,6 +20904,8 @@ pub struct Outcome {
 pub struct RunSetup {
     /// The Hermes home.
     pub home: PathBuf,
+    /// An explicit user home for an embedded client. Otherwise use the process settings.
+    pub user_home: Option<PathBuf>,
     pub launch_id: String,
     /// The connection the `--resume` list opened, reused here.
     pub preopened: Option<OpenConnection>,
@@ -22920,12 +22929,20 @@ fn apply<S: Screen>(
                 effects,
             } => {
                 let local = state.local_hermes();
+                let user_home = state.home.clone();
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     use talaria_core::model_roles::RolesInput;
                     let service = match service {
                         Some(service) => Some(service),
-                        None => crate::model_roles::service_through(&local, profile.clone()).await,
+                        None => {
+                            crate::model_roles::service_through(
+                                &local,
+                                profile.clone(),
+                                user_home.as_deref(),
+                            )
+                            .await
+                        }
                     };
                     for effect in effects {
                         let sender = sender.clone();
@@ -23046,13 +23063,11 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::HivecodeScan { since_ms } => {
+                let runs = state.workflow_runs_dir.clone();
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
                     let rows = tokio::task::spawn_blocking(move || {
-                        talaria_workflow::runner::discover_runs_since(
-                            &talaria_workflow::runner::runs_dir(None),
-                            since_ms,
-                        )
+                        talaria_workflow::runner::discover_runs_since(&runs, since_ms)
                     })
                     .await
                     .unwrap_or_default();
@@ -23060,12 +23075,13 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::WorkflowDiscover => {
+                let runs = state.workflow_runs_dir.clone();
                 let sender = executor.sender.clone();
                 let epoch = state.profiles_host_epoch;
                 let read_local_cache = !state.remote_gateway;
                 tokio::spawn(async move {
                     if let Ok(picker) = tokio::task::spawn_blocking(move || {
-                        crate::workflow_progress::load_picker(read_local_cache)
+                        crate::workflow_progress::load_picker(&runs, read_local_cache)
                     })
                     .await
                     {
@@ -24379,7 +24395,7 @@ fn apply<S: Screen>(
                     });
                 }
                 crate::hivecode::Action::CheckSetup { session, profile } => {
-                    let Some(talaria_home) = talaria_workflow::staffing::talaria_home() else {
+                    let Some(talaria_home) = state.talaria_home.clone() else {
                         continue;
                     };
                     let hermes_home = hermes_client::default_home();
@@ -24413,16 +24429,16 @@ fn apply<S: Screen>(
                         crate::hivecode::Action::InstallSkill { profile, .. } => (profile, false),
                         _ => continue,
                     };
+                    let talaria_home = state.talaria_home.clone();
                     executor.send_later(async move {
                         let result = async {
                             let (target, warnings) =
                                 talaria_workflow::skill::resolve_target(&profile).await?;
-                            let home =
-                                talaria_workflow::staffing::talaria_home().ok_or_else(|| {
-                                    talaria_workflow::skill::SkillError::Template(
-                                        "no home folder for Talaria".into(),
-                                    )
-                                })?;
+                            let home = talaria_home.ok_or_else(|| {
+                                talaria_workflow::skill::SkillError::Template(
+                                    "no home folder for Talaria".into(),
+                                )
+                            })?;
                             let builtins_home = home.clone();
                             let options = talaria_workflow::skill::InstallOptions {
                                 command: crate::hivecode_files::INSTALL_COMMAND.into(),
@@ -24837,7 +24853,12 @@ fn apply<S: Screen>(
                         .hivecode_file
                         .as_ref()
                         .and_then(|file| file.path().parent())
-                    && let Err(error) = setup_drafts(&mut state.planner, &mut state.charters, home)
+                    && let Err(error) = setup_drafts(
+                        &mut state.planner,
+                        &mut state.charters,
+                        home,
+                        &state.workflow_runs_dir,
+                    )
                 {
                     screen.commit_lines(vec![error]);
                 }
@@ -25436,7 +25457,7 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
     start_provider_service(state, executor);
     state.model_service = Some(Arc::new(crate::models::ModelService::new(
         client,
-        crate::config::models_path().unwrap_or_default(),
+        crate::config::models_path_at(state.home.as_deref()).unwrap_or_default(),
         &state.hermes_home,
         state.remote_gateway,
         &state.profile,
@@ -25775,7 +25796,7 @@ fn launch_context(state: &AppState) -> crate::bg::dialog::LaunchContext {
         foreground_profile: state.profile.clone(),
         fleet,
         sender: state.sender.clone(),
-        home_dir: std::env::var_os("HOME").map(PathBuf::from),
+        home_dir: state.home.clone(),
     }
 }
 
@@ -26280,10 +26301,7 @@ pub(crate) fn fleet_effect(
                 ))];
             }
             let mut effects = fleet_effect(state, FleetViewEffect::Close);
-            effects.extend(open_workflow(
-                state,
-                talaria_workflow::runner::runs_dir(None).join(id),
-            ));
+            effects.extend(open_workflow(state, state.workflow_runs_dir.join(id)));
             effects
         }
         FleetViewEffect::AnswerParked(call, answer) => {
@@ -27418,10 +27436,11 @@ fn bind_host_services<S: Screen>(state: &mut AppState, screen: &S, executor: &Ex
     {
         let fleet_sender = executor.sender.clone();
         let epoch = state.profiles_host_epoch;
-        let fleet = crate::fleet::FleetService::start(
+        let fleet = crate::fleet::FleetService::start_with_runs(
             state.hermes_home.clone(),
             state.profile.clone(),
             cfg.clone(),
+            state.workflow_runs_dir.clone(),
             move |notice| {
                 let _ = fleet_sender.send(AppMessage::HostResult(
                     epoch,
@@ -27464,6 +27483,16 @@ async fn run_inner<S: Screen>(
     let executor = Executor::new(sender);
     state.sender = Some(executor.sender.clone());
     state.hermes_home = setup.home.clone();
+    state.talaria_home = if let Some(home) = &setup.user_home {
+        let talaria = home.join(".talaria");
+        state.workflow_runs_dir = talaria.join("runs");
+        Some(talaria)
+    } else {
+        talaria_workflow::staffing::talaria_home()
+    };
+    state.home = setup
+        .user_home
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
     state.configure_voice(screen.voice_config());
     state.hivecode = crate::hivecode::HivecodeService::new(default_hivecode);
     let remote_target = setup
@@ -27488,9 +27517,14 @@ async fn run_inner<S: Screen>(
     state.bare_launch_uses_remote = screen.bare_launch_uses_remote();
     // The per-session switch saved by earlier runs; an unreadable file starts empty and is
     // replaced by the next change.
-    if let Some(home) = talaria_workflow::staffing::talaria_home() {
+    if let Some(home) = &state.talaria_home {
         if !state.remote_gateway
-            && let Err(error) = setup_drafts(&mut state.planner, &mut state.charters, &home)
+            && let Err(error) = setup_drafts(
+                &mut state.planner,
+                &mut state.charters,
+                home,
+                &state.workflow_runs_dir,
+            )
         {
             setup.notices.push(error);
         }
@@ -27506,7 +27540,7 @@ async fn run_inner<S: Screen>(
     }
     state.models = ModelsState::new(
         &format!("{}-model", setup.launch_id),
-        crate::config::load_models(),
+        crate::config::load_models_at(state.home.as_deref()),
     );
     state
         .models
@@ -27537,20 +27571,18 @@ async fn run_inner<S: Screen>(
             }
         });
     }
+    let attachment_home = state.home.clone().unwrap_or_default();
     configure_run_attachments(
         &mut state,
         screen.attachment_rule(),
         launch.folder.clone(),
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default(),
+        attachment_home,
     );
     state.key_bindings = setup.keys.clone();
     state.toggle_label = screen.toggle_label();
     state.interrupt_label = screen.interrupt_label();
     state.workflow_key_label = screen.workflow_key_label();
     state.transcript_key_label = screen.transcript_key_label();
-    state.home = std::env::var_os("HOME").map(PathBuf::from);
     state.profile = launch.profile.trim().to_lowercase();
     state.hub = AttentionHub::new(
         screen.fleet_attention_config(),
@@ -27616,7 +27648,7 @@ async fn run_inner<S: Screen>(
             .sender
             .send(AppMessage::User(UserAction::Notice(warning)));
     }
-    executor.send_later(crate::hosts::configured());
+    executor.send_later(crate::hosts::configured(state.talaria_home.clone()));
     // The first frame is drawn; the fleet link starts in the background.
     bind_host_services(&mut state, screen, &executor);
     let mut pending = Some(tokio::spawn(connect_and_open_in(

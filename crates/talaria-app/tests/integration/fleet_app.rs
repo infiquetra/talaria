@@ -408,10 +408,11 @@ async fn app_wiring_and_config() {
         !attaches_after_first_frame(false, false),
         "a disabled setting does not attach"
     );
-    let handle = FleetService::start(
+    let handle = FleetService::start_with_runs(
         home.path().to_path_buf(),
         "fixture".into(),
         FleetConfig::default(),
+        home.path().join("runs"),
         |_| {},
     );
     let started = Instant::now();

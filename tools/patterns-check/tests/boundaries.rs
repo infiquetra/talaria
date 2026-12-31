@@ -215,6 +215,72 @@ fn terminal_module_allow_list_is_terminal_rs_only() {
     );
 }
 
+/// Reserve direct access to the executable for the launch helpers. Check the program name
+/// too, since a test can start the installed binary without using Cargo's binary variable.
+fn talaria_launch_violations(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for relative in files_under(root, "crates") {
+        if !relative.ends_with(".rs")
+            || !relative.contains("/tests/")
+            || relative == "crates/talaria-cli/tests/support/mod.rs"
+        {
+            continue;
+        }
+        let source = std::fs::read_to_string(root.join(&relative)).unwrap();
+        let compact: String = source.chars().filter(|c| !c.is_whitespace()).collect();
+        // The workflow crate's live fixture runs an installed CLI. Only allow the direct
+        // launch when it clears the environment and immediately supplies the fixture home.
+        let compact = compact.replace(
+            r#"Command::new("talaria").env_clear().env("HOME",home.path())"#,
+            "",
+        );
+        if compact.contains("CARGO_BIN_EXE_talaria") {
+            found.push(format!("{relative}: CARGO_BIN_EXE_talaria"));
+        }
+        for constructor in ["Command::new(", "CommandBuilder::new("] {
+            for call in compact.split(constructor).skip(1) {
+                let program = call.split(')').next().unwrap().trim_end_matches(',');
+                if matches!(program, r#""talaria""# | "BINARY") || program.ends_with("::BINARY") {
+                    found.push(format!("{relative}: {constructor}{program})"));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn talaria_tests_use_the_isolated_launch_helpers() {
+    let root = scratch("talaria_tests_use_the_isolated_launch_helpers");
+    plant(
+        &root,
+        "crates/x/tests/t.rs",
+        r#"
+        std::process::Command::new(
+            "talaria",
+        ).output();
+        Command::new(env!("CARGO_BIN_EXE_talaria")).spawn();
+        Command::new(crate::support::BINARY).status();
+        CommandBuilder::new(support::BINARY);
+    "#,
+    );
+    assert_reports(
+        talaria_launch_violations(&root),
+        &[
+            "crates/x/tests/t.rs: CARGO_BIN_EXE_talaria",
+            r#"crates/x/tests/t.rs: Command::new("talaria")"#,
+            "crates/x/tests/t.rs: Command::new(crate::support::BINARY)",
+            "crates/x/tests/t.rs: CommandBuilder::new(support::BINARY)",
+        ],
+        "unisolated launches must be reported",
+    );
+    assert_reports(
+        talaria_launch_violations(&repo_root()),
+        &[],
+        "launch Talaria through the test helpers with a private home",
+    );
+}
+
 #[test]
 fn no_code_sends_the_unattended_flag() {
     let root = scratch("no_code_sends_the_unattended_flag");

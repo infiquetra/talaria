@@ -441,12 +441,12 @@ fn other_commands_say_that_a_join_is_at_work() {
     let runs = run.dir.parent().unwrap().to_str().unwrap();
     let said: Vec<_> = [&["worktrees", "remove"][..], &["resume"]]
         .map(|command| {
-            let mut other = Command::new(env!("CARGO_BIN_EXE_talaria"));
+            let mut other = crate::support::command(&root.join("home"));
             other
                 .arg("workflow")
                 .args(command)
                 .args([RUN, "--runs-dir", runs]);
-            let output = other.env("HOME", root.join("home")).output().unwrap();
+            let output = other.output().unwrap();
             (err(&output), output.status.code())
         })
         .into();

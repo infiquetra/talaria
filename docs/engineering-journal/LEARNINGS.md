@@ -64,6 +64,32 @@ against many small recordings.
 
 **Rule.** Tidying that runs at the end of every command has to be cheap when there is nothing to do, and must not wait for another one that tidies.
 
+## 2026-12-31 — A test gateway has its own home, and the client needs one too
+
+**Evidence.** With an empty parent home, `fleet_cmd::text_and_json_output` left one recording in the parent's
+`.talaria/flights` and failed the new assertion that the fixture held the recording. With the fixture home
+passed to the child, the assertion passed and the parent had no `.talaria` folder. Three in-process app tests
+then passed in a fresh parent home but created `.talaria/drafts` there.
+
+**Mechanism.** `HERMES_HOME` locates the gateway and `TALARIA_RUNS_DIR` locates workflows. The recorder uses
+`HOME` unless another recording folder is set. A child inherits all three unless the test sets its environment.
+The app loop also creates the drafts folder at startup. Its setup previously supplied only the Hermes home,
+so the app read the user's settings and created the folder under the process home.
+
+**Rule.** Start Talaria through the test helpers with a private home. Pass the same choice in `RunSetup` when
+driving the app loop in-process. The gateway home is a separate input in both cases.
+
+## 2026-12-31 — A mock gateway can hear from other programs on the machine
+
+**Evidence.** A remote page test counted two connections for one session ticket. Tracing the mock showed
+the expected `GET /api/ws` followed by a separate `GET /` from a Go HTTP client. The mock counts an
+unrecognised request as a WebSocket connection. The same tests passed with a private loopback interface.
+On Ubuntu, a separate workflow fixture that exits on a signal took over a second to exit with the desktop
+bus available. Without the bus it exited in under a third of a second with the same signal.
+
+**Rule.** Run these tests in a headless shell with a private loopback interface when the host probes
+new ports or its crash reporter delays the signal fixture. Keep the timing and connection assertions.
+
 ## 2026-12-31 — "In no release yet" is true only on the day it is written
 
 **Evidence.** QUEUED.md said on 2026-12-30 that five functions of Hermes were in no release. They had been looked up in the newest source. The tag v1.1.2 of

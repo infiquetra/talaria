@@ -20,10 +20,8 @@ fn fixture(name: &str) -> PathBuf {
 }
 fn command(home: &Path, wire: &str) -> Command {
     fs::create_dir_all(home.join("empty-hermes")).unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_talaria"));
-    cmd.env_clear()
-        .env("HOME", home)
-        .env("HERMES_HOME", home.join("empty-hermes"))
+    let mut cmd = crate::support::command(home);
+    cmd.env("HERMES_HOME", home.join("empty-hermes"))
         .env("TALARIA_CONFIG_DIR", home.join("config"))
         .env("TALARIA_WORKFLOW_MOCK", "1")
         .env("TALARIA_WORKFLOW_MOCK_WIRE", fixture(wire))
@@ -31,9 +29,6 @@ fn command(home: &Path, wire: &str) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(profile) = support::coverage_profile() {
-        cmd.env("LLVM_PROFILE_FILE", profile);
-    }
     cmd
 }
 fn output(cmd: &mut Command) -> Output {
@@ -1225,11 +1220,9 @@ fn progress_detach_keeps_runner_alive() {
     gateway.set_model_options(roster.clone(), roster);
     gateway.set_silent("prompt.receipt", true);
 
-    let mut start = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut start = crate::support::command(temp.path());
     start
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", temp.path())
         .env("HERMES_HOME", &gateway_home)
         .env("TALARIA_CONFIG_DIR", &config)
         .env("TALARIA_RUNS_DIR", &runs)

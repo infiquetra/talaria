@@ -27,7 +27,13 @@ fn names_30() -> Vec<String> {
 
 fn start(home: &std::path::Path, cfg: FleetConfig) -> (StandaloneGateway, FleetHandle) {
     let gateway = StandaloneGateway::start(home);
-    let handle = FleetService::start(home.to_path_buf(), "fixture".into(), cfg, |_| {});
+    let handle = FleetService::start_with_runs(
+        home.to_path_buf(),
+        "fixture".into(),
+        cfg,
+        home.join("runs"),
+        |_| {},
+    );
     (gateway, handle)
 }
 
@@ -308,10 +314,11 @@ async fn hot_and_cold_polls_follow_their_intervals() {
     };
     let gateway = StandaloneGateway::start(home.path());
     let (sender, mut notices) = tokio::sync::mpsc::unbounded_channel();
-    let handle = FleetService::start(
+    let handle = FleetService::start_with_runs(
         home.path().to_path_buf(),
         "fixture".into(),
         cfg.clone(),
+        home.path().join("runs"),
         move |notice| {
             let _ = sender.send(notice);
         },
@@ -822,10 +829,11 @@ async fn start_returns_at_once() {
     let gateway = StandaloneGateway::start(home.path());
     let frames = gateway.frame_count();
     let (sender, mut notices) = tokio::sync::mpsc::unbounded_channel();
-    let handle = FleetService::start(
+    let handle = FleetService::start_with_runs(
         home.path().to_path_buf(),
         "fixture".into(),
         FleetConfig::scaled_for_tests(),
+        home.path().join("runs"),
         move |notice| {
             let _ = sender.send(notice);
         },
@@ -1103,16 +1111,22 @@ fn start_one_profile(home: &std::path::Path) -> (StandaloneGateway, FleetHandle,
     };
     let failed = Arc::new(AtomicBool::new(false));
     let seen = failed.clone();
-    let handle = FleetService::start(home.to_path_buf(), "fixture".into(), cfg, move |notice| {
-        if let FleetNotice::Changed(snapshot) = notice
-            && matches!(
-                status_of(&snapshot, "fixture"),
-                Some(ProfileStatus::Failed { .. })
-            )
-        {
-            seen.store(true, Ordering::SeqCst);
-        }
-    });
+    let handle = FleetService::start_with_runs(
+        home.to_path_buf(),
+        "fixture".into(),
+        cfg,
+        home.join("runs"),
+        move |notice| {
+            if let FleetNotice::Changed(snapshot) = notice
+                && matches!(
+                    status_of(&snapshot, "fixture"),
+                    Some(ProfileStatus::Failed { .. })
+                )
+            {
+                seen.store(true, Ordering::SeqCst);
+            }
+        },
+    );
     (gateway, handle, failed)
 }
 

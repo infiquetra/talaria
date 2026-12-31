@@ -226,6 +226,7 @@ where
             remote_gateway: false,
             remote_host: None,
             herdr: None,
+            user_home: Some(dir.path().to_path_buf()),
             home: dir.path().to_path_buf(),
             launch_id: "choice-loop".into(),
             preopened: None,

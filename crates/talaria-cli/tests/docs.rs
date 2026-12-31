@@ -1,9 +1,10 @@
 //! User documentation checks. Missing pages fail with a named message.
 
+mod support;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use talaria_tui::keys::{Action, KeyContext, KeyMap, ModelAction};
 
@@ -1977,7 +1978,7 @@ fn workflow_list_stays_an_array_and_doctor_keeps_its_identifier() {
     use talaria_core::doctor::{Pin, Report, render_json};
     let home = tempfile::tempdir().unwrap();
     let list = |dir: &str| {
-        Command::new(env!("CARGO_BIN_EXE_talaria"))
+        support::command(home.path())
             .args([
                 "--no-flight",
                 "workflow",
@@ -1986,8 +1987,6 @@ fn workflow_list_stays_an_array_and_doctor_keeps_its_identifier() {
                 "--runs-dir",
                 dir,
             ])
-            .env_clear()
-            .env("HOME", home.path())
             .current_dir(home.path())
             .output()
             .unwrap()
@@ -2229,10 +2228,8 @@ fn mismatched_exit_code_fails() {
 fn offline_setup_and_flight_exit_codes() {
     let home = tempfile::tempdir().unwrap();
     let status = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_talaria"))
+        support::command(home.path())
             .args(args)
-            .env_clear()
-            .env("HOME", home.path())
             .env("HERMES_HOME", home.path())
             .env("PATH", home.path())
             .current_dir(home.path())
@@ -2668,7 +2665,8 @@ fn help_has_short_profile() -> bool {
 }
 
 fn help(args: &[&str]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let home = tempfile::tempdir().expect("home");
+    let mut command = support::command(home.path());
     command.args(args).arg("--help").current_dir(root());
     let output = command.output().expect("help");
     assert!(output.status.success(), "help exited {}", output.status);

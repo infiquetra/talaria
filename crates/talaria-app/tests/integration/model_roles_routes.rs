@@ -264,7 +264,11 @@ impl Page {
                 continue;
             };
             let service = service.unwrap_or_else(|| {
-                let open = talaria_app::model_roles::open_service(home, profile.clone());
+                let open = talaria_app::model_roles::open_service_in(
+                    home,
+                    profile.clone(),
+                    Some(self._home.path()),
+                );
                 self.runtime.block_on(open).expect("the gateway is found")
             });
             for effect in effects {

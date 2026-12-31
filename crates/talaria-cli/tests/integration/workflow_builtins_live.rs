@@ -87,8 +87,9 @@ fn run_live(name: &str, mode: &str) {
         .unwrap()
         .stdout;
     let command = || {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut c = crate::support::command(temp.path());
         c.current_dir(&repo)
+            .env("HERMES_HOME", hermes_client::default_home())
             .env("TALARIA_RUNS_DIR", &runs)
             .env("TALARIA_CONFIG_DIR", &config);
         c

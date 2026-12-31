@@ -12,11 +12,9 @@ fn local_workflow_options_reach_list_run_and_generated_help() {
     )
     .unwrap();
     let invoke = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_talaria"))
+        crate::support::command(home.path())
             .args(args)
-            .env("HOME", home.path())
             .env("TALARIA_RUNS_DIR", home.path().join("runs"))
-            .env_remove("HERMES_HOME")
             .output()
             .unwrap()
     };
@@ -117,7 +115,7 @@ mod diagnostics {
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -633,7 +631,7 @@ mod diagnostics {
     }
 
     fn compile(home: &Path, script: &Path) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_talaria"))
+        crate::support::command(home)
             .args([
                 "workflow",
                 "compile",
@@ -646,7 +644,6 @@ mod diagnostics {
             .arg(script)
             .env("HERMES_HOME", home)
             .env("TALARIA_CONFIG_DIR", home)
-            .env("HOME", home)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

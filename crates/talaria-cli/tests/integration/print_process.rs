@@ -11,13 +11,10 @@ fn home() -> tempfile::TempDir {
 }
 
 fn print_command(args: &[&str], home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home);
     command
         .args(args)
         .current_dir(home)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", home)
         .env("HERMES_HOME", home)
         .env("TMPDIR", home)
         .stdin(Stdio::null())
@@ -27,13 +24,10 @@ fn print_command(args: &[&str], home: &Path) -> Command {
 }
 
 fn piped_command(args: &[&str], home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home);
     command
         .args(args)
         .current_dir(home)
-        .env_clear()
-        .env("PATH", std::env::var("PATH").unwrap_or_default())
-        .env("HOME", home)
         .env("HERMES_HOME", home)
         .env("TMPDIR", home)
         .stdin(Stdio::piped())

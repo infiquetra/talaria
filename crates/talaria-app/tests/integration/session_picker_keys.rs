@@ -46,6 +46,10 @@ async fn session_limit_stays_in_the_picker_after_close() {
             driver.finished().await;
         })
         .await;
+    assert!(
+        rig.gateway.home().join(".talaria/drafts").is_dir(),
+        "drafts belong to the test home"
+    );
     assert!(!rig.gateway.requests("session.list").is_empty());
     let lines = committed_text(&log);
     assert!(

@@ -176,19 +176,13 @@ impl Run {
     }
     pub fn command(&self, target: &str, extra: &[&str]) -> Command {
         let root = self.temp.path().canonicalize().unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command(&root.join("home"));
         command
             .args(["workflow", "join", target, "--runs-dir"])
             .arg(self.dir.parent().unwrap())
             .args(extra)
             .current_dir(&root)
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", root.join("home"))
             .envs(self.env.iter().copied());
-        if let Some(profile) = crate::support::coverage_profile() {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
         command
     }
     /// What the command printed, when it ended with `code` and said nothing on standard error.

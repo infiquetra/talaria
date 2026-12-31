@@ -189,6 +189,29 @@ fn is_module_signature(text: &str) -> bool {
     }
 }
 
+/// The executable path for scripts run inside an isolated terminal.
+pub const BINARY: &str = env!("CARGO_BIN_EXE_talaria");
+
+/// For cases that explicitly exercise the absence of HOME.
+pub fn command_without_home() -> Command {
+    let mut command = Command::new(BINARY);
+    command.env_clear();
+    if let Some(profile) = coverage_profile() {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    command
+}
+
+/// Supply the test's own home and drop inherited Talaria overrides, including the recording path.
+pub fn command(home: &Path) -> Command {
+    let mut command = command_without_home();
+    command.env("HOME", home);
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+}
+
 /// Run the binary once before the first timed launch. Cargo links a new file for the binary on
 /// every run, and the operating system checks a new file when it first runs, which can add
 /// several hundred milliseconds to that one launch; the time bound is for the program, not
@@ -203,16 +226,12 @@ fn warm_up() {
 /// The warm-up launch. It runs in the directory the tests were started in, so it must be told
 /// where coverage goes or it leaves a profile there.
 fn warm_up_command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = command_without_home();
     command
         .arg("--version")
-        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(profile) = coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command
 }
 
@@ -234,21 +253,16 @@ pub fn default_profiles_of(pid: u32, dir: &Path) -> Vec<PathBuf> {
 
 /// The binary with no terminal: standard input is null, output and error are pipes.
 pub fn talaria(args: &[&str], home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = command(home);
     command
         .args(args)
         .current_dir(home)
-        .env_clear()
         .env("PATH", search_path(None))
-        .env("HOME", home)
         .env("HERMES_HOME", home)
         .env("TMPDIR", home)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(profile) = coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command
 }
 
@@ -395,7 +409,7 @@ impl Launch {
                 command
             }
             None => {
-                let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_talaria"));
+                let mut command = CommandBuilder::new(BINARY);
                 for arg in &self.args {
                     command.arg(arg);
                 }

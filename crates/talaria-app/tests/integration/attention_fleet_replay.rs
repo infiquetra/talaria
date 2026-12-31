@@ -68,7 +68,7 @@ async fn recorded_fleet_fixture_gives_expected_alerts() {
     }
 
     let (sender, receiver) = std::sync::mpsc::channel();
-    let handle = FleetService::start(
+    let handle = FleetService::start_with_runs(
         home.path().to_path_buf(),
         "fixture".to_owned(),
         FleetConfig {
@@ -76,6 +76,7 @@ async fn recorded_fleet_fixture_gives_expected_alerts() {
             cold_poll: Duration::from_secs(60),
             ..FleetConfig::scaled_for_tests()
         },
+        home.path().join("runs"),
         move |notice| {
             let _ = sender.send(notice);
         },

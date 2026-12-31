@@ -2,7 +2,7 @@
 //! touched. Anything that needs a pseudo-terminal is tested from the benchmark crate.
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use hermes_client::replay_source::Speed;
 
@@ -110,7 +110,8 @@ struct Outcome {
 
 /// Runs the binary with piped output and no input, from the package directory.
 fn run_talaria(args: &[&str]) -> Outcome {
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let home = tempfile::tempdir().expect("home");
+    let output = crate::support::command(home.path())
         .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::null())

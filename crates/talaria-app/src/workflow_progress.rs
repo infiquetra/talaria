@@ -562,11 +562,11 @@ impl ProgressViews {
     }
 }
 
-pub(crate) fn load_picker(read_local_cache: bool) -> talaria_workflow::runner::ProgressPicker {
-    talaria_workflow::runner::ProgressPicker::load_with_local_cache(
-        &talaria_workflow::runner::runs_dir(None),
-        read_local_cache,
-    )
+pub(crate) fn load_picker(
+    runs: &Path,
+    read_local_cache: bool,
+) -> talaria_workflow::runner::ProgressPicker {
+    talaria_workflow::runner::ProgressPicker::load_with_local_cache(runs, read_local_cache)
 }
 
 /// One local scan. The runner may still count a call as parked while it waits for

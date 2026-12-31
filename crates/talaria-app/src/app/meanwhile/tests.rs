@@ -259,7 +259,13 @@ fn snapshot(link: FleetLinkState, works: &[&str]) -> FleetSnapshot {
 fn with_fleet(case: &mut Case) {
     let home = case.folder.path().join("no-hermes");
     let config = crate::fleet::FleetConfig::default();
-    let fleet = crate::fleet::FleetService::start(home, "default".into(), config, |_| {});
+    let fleet = crate::fleet::FleetService::start_with_runs(
+        home,
+        "default".into(),
+        config,
+        case.folder.path().join("runs"),
+        |_| {},
+    );
     case.state.fleet_service = Some(fleet);
 }
 

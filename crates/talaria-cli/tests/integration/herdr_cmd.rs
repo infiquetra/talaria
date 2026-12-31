@@ -4,7 +4,7 @@ use crate::mock_gateway;
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -33,9 +33,8 @@ fn mock_binary() -> PathBuf {
 }
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let mut child = crate::support::command(root)
         .args(args)
-        .env("HOME", root)
         .env("HERMES_HOME", root)
         .env("TALARIA_MOCK_HERDR_STATE", root.join("state.json"))
         .env("TALARIA_MOCK_HERDR_LOG", root.join("log.jsonl"))

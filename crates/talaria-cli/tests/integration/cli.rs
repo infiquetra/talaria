@@ -37,15 +37,9 @@ fn assert_version(output: &Output, flag: &str) {
 #[test]
 fn installed_binary_reports_its_version() {
     let home = tempfile::tempdir().expect("home");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
-    command
-        .arg("--version")
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home.path());
-    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
+    let mut command = crate::support::command(home.path());
+    command.arg("--version").env("PATH", "/usr/bin:/bin");
+
     let output = command
         .output()
         .unwrap_or_else(|_| panic!("the talaria binary could not be started"));

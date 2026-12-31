@@ -281,8 +281,9 @@ fn records_tool_turn_frames() {
 }
 
 fn command(work: &std::path::Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_talaria"));
-    cmd.current_dir(work)
+    let mut cmd = crate::support::command(work);
+    cmd.env("HERMES_HOME", hermes_client::default_home())
+        .current_dir(work)
         .args([
             "-p",
             "--no-ensure",
