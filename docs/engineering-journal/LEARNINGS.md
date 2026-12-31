@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — Live delegation can leave work running after a test passes
+
+**Evidence.** Two foreground tests timed out waiting for idle even though both prompts got
+a reply within two seconds. An earlier delegation was still running. An assertion for active
+children at detach failed in both the row and steering tests. After waiting for completion,
+all three delegation tests passed, followed by both foreground tests with their original limits.
+
+**Mechanism.** Detaching leaves the turn running. Talaria includes background work in its
+status, so the next session can show activity after its own reply. The tests now record the
+first result under the original deadline, then follow events for that session until the
+parent sends `message.complete` and the live child count reaches zero.
+
+**Rule.** Observe a live result on time and finish the work that produced it before detaching.
+
 ## 2026-12-31 — An approval can have a Deny key for the wrong command
 
 **Evidence.** The fleet smoke check reported a missing Deny choice. The capture showed

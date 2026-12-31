@@ -205,16 +205,22 @@ fn drain_hub(
     out
 }
 
-async fn next_event(inbound: &mut InboundStream, within: Duration) -> Option<Notification> {
+async fn next_event(
+    inbound: &mut InboundStream,
+    session_id: &str,
+    within: Duration,
+) -> Option<Notification> {
     let item = tokio::time::timeout(within, inbound.next()).await.ok()??;
     match item {
-        Inbound::Event(event) => Some(event.frame.notification),
+        Inbound::Event(event) if event.frame.session_id.as_deref() == Some(session_id) => {
+            Some(event.frame.notification)
+        }
         _ => None,
     }
 }
 
-/// Feed gateway events into the hub until `done` says stop or `budget` runs
-/// out. Returns what `done` returned, if it ever did.
+/// Record the result when observed. Keep the session attached until its turn and
+/// children finish, since a detached turn still contributes to the fleet's working count.
 async fn watch_until(
     hub: &mut SubagentHub,
     rx: &mut mpsc::UnboundedReceiver<AppMessage>,
@@ -226,6 +232,8 @@ async fn watch_until(
 ) -> Option<bool> {
     let deadline = Instant::now() + budget;
     let mut pending = Vec::new();
+    let mut outcome = None;
+    let mut turn_done = false;
     loop {
         let now = live_clock(started);
         pending.extend(drain_hub(hub, rx, now));
@@ -233,13 +241,23 @@ async fn watch_until(
         if remaining.is_zero() {
             return None;
         }
-        let Some(n) = next_event(inbound, remaining.min(Duration::from_secs(1))).await else {
+        let Some(n) = next_event(
+            inbound,
+            &key.session_id,
+            remaining.min(Duration::from_secs(1)),
+        )
+        .await
+        else {
             continue;
         };
         pending.extend(drain_hub(hub, rx, live_clock(started)));
         hub.on_notification(key, &n, live_clock(started));
-        if let Some(stop) = done(&n, hub, &pending) {
-            return Some(stop);
+        turn_done |= matches!(n, Notification::MessageComplete(_));
+        if outcome.is_none() {
+            outcome = done(&n, hub, &pending);
+        }
+        if turn_done && hub.counts(key).is_some_and(|counts| counts.live == 0) {
+            return outcome;
         }
         pending.clear();
     }
@@ -313,6 +331,10 @@ async fn live_rows_from_events_and_list() {
         Some(true),
         "within 5 s of the first start, either a list contains that id or a complete for it has already arrived"
     );
+    assert!(
+        hub.counts(&key).is_some_and(|counts| counts.live == 0),
+        "the test detached with a child still running"
+    );
     println!("LIVE_SUBAGENT_RESULT: PASSED");
 }
 
@@ -333,7 +355,7 @@ async fn live_steer_reaches_running_child() {
 
         let mut steered = false;
         let mut status = String::new();
-        watch_until(
+        let outcome = watch_until(
             &mut hub,
             &mut rx,
             &mut inbound,
@@ -378,7 +400,12 @@ async fn live_steer_reaches_running_child() {
         .await;
         println!("STEER_RESULT: {status}");
         detach(&client, &session).await;
+        assert!(
+            hub.counts(&key).is_some_and(|counts| counts.live == 0),
+            "the test detached with a child still running"
+        );
         if status == "queued" {
+            assert_eq!(outcome, Some(true), "the steered turn must finish");
             println!("LIVE_SUBAGENT_RESULT: PASSED");
             return;
         }
