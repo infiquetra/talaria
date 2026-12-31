@@ -2,6 +2,26 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — A quiet screen still costs time on every incoming event
+
+**Evidence.** The first local release run exceeded the 5% mean processor budget for streaming,
+background output and queued messages. The background case wrote one frame even though the
+client received 6,000 output chunks. Profiling pointed to wrapping, buffer initialization
+and copying event data. On one virtual processor, a diagnostic measurement of the original
+binary gave 8.108%, 6.129% and 9.581%. With the changes below, the harness reported 3.913%,
+4.964% and 4.593%. Background output passed only on the third built-in attempt. These are
+diagnostics on this machine. The full release run is a separate check.
+
+**Mechanism.** The client copied the whole event for an unknown notification before replacing
+it with the decoded one. It also copied the payload during validation and deserialization.
+The decoder now retains the original parameters and moves owned data into the result.
+The inline renderer resets and reuses the spare buffer, borrows changed cells, and avoids
+grapheme processing for printable single-column text that fits. Tabs, controls and Unicode
+still use the existing width or sanitization rules.
+
+**Rule.** Measure the work between received events and unchanged screen draws. Check both
+the decoded event's raw data and the resulting terminal cells when removing copies.
+
 ## 2026-12-31 — The session mock must answer the client's heartbeat
 
 **Evidence.** The short session passed, but the 1,000-turn release test rejected `gateway.ping`.

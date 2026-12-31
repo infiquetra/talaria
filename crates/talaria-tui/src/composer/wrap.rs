@@ -53,6 +53,15 @@ pub fn wrap(text: &str, width: usize) -> Vec<Row> {
 }
 
 fn wrap_line(text: &str, start: usize, end: usize, width: usize, rows: &mut Vec<Row>) {
+    // One printable ASCII byte is one column. Tabs and Unicode still need cluster widths.
+    if end - start <= width && text[start..end].bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        rows.push(Row {
+            start,
+            end,
+            hard_break_after: false,
+        });
+        return;
+    }
     let mut row_start = start;
     let mut used = 0;
     // Byte offset just after the last space in the current row, if any.
@@ -123,6 +132,21 @@ mod tests {
             end,
             hard_break_after: hard,
         }
+    }
+
+    #[test]
+    fn fitting_printable_lines_keep_offsets_and_spaces_but_tabs_use_columns() {
+        assert_eq!(
+            wrap("  ab \n\n !~  \n", 5),
+            vec![
+                row(0, 5, true),
+                row(6, 6, true),
+                row(7, 12, true),
+                row(13, 13, false)
+            ]
+        );
+        assert_eq!(wrap("a\tb", 5), vec![row(0, 2, false), row(2, 3, false)]);
+        assert_eq!(wrap("ab cd!", 5), vec![row(0, 3, false), row(3, 6, false)]);
     }
 
     #[test]

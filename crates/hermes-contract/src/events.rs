@@ -66,26 +66,28 @@ impl EventFrame {
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| error("", "event type must be a string"))?;
-        let mut frame = Self {
+        Ok(Self {
             session_id: envelope_field(object, "session_id", name)?,
             seq: envelope_field(object, "seq", name)?,
             replay_epoch: envelope_field(object, "replay_epoch", name)?,
             authority_epoch: envelope_field(object, "authority_epoch", name)?,
             execution_generation: envelope_field(object, "execution_generation", name)?,
             admission_id: envelope_field(object, "admission_id", name)?,
-            notification: Notification::Unknown(params.clone()),
-        };
-        if let Some(required) = required_fields(crate::generated::events::REQUIRED_FIELDS, name) {
-            let payload = match object.get("payload") {
-                None | Some(Value::Null) => Value::Object(Map::new()),
-                Some(value) => value.clone(),
-            };
-            let payload = default_omitted_approval_ids(name, payload);
-            let payload = object_payload(Some(&payload), name, required)?;
-            frame.notification = decode_notification(name, &payload, params)
-                .map_err(|failure| error(name, failure.to_string()))?;
-        }
-        Ok(frame)
+            notification: if let Some(required) =
+                required_fields(crate::generated::events::REQUIRED_FIELDS, name)
+            {
+                let payload = match object.get("payload") {
+                    None | Some(Value::Null) => Value::Object(Map::new()),
+                    Some(value) => value.clone(),
+                };
+                let payload = default_omitted_approval_ids(name, payload);
+                let payload = object_payload(payload, name, required)?;
+                decode_notification(name, payload, params)
+                    .map_err(|failure| error(name, failure.to_string()))?
+            } else {
+                Notification::Unknown(params.clone())
+            },
+        })
     }
 
     /// The original wire name, including the name of an unknown notification.
@@ -114,7 +116,7 @@ impl ServerRequestFrame {
         let decoded = if let Some(required) =
             required_fields(crate::generated::server_requests::REQUIRED_FIELDS, name)
         {
-            let payload = object_payload(Some(params), name, required)?;
+            let payload = object_payload(params.clone(), name, required)?;
             decode_server_request(name, &payload)
                 .map_err(|failure| error(name, failure.to_string()))?
         } else {
@@ -170,15 +172,11 @@ fn default_omitted_approval_ids(name: &str, payload: Value) -> Value {
     Value::Object(object)
 }
 
-fn object_payload(
-    payload: Option<&Value>,
-    name: &str,
-    required: &[&str],
-) -> Result<Value, DecodeError> {
+fn object_payload(payload: Value, name: &str, required: &[&str]) -> Result<Value, DecodeError> {
     let payload = match payload {
-        None | Some(Value::Null) => Value::Object(Map::new()),
-        Some(value) if value.is_object() => value.clone(),
-        Some(_) => return Err(error(name, "payload must be an object")),
+        Value::Null => Value::Object(Map::new()),
+        Value::Object(_) => payload,
+        _ => return Err(error(name, "payload must be an object")),
     };
     let mut missing_fields: Vec<String> = required
         .iter()
@@ -202,9 +200,9 @@ fn object_payload(
 // The payload type is inferred from each generated enum variant's constructor.
 macro_rules! notifications {
     ($($name:literal => $variant:ident),* $(,)?) => {
-        fn decode_notification(name: &str, payload: &Value, params: &Value) -> serde_json::Result<Notification> {
+        fn decode_notification(name: &str, payload: Value, params: &Value) -> serde_json::Result<Notification> {
             match name {
-                $($name => serde_json::from_value(payload.clone()).map(Notification::$variant),)*
+                $($name => serde_json::from_value(payload).map(Notification::$variant),)*
                 "voice.interrupted" => Ok(Notification::VoiceInterrupted),
                 _ => Ok(Notification::Unknown(params.clone())),
             }

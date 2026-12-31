@@ -856,7 +856,7 @@ impl LiveView<'_> {
         let rest: u32 = wanted.iter().skip(1).map(|&height| u32::from(height)).sum();
         let max = u32::from(max_height);
 
-        let mut given = wanted.clone();
+        let mut given = wanted;
         if total < max
             && let Some(index) = self
                 .sections
@@ -871,8 +871,8 @@ impl LiveView<'_> {
             }
             if rest > max {
                 let mut remaining = max_height;
-                for (index, height) in given.iter_mut().enumerate().skip(1).rev() {
-                    *height = wanted[index].min(remaining);
+                for height in given.iter_mut().skip(1).rev() {
+                    *height = (*height).min(remaining);
                     remaining -= *height;
                 }
             }
@@ -959,7 +959,7 @@ pub fn tail_cut_text(hidden: usize, more: bool, transcript_key: Option<&str>) ->
 /// Plain text split on newlines and wrapped to the width.
 pub struct PlainTextSection {
     text: String,
-    cached: std::sync::Mutex<Option<(u16, Vec<Line<'static>>)>>,
+    cached: std::sync::Mutex<Option<(u16, Vec<String>)>>,
 }
 
 impl PlainTextSection {
@@ -970,13 +970,10 @@ impl PlainTextSection {
         }
     }
 
-    fn with_rows<R>(&self, width: u16, f: impl FnOnce(&[Line<'static>]) -> R) -> R {
+    fn with_rows<R>(&self, width: u16, f: impl FnOnce(&[String]) -> R) -> R {
         let mut guard = self.cached.lock().unwrap_or_else(|e| e.into_inner());
         if guard.as_ref().is_none_or(|(w, _)| *w != width) {
-            let rows = word_wrapped(&self.text, width)
-                .into_iter()
-                .map(Line::from)
-                .collect();
+            let rows = word_wrapped(&self.text, width);
             *guard = Some((width, rows));
         }
         // An empty cache is filled above before its rows are borrowed.
@@ -995,7 +992,17 @@ impl LiveSection for PlainTextSection {
         self.with_rows(area.width, |rows| {
             let skip = rows.len().saturating_sub(usize::from(area.height));
             for (offset, row) in (0..area.height).zip(rows.iter().skip(skip)) {
-                buf.set_line(area.x, area.y + offset, row, area.width);
+                let y = area.y + offset;
+                // The wrapper has already made controls visible. Each remaining ASCII
+                // byte occupies one cell, with no grapheme boundaries left to find.
+                if row.is_ascii() {
+                    let right = area.right().min(buf.area.right());
+                    for (x, byte) in (area.x..right).zip(row.bytes()) {
+                        buf[(x, y)].set_char(char::from(byte));
+                    }
+                } else {
+                    buf.set_stringn(area.x, y, row, usize::from(area.width), Style::default());
+                }
             }
         });
     }
