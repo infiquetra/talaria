@@ -62,6 +62,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+When a file first shows a letter shortcut, register its key handler in `PAGES` in
+`crates/talaria-tui/tests/integration/key_hints.rs` and run the `key_hints` tests.
+
 Use rustup; [rust-toolchain.toml](rust-toolchain.toml) pins the compiler and components.
 
 Run `tools/prepush.sh` before pushing. Add `--bench` to include benchmark checks.

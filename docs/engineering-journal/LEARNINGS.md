@@ -140,6 +140,17 @@ In the fourth case the page was closed while the gateway was down, and was opene
 
 **Rule.** After a lost answer, look for the id in the log first, and send the same id again only if it is not there.
 
+## 2026-12-31 — A file approval can carry two different excerpts
+
+**Evidence.** In stock Hermes 1.1.2, `tools/builtin/files/guards.py` cuts the text in the
+approval command at 1,500 characters and the separate `file_diff` at 40,000. Each keeps
+both ends. The longer excerpt can therefore be complete when the command says its own
+preview is partial. When both are cut, the last lines can belong to a hunk whose header
+is missing.
+
+**Rule.** Use `file_diff.partial` for the diff warning, keep the supplied lines in order
+even after a gap, and withhold both excerpts from recorded approval frames.
+
 ## 2026-12-30 — A stop that is asked for again answers with 0
 
 **Evidence.** The same lab, the answer to `groups.stop` dropped. The second call with the same `cancel_id` answered `cancelled: 0`, because nothing was left that the

@@ -526,6 +526,70 @@ fn approval_card_snapshot_80_and_160_cols() {
 const WHY: &str = "Asked because approvals are set to Manual and no saved approval for this chat or \
                    profile covers this. A session approval covers only the chat it was given in.";
 
+#[test]
+fn file_diff_shows_the_change_once_and_retains_the_size_and_hash() {
+    let mut cell = approval(
+        "write_file /project/AGENTS.md\nfull new content: 2000 bytes, sha256 abc\n@@ -1 +1 @@\n-old\n+partial preview",
+        &["once", "deny"],
+    );
+    cell.context.file_diff = Some(
+        hermes_contract::schemas::ApprovalFileDiff {
+            path: "/project/AGENTS.md".into(),
+            diff: format!("@@ -1 +1 @@\n-old\n+{}end", "x".repeat(59)),
+            partial: false,
+        }
+        .into(),
+    );
+    let mut rig = Rig::approval(&cell);
+    let rows = draw(&rig.stack, 60, 10);
+    assert!(has_row(&rows, "write_file /project/AGENTS.md"), "{rows:?}");
+    assert!(has_row_containing(&rows, "2000 bytes, sha256 abc"));
+    assert!(!has_row_containing(&rows, "partial preview"));
+    assert!(has_row(&rows, "+end"), "{rows:?}");
+    rig.press(ch('d')).nothing();
+    assert!(rig.stack.reading_file_diff());
+    rig.stack.sync(Some(MAIN), &[], &[], true, rig.at);
+    assert!(!rig.stack.reading_file_diff());
+}
+
+#[test]
+fn file_diff_preview_uses_diff_colours_and_visible_controls_at_sixty_columns() {
+    use talaria_tui::tool_cell::ToolTheme;
+    let mut cell = approval("write_file AGENTS.md", &["once", "deny"]);
+    cell.context.file_diff = Some(
+        hermes_contract::schemas::ApprovalFileDiff {
+            path: "/work/\x1b[2J\nAGENTS.md, /work/docs/AGENTS.md".into(),
+            diff: "@@ -1 +1 @@\n-before\r\n+after\x07\u{202e}".into(),
+            partial: false,
+        }
+        .into(),
+    );
+    let mut rig = Rig::approval(&cell);
+    let rows = draw(&rig.stack, 60, 24);
+    assert!(
+        has_row_containing(&rows, "/work/␛[2J␊AGENTS.md, /work/docs/AGENTS.md"),
+        "{rows:?}"
+    );
+    assert!(!has_row_containing(&rows, "Partial"));
+    let mut buf = Buffer::empty(Rect::new(0, 0, 60, 24));
+    rig.stack.section().unwrap().render(buf.area, &mut buf);
+    let theme = ToolTheme::default();
+    for (text, style) in [
+        ("-before␍", theme.diff_removed),
+        ("+after␇‹U+202E›", theme.diff_added),
+    ] {
+        let y = rows.iter().position(|row| row.contains(text)).unwrap();
+        let x = rows[y].find(text).unwrap();
+        assert_eq!(Some(buf[(x as u16, y as u16)].fg), style.fg);
+    }
+    rig.press(named(KeyCode::Tab)).nothing();
+    rig.press(ch('d')).nothing();
+    assert_eq!(
+        rig.press(named(KeyCode::Enter)).approve().2.as_deref(),
+        Some("d")
+    );
+}
+
 fn approval_on(runs_on: &str, availability: &str) -> PromptCell {
     let device = runs_on == "device";
     PromptCell {

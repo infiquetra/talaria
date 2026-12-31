@@ -1,7 +1,8 @@
 //! What Hermes says about an approval besides the command: why it asks, and where it would run.
 
 use hermes_contract::schemas::{
-    ApprovalBoundary, ApprovalBoundaryMountsScope, ApprovalKind, Availability, Policy,
+    ApprovalBoundary, ApprovalBoundaryMountsScope, ApprovalFileDiff, ApprovalKind, Availability,
+    Policy,
 };
 use hermes_contract::word::Word;
 use serde_json::Value;
@@ -30,6 +31,8 @@ pub struct ApprovalContext {
     pub runs_on: Option<String>,
     /// What Hermes knows about that place. `None` too when it cannot be read.
     pub boundary: Option<ApprovalBoundary>,
+    /// The change Hermes is asking about. The live card and the session share the same text.
+    pub file_diff: Option<std::sync::Arc<ApprovalFileDiff>>,
 }
 
 /// One sentence or more about where a command would run.
@@ -65,6 +68,7 @@ impl ApprovalContext {
             why: text(why, REASON),
             runs_on: text(runs_on, BACKEND_NAME),
             boundary: boundary.and_then(|value| serde_json::from_value(value.clone()).ok()),
+            file_diff: None,
         }
     }
 
