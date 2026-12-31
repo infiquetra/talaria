@@ -1,4 +1,4 @@
-// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+// Hermes v1.1.2 commit d8778557d325ba4ad5c7da02ec9717c7e7b72e66 contract sha256 294d48c1adf6dc349d5a8ba8b2b7209f56346ca9c67f239a57c40d4124f6d41f
 pub trait NativeMethod: crate::method::Method {}
 impl NativeMethod for crate::methods::canonical::a2a_forward::Marker {}
 impl NativeMethod for crate::methods::canonical::approval_respond::Marker {}
@@ -22,8 +22,10 @@ impl NativeMethod for crate::methods::canonical::groups_create::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_discard::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_list_all::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_invite::Marker {}
+impl NativeMethod for crate::methods::canonical::groups_peer_reachable::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_register::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_revoke::Marker {}
+impl NativeMethod for crate::methods::canonical::groups_peer_seat::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_retry::Marker {}
 impl NativeMethod for crate::methods::canonical::image_attach_bytes::Marker {}
 impl NativeMethod for crate::methods::canonical::inbox_list::Marker {}
@@ -40,6 +42,8 @@ impl NativeMethod for crate::methods::canonical::prompt_resolve_unknown::Marker 
 impl NativeMethod for crate::methods::canonical::prompt_resume_queue::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_steer_queued::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_submit::Marker {}
+impl NativeMethod for crate::methods::canonical::rollback_file_history::Marker {}
+impl NativeMethod for crate::methods::canonical::rollback_file_restore::Marker {}
 impl NativeMethod for crate::methods::canonical::rollback_session_diff::Marker {}
 impl NativeMethod for crate::methods::canonical::runtime_describe::Marker {}
 impl NativeMethod for crate::methods::canonical::session_account_usage::Marker {}

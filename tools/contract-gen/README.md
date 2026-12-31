@@ -74,7 +74,8 @@ whose parameter models forbid unknown keys (and for `model.options` flags):
 (omitted when `false`), `ClientCapabilitiesParams.device` (omitted when
 `Device::Null` via `crate::overrides::is_device_null`),
 `McpServersTestParams.refresh`, `CanonicalSubmitParams.hermes_launched`,
-`CanonicalSubmitParams.observe_computer`, `CanonicalListParams.picker`,
+`CanonicalSubmitParams.hud_origin`, `CanonicalSubmitParams.observe_computer`,
+`CanonicalListParams.picker`,
 `ModelOptionsParams.picker_usage` and
 `VoiceTtsParams.stop` (each omitted when `false`). A missing or
 reshaped site fails generation rather than silently emitting the key.

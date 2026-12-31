@@ -1,4 +1,4 @@
-// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+// Hermes v1.1.2 commit d8778557d325ba4ad5c7da02ec9717c7e7b72e66 contract sha256 294d48c1adf6dc349d5a8ba8b2b7209f56346ca9c67f239a57c40d4124f6d41f
 pub const PROFILE_METHODS: &[&str] = &[
     "agents.list",
     "approval.pending",
@@ -76,8 +76,10 @@ pub const PROFILE_METHODS: &[&str] = &[
     "groups.log",
     "groups.members.update",
     "groups.peer.invite",
+    "groups.peer.reachable",
     "groups.peer.register",
     "groups.peer.revoke",
+    "groups.peer.seat",
     "groups.promote",
     "groups.rename",
     "groups.replica_state",
@@ -175,6 +177,8 @@ pub const PROFILE_METHODS: &[&str] = &[
     "reload.env",
     "request.answer",
     "rollback.diff",
+    "rollback.file_history",
+    "rollback.file_restore",
     "rollback.list",
     "rollback.restore",
     "rollback.session_diff",

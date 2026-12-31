@@ -1,4 +1,4 @@
-// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+// Hermes v1.1.2 commit d8778557d325ba4ad5c7da02ec9717c7e7b72e66 contract sha256 294d48c1adf6dc349d5a8ba8b2b7209f56346ca9c67f239a57c40d4124f6d41f
 #![allow(
     dead_code,
     clippy::derivable_impls,
@@ -160,6 +160,8 @@ pub struct AgentPluginRow {
     pub install_dir: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub installed_sha: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub installed_source: ::std::option::Option<::std::string::String>,
     pub key: ::std::string::String,
     pub name: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -840,6 +842,14 @@ impl ::std::convert::TryFrom<::std::string::String> for ApprovalEffectAction {
         value.parse()
     }
 }
+#[doc = "A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a\nunified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ApprovalFileDiff {
+    pub diff: ::std::string::String,
+    #[serde(default)]
+    pub partial: bool,
+    pub path: ::std::string::String,
+}
 #[doc = "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalJob {
@@ -959,6 +969,8 @@ pub struct ApprovalRequestParams {
     pub description: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub effect: ::std::option::Option<ApprovalEffect>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub file_diff: ::std::option::Option<ApprovalFileDiff>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub gateway_session_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -3009,6 +3021,8 @@ pub struct CanonicalEventsParams {
     #[serde(default)]
     pub last_sequence: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_bytes: ::std::option::Option<u64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub replay_epoch: ::std::option::Option<::std::string::String>,
@@ -3022,6 +3036,8 @@ pub struct CanonicalEventsResult {
     pub events: ::std::vec::Vec<CanonicalReplayEvent>,
     pub last_sequence: i64,
     pub latest_seq: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub more: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub open_requests: ::std::option::Option<::std::vec::Vec<OpenRequestEntry>>,
     pub replay_epoch: ::std::string::String,
@@ -3047,13 +3063,16 @@ pub struct CanonicalGroupsPeerInviteParams {
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalGroupsPeerRegisterParams {
     pub catalog: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub connection_id: ::std::option::Option<::std::string::String>,
     pub grant: ::std::string::String,
     pub member_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub room_id: ::std::string::String,
     pub target_profile: ::std::string::String,
-    pub target_url: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub target_url: ::std::option::Option<::std::string::String>,
 }
 #[doc = "`CanonicalGroupsPeerRevokeParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -3249,10 +3268,14 @@ pub struct CanonicalPendingPrompt {
         ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub execution_generation: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub file_diff: ::std::option::Option<ApprovalFileDiff>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub jobs: ::std::option::Option<::std::vec::Vec<ApprovalJob>>,
     pub kind: CanonicalPendingPromptKind,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub multi_select: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub optional: ::std::option::Option<bool>,
     pub prompt_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub question: ::std::option::Option<::std::string::String>,
@@ -3739,6 +3762,8 @@ pub struct CanonicalSessionInfo {
         ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
     >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub turn_started_at: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub unknown_toolsets: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub update_behind: ::std::option::Option<::serde_json::Value>,
@@ -3897,6 +3922,8 @@ pub struct CanonicalSnapshot {
     pub subscription_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub todo_state: ::std::option::Option<TodoState>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub turn_started_at: ::std::option::Option<f64>,
 }
 #[doc = "`CanonicalSnapshotInfo`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -3978,6 +4005,8 @@ pub struct CanonicalSnapshotInfo {
     pub tools: ::std::option::Option<
         ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
     >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub turn_started_at: ::std::option::Option<f64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub unknown_toolsets: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4074,6 +4103,8 @@ pub struct CanonicalSubmitParams {
     pub goal_resume: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
     pub hermes_launched: bool,
+    #[serde(default, skip_serializing_if = "::std::ops::Not::not")]
+    pub hud_origin: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub input_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4726,6 +4757,8 @@ pub struct ClientCapabilitiesResult {
     #[serde(default)]
     pub device_bridge_connections: bool,
     #[serde(default)]
+    pub device_bridge_hardware: bool,
+    #[serde(default)]
     pub device_bridge_profiles: bool,
     #[serde(default)]
     pub project_sessions_paging: bool,
@@ -4736,6 +4769,8 @@ pub struct ClientCapabilitiesResult {
 pub struct ClientHelloParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub capabilities: ::std::option::Option<ClientCapabilitiesParams>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub replay_budget_bytes: ::std::option::Option<u64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub replay_epoch: ::std::option::Option<::std::string::String>,
     #[serde(
@@ -4999,7 +5034,7 @@ pub struct CompletionItemsResult {
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub items: ::std::vec::Vec<CompletionItem>,
 }
-#[doc = "``agent.manual_compression_feedback.summarize_manual_compression``."]
+#[doc = "``agent.compaction.manual_compression_feedback.summarize_manual_compression``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct CompressionSummary {
     #[serde(default)]
@@ -7431,6 +7466,61 @@ impl ::std::convert::TryFrom<::std::string::String> for CorrectionStatus {
         value.parse()
     }
 }
+#[doc = "`Cpu`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct Cpu(::std::string::String);
+impl ::std::ops::Deref for Cpu {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<Cpu> for ::std::string::String {
+    fn from(value: Cpu) -> Self {
+        value.0
+    }
+}
+impl ::std::default::Default for Cpu {
+    fn default() -> Self {
+        Cpu("".to_string())
+    }
+}
+impl ::std::str::FromStr for Cpu {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 512usize {
+            return Err("longer than 512 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for Cpu {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Cpu {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for Cpu {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "`CreatedAt`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -9679,11 +9769,15 @@ pub struct GatewayReadyPayload {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub heartbeat: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hud_origin: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub observe_computer: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile_skins:
         ::std::option::Option<::std::collections::HashMap<::std::string::String, SkinPayload>>,
     pub replay_epoch: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub replay_paging: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reply_surface: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -9759,6 +9853,56 @@ impl ::std::convert::From<WaitBarrierUntil> for GoalSnapshotWaitBarrier {
 impl ::std::convert::From<WaitBarrierTarget> for GoalSnapshotWaitBarrier {
     fn from(value: WaitBarrierTarget) -> Self {
         Self::Target(value)
+    }
+}
+#[doc = "`GpusItem`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct GpusItem(::std::string::String);
+impl ::std::ops::Deref for GpusItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<GpusItem> for ::std::string::String {
+    fn from(value: GpusItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for GpusItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 512usize {
+            return Err("longer than 512 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for GpusItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GpusItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for GpusItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`Grant`"]
@@ -10123,19 +10267,59 @@ pub struct GroupsPeerInviteResult {
     pub grant: ::std::string::String,
     pub target_profile: ::std::string::String,
 }
+#[doc = "`GroupsPeerReachableParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct GroupsPeerReachableParams {
+    pub connection_ids: ::std::vec::Vec<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profiles: ::std::option::Option<
+        ::std::collections::HashMap<::std::string::String, ::std::vec::Vec<::std::string::String>>,
+    >,
+}
+#[doc = "One row per requested connection id."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(transparent)]
+pub struct GroupsPeerReachableResult(
+    pub ::std::collections::HashMap<::std::string::String, PeerMachine>,
+);
+impl ::std::ops::Deref for GroupsPeerReachableResult {
+    type Target = ::std::collections::HashMap<::std::string::String, PeerMachine>;
+    fn deref(&self) -> &::std::collections::HashMap<::std::string::String, PeerMachine> {
+        &self.0
+    }
+}
+impl ::std::convert::From<GroupsPeerReachableResult>
+    for ::std::collections::HashMap<::std::string::String, PeerMachine>
+{
+    fn from(value: GroupsPeerReachableResult) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::std::collections::HashMap<::std::string::String, PeerMachine>>
+    for GroupsPeerReachableResult
+{
+    fn from(value: ::std::collections::HashMap<::std::string::String, PeerMachine>) -> Self {
+        Self(value)
+    }
+}
 #[doc = "`GroupsPeerRegisterParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct GroupsPeerRegisterParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cancellation_scope_id: ::std::option::Option<::std::string::String>,
     pub catalog: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub connection_id: ::std::option::Option<::std::string::String>,
     pub grant: ::std::string::String,
     pub member_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
     pub room_id: ::std::string::String,
     pub target_profile: ::std::string::String,
-    pub target_url: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub target_url: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub trace_id: ::std::option::Option<::std::string::String>,
 }
@@ -10168,6 +10352,15 @@ impl ::std::default::Default for GroupsPeerRevokeResult {
             revoked: defaults::default_bool::<true>(),
         }
     }
+}
+#[doc = "`GroupsPeerSeatParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct GroupsPeerSeatParams {
+    pub connection_id: ::std::string::String,
+    pub member_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub room_id: ::std::string::String,
 }
 #[doc = "`GroupsPromoteParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -12534,6 +12727,8 @@ pub struct ModelOptionsResult {
     #[serde(default)]
     pub provider: ::std::string::String,
     pub providers: ::std::vec::Vec<ModelOptionProvider>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub serving_fallback: ::std::option::Option<PickerFallbackRoute>,
 }
 #[doc = "``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``\"\"`` unknown,\n``\"free\"``); the sale fields are Nous Portal-only."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -13626,11 +13821,29 @@ pub struct PdfPage {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub width: ::std::option::Option<i64>,
 }
+#[doc = "``ready``: every wanted profile can be seated now, else the first ``reason`` why not."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PeerMachine {
+    pub catalogs: ::std::collections::HashMap<::std::string::String, RoomLinkCatalog>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub installation_id: ::std::option::Option<::std::string::String>,
+    pub ready: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+}
 #[doc = "`PeerRouteStatus`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PeerRouteStatus {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub connection_id: ::std::option::Option<::std::string::String>,
     pub member_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub queued: ::std::option::Option<i64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
     pub room_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub since: ::std::option::Option<f64>,
     pub status: ::std::string::String,
 }
 #[doc = "One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``\nrenders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."]
@@ -13648,6 +13861,8 @@ pub struct PendingApproval {
     pub command: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub description: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub file_diff: ::std::option::Option<ApprovalFileDiff>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub jobs: ::std::option::Option<::std::vec::Vec<ApprovalJob>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14150,6 +14365,12 @@ pub struct PetThumbResult {
     pub data_uri: ::std::option::Option<::std::string::String>,
     pub ok: bool,
     pub slug: ::std::string::String,
+}
+#[doc = "`PickerFallbackRoute`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PickerFallbackRoute {
+    pub model: ::std::string::String,
+    pub provider: ::std::string::String,
 }
 #[doc = "`PingParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -16623,6 +16844,8 @@ pub struct PromptSubmitParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub goal_resume: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hud_origin: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub interrupted: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
@@ -17603,6 +17826,63 @@ pub struct RollbackDiffResult {
     #[serde(default)]
     pub stat: ::std::string::String,
 }
+#[doc = "``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from\n``versions``, to also read that version."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RollbackFileHistoryParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hash: ::std::option::Option<::std::string::String>,
+    pub path: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub session_id: ::std::string::String,
+}
+#[doc = "``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``\nis the sha256 of the file on disk (``\"\"`` when checkpoints are off) and ``matches`` the newest\nversion with those bytes. A later checkpoint can rename every hash, so reload after a restore."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RollbackFileHistoryResult {
+    pub current_hash: ::std::string::String,
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub matches: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub preview: ::std::option::Option<RollbackFilePreview>,
+    pub versions: ::std::vec::Vec<RollbackFileVersion>,
+}
+#[doc = "The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or\n``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside\n``text``, why there is no ``diff``. Nothing is ever cut short."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
+pub struct RollbackFilePreview {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub diff: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub image: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub text: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub unavailable: ::std::option::Option<::std::string::String>,
+}
+#[doc = "``hash`` and ``current_hash`` as ``rollback.file_history`` returned them."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RollbackFileRestoreParams {
+    pub current_hash: ::std::string::String,
+    pub hash: ::std::string::String,
+    pub path: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    pub session_id: ::std::string::String,
+}
+#[doc = "``ok: false`` carries the reason. The file is only replaced once its current content is proven to\nbe in a checkpoint."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RollbackFileRestoreResult {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub ok: bool,
+}
+#[doc = "One retained content of the file, named by the first checkpoint that holds it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct RollbackFileVersion {
+    pub hash: ::std::string::String,
+    pub reason: ::std::string::String,
+    pub timestamp: f64,
+}
 #[doc = "`RollbackListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct RollbackListParams {
@@ -18302,7 +18582,7 @@ pub struct SessionActivateResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub turn_started_at: ::std::option::Option<f64>,
 }
-#[doc = "``server._session_live_item``."]
+#[doc = "``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the\nsession was created; ``turn_started_at`` when its running turn started (null while idle)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionActiveItem {
     pub current: bool,
@@ -18317,6 +18597,8 @@ pub struct SessionActiveItem {
     pub started_at: f64,
     pub status: LiveSessionStatus,
     pub title: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub turn_started_at: ::std::option::Option<f64>,
 }
 #[doc = "`SessionActiveListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
@@ -18575,7 +18857,7 @@ pub struct SessionContextBreakdownParams {
     pub profile: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
 }
-#[doc = "``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists)."]
+#[doc = "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionContextBreakdownResult {
     pub categories: ::std::vec::Vec<ContextCategory>,
@@ -19374,6 +19656,8 @@ pub struct SessionReplaySnapshot {
     pub events: ::std::vec::Vec<CanonicalReplayEvent>,
     pub last_sequence: i64,
     pub latest_seq: i64,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub more: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub open_requests: ::std::option::Option<::std::vec::Vec<OpenRequestEntry>>,
     pub replay_epoch: ::std::string::String,
@@ -23378,7 +23662,7 @@ pub struct UndoRollbackHint {
     pub files: ::std::vec::Vec<::std::string::String>,
     pub text: ::std::string::String,
 }
-#[doc = "``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."]
+#[doc = "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -23627,6 +23911,8 @@ pub struct UserDeviceDescriptor {
     pub connection_id: ConnectionId,
     pub cwd: Cwd,
     pub device_id: DeviceId,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub hardware: ::std::option::Option<UserDeviceHardware>,
     pub home: Home,
     pub hostname: Hostname,
     pub mode: UserDeviceDescriptorMode,
@@ -23740,6 +24026,28 @@ impl<'de> ::serde::Deserialize<'de> for UserDeviceDescriptorOnProfilesItem {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "What the user's computer can take on, so the agent can pick a machine for a job. A value the app\ncould not read is left out."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct UserDeviceHardware {
+    #[serde(default)]
+    pub cores: i64,
+    #[serde(default = "defaults::user_device_hardware_cpu")]
+    pub cpu: Cpu,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub gpus: ::std::vec::Vec<GpusItem>,
+    #[serde(default)]
+    pub memory_gb: i64,
+}
+impl ::std::default::Default for UserDeviceHardware {
+    fn default() -> Self {
+        Self {
+            cores: Default::default(),
+            cpu: defaults::user_device_hardware_cpu(),
+            gpus: Default::default(),
+            memory_gb: Default::default(),
+        }
     }
 }
 #[doc = "The Desktop's \"Execution on this computer\" setting is Off: only the install and optional connection\nids, never the machine's facts (hostname, user, home, OS). It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before."]
@@ -24728,7 +25036,7 @@ pub struct WakeStartParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub surface: ::std::option::Option<::std::string::String>,
 }
-#[doc = "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."]
+#[doc = "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the\nwake_word setting that cannot work / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct WakeStartResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -24816,7 +25124,7 @@ pub struct WakeUnheardPhrase {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub taken_by: ::std::option::Option<::std::string::String>,
 }
-#[doc = "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript. An owner predating any of them omits it."]
+#[doc = "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct WorkerAdoption {
     #[serde(default)]
@@ -24831,6 +25139,8 @@ pub struct WorkerAdoption {
     pub publish_excluded_tail_ids: bool,
     pub session_id: ::std::string::String,
     pub status: ::std::string::String,
+    #[serde(default)]
+    pub turn_clock: bool,
 }
 #[doc = "A ``worker_executions`` row without its adoption digest."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
@@ -25222,6 +25532,9 @@ pub mod defaults {
     }
     pub(super) fn user_device_descriptor_connection_id() -> super::ConnectionId {
         super::ConnectionId("".to_string())
+    }
+    pub(super) fn user_device_hardware_cpu() -> super::Cpu {
+        super::Cpu("".to_string())
     }
     pub(super) fn user_device_off_connection_id() -> super::ConnectionId {
         super::ConnectionId("".to_string())

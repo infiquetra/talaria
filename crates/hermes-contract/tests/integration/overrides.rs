@@ -242,7 +242,8 @@ fn parameters_newer_than_the_oldest_gateway_stay_off_the_wire_until_set() {
     let options: ModelOptionsParams = serde_json::from_value(json!({})).unwrap();
     let tts: VoiceTtsParams = serde_json::from_value(json!({"text": "hello"})).unwrap();
     for (value, key) in [
-        (submit, "observe_computer"),
+        (submit.clone(), "observe_computer"),
+        (submit, "hud_origin"),
         (
             serde_json::to_value(CanonicalListParams::default()).unwrap(),
             "picker",

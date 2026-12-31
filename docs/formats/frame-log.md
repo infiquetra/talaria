@@ -117,7 +117,8 @@ the secret would already be on disk. The rules, in the order they apply to an ob
    (`path`); `pdf.attach` (`content_base64`, `data`, `filename`, `path`); `prompt.submit` and
    `prompt.replace_queued` (`path`); `request.answer` (`result`, kept as an `approval` answer only
    when the request it answers was an approval). The prompt text is kept: a user who records a
-   real session records what they typed.
+   real session records what they typed. For `groups.peer.reachable`, the recorder withholds the
+   entire `profiles` map because it links saved connections to profile names.
 2. **Free text.** The recorder withholds `system_prompt`, `credential_hint`, `launch_request`
    and `connect_url` at any depth.
 3. **Credential names.** The shared redactor compares names without case or separators.
