@@ -64,7 +64,7 @@ could work with the remote itself: with the saved sign-in as `Authorization: Bea
 
 ### Shell commands that answer for this computer while `default_remote` is set
 
-`talaria capabilities skills`, `talaria profiles` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
+`talaria capabilities skills`, `talaria profiles`, `talaria fleet list` and `talaria configure --dry-run` show the Hermes on this computer and don't say so. S.
 
 ### Two features that only a person can try for the first time
 
