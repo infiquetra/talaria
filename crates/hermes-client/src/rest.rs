@@ -825,6 +825,17 @@ mod tests {
     }
 
     #[test]
+    fn pending_memory_requests_leave_no_id_profile_or_text_in_a_recording() {
+        for route in [
+            "/api/memory/pending?profile=work",
+            "/api/memory/pending/1234abcd/approve?profile=work",
+            "/api/memory/pending/all/discard?profile=work",
+        ] {
+            assert_eq!(flight_route(route), ("/api/memory/*", false));
+        }
+    }
+
+    #[test]
     fn usage_totals_keep_their_route_and_never_their_body() {
         assert_eq!(
             flight_route("/api/analytics/usage?days=30"),

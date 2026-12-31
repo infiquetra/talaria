@@ -121,6 +121,33 @@ impl fmt::Debug for LearnedProblem {
     }
 }
 
+/// A proposed change, with the complete preview for all its operations.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingMemory {
+    pub id: String,
+    pub summary: LearnedText,
+    pub text: LearnedText,
+    pub stale: bool,
+    pub unpinned: bool,
+}
+impl fmt::Debug for PendingMemory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingMemory").finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewOutcome {
+    Count {
+        done: usize,
+        failed: usize,
+        gone: usize,
+        warned: bool,
+    },
+    Refused(LearnedProblem),
+    Lost,
+}
+
 /// A change of one entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnedChange {
@@ -133,6 +160,13 @@ pub enum LearnedChange {
 pub enum LearnedEffect {
     /// Read the list.
     List { op: u64 },
+    /// The exact selection confirmed on the Learned tab, even when choosing all.
+    Review {
+        op: u64,
+        ids: Vec<String>,
+        all: bool,
+        approve: bool,
+    },
     /// Read the list with the whole text of every memory, and the text of this skill.
     Check { op: u64, skill: Option<String> },
     /// Read one text.
@@ -155,6 +189,7 @@ impl fmt::Debug for LearnedEffect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (name, op) = match self {
             Self::List { op } => ("List", op),
+            Self::Review { op, .. } => ("Review", op),
             Self::Check { op, .. } => ("Check", op),
             Self::Read { op, .. } => ("Read", op),
             Self::Write { op, .. } => ("Write", op),
@@ -220,6 +255,9 @@ pub enum LearnedKey {
     Open,
     Edit,
     Delete,
+    Approve,
+    ApproveAll,
+    DiscardAll,
     Reload,
     Copy,
     Save,
@@ -239,6 +277,11 @@ pub enum LearnedInput {
         /// The clock when the list was read, in seconds since 1970.
         at: i64,
         result: Result<Vec<LearnedEntry>, LearnedProblem>,
+        pending: Result<Vec<PendingMemory>, LearnedProblem>,
+    },
+    Reviewed {
+        op: u64,
+        outcome: ReviewOutcome,
     },
     Checked {
         op: u64,

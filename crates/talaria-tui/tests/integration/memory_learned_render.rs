@@ -64,6 +64,7 @@ impl Page {
             .map(|entry| (entry.id.clone(), entry.text.as_str().to_owned()))
             .collect();
         let listed = LearnedInput::Listed {
+            pending: Ok(Vec::new()),
             op: *op,
             at: NOW,
             result: Ok(entries),
@@ -428,5 +429,87 @@ fn a_small_terminal_says_what_it_needs() {
             "{screen}"
         );
         assert!(!screen.contains("Fact"), "{screen}");
+    }
+}
+
+#[test]
+fn pending_memories_are_readable_and_every_decision_starts_on_cancel() {
+    for size in SIZES {
+        let mut page = Page::new(many(2));
+        let effects = page.press("ctrl+r", size);
+        let [MemoryEffect::Learned(LearnedEffect::List { op })] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        let item = |id: &str, stale| PendingMemory {
+            id: id.into(),
+            summary: "Change indentation".into(),
+            text: LearnedText::new(format!(
+                "Before\n{}\nAfter\nSam prefers tabs.",
+                "long text\n".repeat(50)
+            )),
+            stale,
+            unpinned: false,
+        };
+        let listed = LearnedInput::Listed {
+            op: *op,
+            at: NOW,
+            result: Ok(many(2)),
+            pending: Ok(vec![item("1234abcd", true), item("77777777", false)]),
+        };
+        page.state.update(MemoryInput::Learned(listed), page.now);
+        page.press("up", size);
+        page.press("up", size);
+        let screen = page.draw(size);
+        for words in [
+            "2 pending",
+            "> pending",
+            "out of date",
+            "Enter review",
+            "A approve all",
+            "D discard all",
+        ] {
+            assert!(screen.contains(words), "{screen}");
+        }
+        page.press("enter", size);
+        let screen = page.draw(size);
+        for words in ["Before", "out of date", "d discard"] {
+            assert!(screen.contains(words), "{screen}");
+        }
+        page.press("end", size);
+        assert!(page.draw(size).contains("Sam prefers tabs."));
+        assert!(page.press("e", size).is_empty());
+        page.press("esc", size);
+        page.press("down", size);
+        for (chord, verb, all) in [
+            ("a", "Approve", false),
+            ("d", "Discard", false),
+            ("A", "Approve", true),
+            ("D", "Discard", true),
+        ] {
+            assert!(page.press(chord, size).is_empty());
+            let screen = page.draw(size);
+            assert!(
+                screen.contains("> [ Cancel ]") && screen.contains(verb),
+                "{screen}"
+            );
+            assert_eq!(screen.contains("all 2"), all, "{screen}");
+            assert!(page.press("enter", size).is_empty());
+            assert!(page.view().question.is_none());
+        }
+        page.press("A", size);
+        page.press("right", size);
+        let effects = page.press("enter", size);
+        let [
+            MemoryEffect::Learned(LearnedEffect::Review {
+                ids,
+                all: true,
+                approve: true,
+                ..
+            }),
+        ] = effects.as_slice()
+        else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(ids, &["1234abcd", "77777777"]);
     }
 }
