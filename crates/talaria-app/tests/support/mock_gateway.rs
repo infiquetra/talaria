@@ -2566,8 +2566,9 @@ fn plan_subagent_method(
 /// The task id the mock gives every accepted side question.
 pub const SIDE_TASK_ID: &str = "btw_1a2b3c";
 
-/// The handshake, session, profile, finite-turn, model, rollback, context and export methods the mock answers.
-pub const SESSION_METHODS: [&str; 28] = [
+/// The handshake, heartbeat, session, profile, finite-turn, model, rollback, context and export methods the mock answers.
+pub const SESSION_METHODS: [&str; 29] = [
+    "gateway.ping",
     "runtime.describe",
     "client.capabilities",
     "client.activity",
@@ -4304,6 +4305,7 @@ fn plan_session_method(
         state.sess.stream_stopped.insert(admission);
     }
     let result = match method {
+        "gateway.ping" => Ok(json!({"ok": true})),
         "runtime.describe" => Ok(describe_result(state)),
         "config.get" if params["key"].as_str() == Some("skin") => handle_skin_get(state, params),
         "config.set" if params["key"].as_str() == Some("skin") => {

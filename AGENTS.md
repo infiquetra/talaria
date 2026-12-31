@@ -62,6 +62,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+Run process tests with normal interrupt handling. A shell background job can inherit ignored
+interrupts and let a signalled child report success. See the [release guide](tools/release/README.md).
+
 Use fresh request and submission IDs for each independent live test run. Reuse them only to retry
 the same operation because Hermes remembers finished turns.
 

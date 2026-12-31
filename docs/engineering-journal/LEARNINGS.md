@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — The session mock must answer the client's heartbeat
+
+**Evidence.** The short session passed, but the 1,000-turn release test rejected `gateway.ping`.
+A direct call to the mock returned `unknown_method`. The recorded `live_schema_agent_returns_object`
+exchange shows an empty object as the request and `{"ok":true}` as the result.
+
+**Mechanism.** The client schedules a heartbeat every 15 seconds. Short runs could end before
+the first one. Adding the recorded reply to the mock's validated session methods let all
+1,000 turns complete. The regression test also checks that extra fields cause `invalid_params`.
+
+**Rule.** Test periodic requests directly as well as in long sessions.
+
+## 2026-12-31 — Background release jobs can ignore interrupts
+
+**Evidence.** The join search signal test expected an interrupted child to give no answer.
+It got exit code zero and a successful answer when Bash launched the suite in the background.
+The same test passed in the foreground and with the default interrupt and quit handlers restored.
+
+**Mechanism.** With job control off, Bash starts a background job ignoring `SIGINT` and `SIGQUIT`.
+The runner's ignored signal mask was `0x6`. The test child inherited it across program launches.
+
+**Rule.** Preserve normal signal handling when launching process tests unattended.
+
 ## 2026-12-31 — Every command pays for all recordings that are kept
 
 **Evidence.** On 2026-12-30 five tests of `talaria fleet list` ran into their limit of 30 seconds, in a home with about 4,800 recordings and right after a
