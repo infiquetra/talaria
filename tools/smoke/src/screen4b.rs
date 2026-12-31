@@ -51,7 +51,7 @@ fn columns(line: &str) -> Vec<&str> {
         .collect()
 }
 
-pub(crate) fn title_line(line: &str) -> &str {
+fn title_line(line: &str) -> &str {
     let line = line.trim();
     line.strip_prefix("Keyboard only · ")
         .or_else(|| line.strip_prefix(MEMORY_SETTINGS_TAB))
@@ -66,7 +66,19 @@ pub fn overlay_title_found(text: &str, title_fmt: &str, profile: &str) -> bool {
         if title_fmt == MEMORY_TITLE_FMT && line.trim().starts_with("Tab:") {
             return line.trim().strip_prefix(MEMORY_SETTINGS_TAB) == Some(title.as_str());
         }
-        columns(title_line(line)).first() == Some(&title.as_str())
+        let line = title_line(line);
+        if title_fmt == CRON_TITLE_FMT
+            && let Some(inbox) = line.strip_prefix(CRON_INBOX_PREFIX)
+        {
+            return inbox
+                .split_once(" unread · profile ")
+                .is_some_and(|(count, name)| {
+                    !count.is_empty()
+                        && count.bytes().all(|byte| byte.is_ascii_digit())
+                        && name == profile
+                });
+        }
+        columns(line).first() == Some(&title.as_str())
     })
 }
 
@@ -376,7 +388,7 @@ pub(crate) fn turn_active(text: &str) -> bool {
                 })
             })
 }
-pub fn idle_screen(text: &str) -> bool {
+pub(crate) fn overlay_open(text: &str) -> bool {
     let titles = [
         MCP_TITLE_FMT,
         CAPABILITIES_TITLE_FMT,
@@ -384,15 +396,17 @@ pub fn idle_screen(text: &str) -> bool {
         CRON_TITLE_FMT,
         MESSAGING_TITLE_FMT,
     ];
-    let has_title = text.lines().any(|line| {
-        titles.iter().any(|title| {
-            title_line(line).starts_with(title.split("<name>").next().unwrap_or(title))
-        })
-    });
-    !has_title
-        && !consent_hint_found(text)
-        && !turn_active(text)
-        && crate::screen::empty_composer(text)
+    text.lines().any(|line| {
+        let line = title_line(line);
+        line.starts_with(CRON_INBOX_PREFIX)
+            || titles
+                .iter()
+                .any(|title| line.starts_with(title.split("<name>").next().unwrap_or(title)))
+    }) || consent_hint_found(text)
+}
+
+pub fn idle_screen(text: &str) -> bool {
+    !overlay_open(text) && !turn_active(text) && crate::screen::empty_composer(text)
 }
 
 #[cfg(test)]

@@ -261,6 +261,29 @@ fn cron_rows_parsed_with_state() {
 }
 
 #[test]
+fn cron_title_requires_a_numeric_inbox_and_exact_profile() {
+    for count in ["0", "12"] {
+        let title = format!("Scheduled jobs · Inbox: {count} unread · profile fixture");
+        assert!(overlay_title_found(&title, CRON_TITLE_FMT, "fixture"));
+        assert!(!overlay_title_found(&title, CRON_TITLE_FMT, "default"));
+        assert!(!idle_screen(&format!("{title}\n>")));
+    }
+    for wrong in [
+        "Scheduled jobs · Inbox:  unread · profile fixture",
+        "Scheduled jobs · Inbox: -1 unread · profile fixture",
+        "Scheduled jobs · Inbox: 1x unread · profile fixture",
+        "Scheduled jobs · Inbox: 1 unread · profile fixture-extra",
+        "Scheduled jobs · Inbox: 1 unread · profile fixture  extra",
+        "> Scheduled jobs · Inbox: 1 unread · profile fixture",
+    ] {
+        assert!(
+            !overlay_title_found(wrong, CRON_TITLE_FMT, "fixture"),
+            "{wrong}"
+        );
+    }
+}
+
+#[test]
 fn cron_empty_text_found() {
     assert_eq!(
         CRON_EMPTY_FMT.replace("<name>", "fixture"),

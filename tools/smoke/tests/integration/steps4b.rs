@@ -767,6 +767,33 @@ pair!(
         ),
     ]
 );
+#[test]
+fn cron_browse_checks_the_inbox_title_and_empty_list_before_dismissal() {
+    let file = "cron-browse-r1.txt";
+    let old = scripts4b::fixture(file, &[]);
+    let screen = "Scheduled jobs · Inbox: 0 unread · profile fixture
+No scheduled jobs in profile fixture. Ctrl+N creates one.
+Tab inbox · Enter details · Ctrl+N new · Ctrl+T run now · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close
+";
+    let change = (file, old.as_str(), screen);
+    let exec = exec_4b(&script_4b(&[change]), true, false, 1.0, 900);
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    check_failure(
+        "cron-browse",
+        &[(
+            file,
+            &old,
+            &screen.replace("Ctrl+N creates one.", "Loading failed."),
+        )],
+        "the job list shows neither rows with a state nor the empty text",
+    );
+    check_failure(
+        "cron-browse",
+        &[change, ("@stuck-cron-browse", "", "")],
+        "the scheduled jobs overlay did not close after 3 Esc",
+    );
+}
+
 pair!(
     cron_browse_passes_on_the_recorded_screen,
     cron_browse_fails_with_its_exact_reason,

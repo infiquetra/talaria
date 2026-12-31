@@ -329,11 +329,16 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
             } else if let Some((step, title, _)) =
                 ended.filter(|(step, _, _)| flag(&format!("@stuck-{step}")))
             {
-                let _ = step;
-                rule = rule
-                    .repeat()
-                    .clear()
-                    .append(&format!("{title} · profile fixture\n"));
+                let heading = if step == "cron-browse" {
+                    fixture("cron-browse-r1.txt", replacements)
+                        .lines()
+                        .next()
+                        .expect("scheduled jobs title")
+                        .to_owned()
+                } else {
+                    format!("{title} · profile fixture")
+                };
+                rule = rule.repeat().clear().append(&format!("{heading}\n"));
             } else {
                 rule = rule.clear().append(&fixture(name, replacements));
             }

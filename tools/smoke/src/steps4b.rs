@@ -70,21 +70,6 @@ pub(crate) fn submit(run: &Run<'_>, pane: &PaneId, value: &str) -> Result<(), Ab
     run.clock.sleep(Duration::from_millis(300));
     Ok(())
 }
-fn overlay_open(text: &str) -> bool {
-    [
-        MCP_TITLE_FMT,
-        CAPABILITIES_TITLE_FMT,
-        MEMORY_TITLE_FMT,
-        CRON_TITLE_FMT,
-        MESSAGING_TITLE_FMT,
-    ]
-    .iter()
-    .any(|format| {
-        let prefix = format.split("<name>").next().unwrap_or(format);
-        text.lines()
-            .any(|line| title_line(line).starts_with(prefix))
-    }) || consent_hint_found(text)
-}
 pub(crate) fn safe_fallback(text: &str, submitted: &str) -> bool {
     !overlay_open(text)
         && !crate::steps::card_words(text)

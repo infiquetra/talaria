@@ -190,6 +190,15 @@ The Learned page names the same profile with the brackets around Learned instead
 **Rule.** Either tab means the memory overlay is open. Only the selected Settings tab
 with the requested profile starts the checks of the provider, files and curator.
 
+## 2026-12-31 — The scheduled jobs title can include an unread count
+
+**Evidence.** The phase 4b check waited for `Scheduled jobs · profile fixture` while
+Talaria showed `Scheduled jobs · Inbox: 0 unread · profile fixture` above the empty list.
+The same heading can stay on screen after Esc.
+
+**Rule.** Match the full count and profile when opening the page. Use the same overlay
+check before sending another Enter and before declaring the composer idle.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.

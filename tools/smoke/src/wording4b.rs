@@ -64,6 +64,7 @@ pub const UNKNOWN_COMMAND_PREFIX: &str = "Hermes refused /";
 
 // Scheduled jobs: profile title, empty list, and visible state words.
 pub const CRON_TITLE_FMT: &str = "Scheduled jobs · profile <name>";
+pub(crate) const CRON_INBOX_PREFIX: &str = "Scheduled jobs · Inbox: ";
 pub const CRON_EMPTY_FMT: &str = "No scheduled jobs in profile <name>. ctrl+n creates one.";
 pub const CRON_STATES: [&str; 2] = ["next in", "paused"];
 
