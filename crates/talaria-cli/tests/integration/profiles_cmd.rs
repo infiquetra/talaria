@@ -26,7 +26,8 @@ fn served_row(name: &str, model: Option<(&str, &str)>) -> ProfileRow {
 }
 
 fn run_profiles(home: &std::path::Path, tail: &[&str]) -> std::process::Output {
-    let child = crate::support::command(home)
+    let user = tempfile::tempdir().expect("a private Talaria home");
+    let child = crate::support::command(user.path())
         .arg("profiles")
         .args(tail)
         .env("HERMES_HOME", home)
