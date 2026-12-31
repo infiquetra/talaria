@@ -595,6 +595,89 @@ pair!(
         ),
     ]
 );
+#[test]
+fn memory_open_reads_the_settings_tab_and_its_file_rows() {
+    let file = "memory-open-r1.txt";
+    let original = scripts4b::fixture(file, &[]);
+    let screen = "Tab: [Settings]  Learned   Memory · profile fixture
+MEMORY PROVIDER  active: built-in only
+ > ● built-in only        Hermes's own MEMORY.md and USER.md                                    in use
+BUILT-IN MEMORY
+    Agent memory (MEMORY.md)                                                                    empty
+    User profile (USER.md)                                                                      empty
+SKILL CURATOR
+   active
+Runs every 7 days after 2 h idle. Marks unused skills stale after 14 days, archives after 30.
+Last run or first check: 2026-12-30 10:00 UTC
+Enter open · u use · s memory settings · k curator settings · Ctrl+R reload · Esc close
+";
+    let exec = exec_4b(
+        &script_4b(&[(file, &original, screen)]),
+        true,
+        false,
+        1.0,
+        900,
+    );
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    let (start, end) = span(&exec, "memory-open");
+    assert_eq!(
+        inputs(&exec.term.calls()[start..end]),
+        ["text:/memory-settings", "key:enter", "key:esc"]
+    );
+    for (before, after, reason) in [
+        (
+            "[Settings]  Learned",
+            " Settings  [Learned]",
+            "memory did not show \"Memory · profile fixture\" within 30 s",
+        ),
+        (
+            "profile fixture",
+            "profile default",
+            "memory did not show \"Memory · profile fixture\" within 30 s",
+        ),
+        (
+            "BUILT-IN MEMORY",
+            "BUILT-IN FILES",
+            "memory section BUILT-IN MEMORY missing",
+        ),
+        (
+            "Agent memory (MEMORY.md)",
+            "Agent memory",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "User profile (USER.md)",
+            "User profile",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "empty",
+            "unknown",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "   active",
+            "   unknown",
+            "the curator row shows none of active, paused, off",
+        ),
+    ] {
+        let broken = screen.replace(before, after);
+        check_failure("memory-open", &[(file, &original, &broken)], reason);
+    }
+    check_failure(
+        "memory-open",
+        &[
+            (file, &original, screen),
+            (
+                "memory-open-r2.txt",
+                ">",
+                "Tab: [Settings]  Learned   Memory · profile fixture\n>",
+            ),
+        ],
+        "the memory title is still shown after Esc",
+    );
+}
+
 pair!(
     memory_open_passes_on_the_recorded_screen,
     memory_open_fails_with_its_exact_reason,

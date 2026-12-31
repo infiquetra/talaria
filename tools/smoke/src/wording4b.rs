@@ -47,6 +47,8 @@ pub const NEXT_STEP: &str = "Next step:";
 
 // Memory: profile title and the ordered section headings.
 pub const MEMORY_TITLE_FMT: &str = "Memory · profile <name>";
+pub(crate) const MEMORY_SETTINGS_TAB: &str = "Tab: [Settings]  Learned   ";
+pub(crate) const MEMORY_LEARNED_TAB: &str = "Tab:  Settings  [Learned]  ";
 pub const MEMORY_SECTIONS: [&str; 3] = ["MEMORY PROVIDER", "BUILT-IN MEMORY", "SKILL CURATOR"];
 // Memory: built-in provider, empty files, file labels, and curator states.
 pub const MEMORY_BUILT_IN: &str = "built-in only";

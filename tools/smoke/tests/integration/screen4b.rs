@@ -29,6 +29,28 @@ fn keyboard_only_title_keeps_the_profile_and_blocks_idle() {
 }
 
 #[test]
+fn the_memory_settings_tab_identifies_the_exact_profile() {
+    let title = "Tab: [Settings]  Learned   Memory · profile fixture";
+    assert!(overlay_title_found(title, MEMORY_TITLE_FMT, "fixture"));
+    assert!(!overlay_title_found(title, MEMORY_TITLE_FMT, "default"));
+    for wrong in [
+        "Tab:  Settings  [Learned]  Memory · profile fixture",
+        "Tab: [Settings]  Learned   Memory · profile fixture-extra",
+        "Tab: [Settings]  Learned   Memory · profile fixture  other",
+        "> Tab: [Settings]  Learned   Memory · profile fixture",
+        "notice: Tab: [Settings]  Learned   Memory · profile fixture",
+    ] {
+        assert!(
+            !overlay_title_found(wrong, MEMORY_TITLE_FMT, "fixture"),
+            "{wrong}"
+        );
+    }
+    for header in [title, "Tab:  Settings  [Learned]  Memory · profile fixture"] {
+        assert!(!idle_screen(&format!("{header}\n>")));
+    }
+}
+
+#[test]
 fn overlay_title_found_with_profile() {
     for (file, title, exact) in [
         (

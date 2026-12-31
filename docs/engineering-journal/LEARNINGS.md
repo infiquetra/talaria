@@ -181,6 +181,15 @@ reply to `/mcp catalogue` gives the notice “This Hermes has no catalogue of MC
 **Rule.** Check that Tab leaves Servers open, the filter works and Esc clears it. Ask
 for the catalogue by name and require the notice before counting the hidden case as a pass.
 
+## 2026-12-31 — Both memory tabs name the same profile
+
+**Evidence.** The phase 4b rehearsal timed out on `/memory-settings` with the three
+sections already visible. Talaria puts `Tab: [Settings]  Learned` before the title.
+The Learned page names the same profile with the brackets around Learned instead.
+
+**Rule.** Either tab means the memory overlay is open. Only the selected Settings tab
+with the requested profile starts the checks of the provider, files and curator.
+
 ## 2026-12-29 — The address that Hermes lists for a webhook is often not the one that answers
 
 **Evidence.** Stock Hermes v1.1.1 with its gateway in the lab, each address tried with a signed request.

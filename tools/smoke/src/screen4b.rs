@@ -53,13 +53,21 @@ fn columns(line: &str) -> Vec<&str> {
 
 pub(crate) fn title_line(line: &str) -> &str {
     let line = line.trim();
-    line.strip_prefix("Keyboard only · ").unwrap_or(line)
+    line.strip_prefix("Keyboard only · ")
+        .or_else(|| line.strip_prefix(MEMORY_SETTINGS_TAB))
+        .or_else(|| line.strip_prefix(MEMORY_LEARNED_TAB))
+        .unwrap_or(line)
 }
 
 pub fn overlay_title_found(text: &str, title_fmt: &str, profile: &str) -> bool {
     let title = title_fmt.replace("<name>", profile);
-    text.lines()
-        .any(|line| columns(title_line(line)).first() == Some(&title.as_str()))
+    text.lines().any(|line| {
+        // Both tabs keep the overlay open, but /memory-settings must land on Settings.
+        if title_fmt == MEMORY_TITLE_FMT && line.trim().starts_with("Tab:") {
+            return line.trim().strip_prefix(MEMORY_SETTINGS_TAB) == Some(title.as_str());
+        }
+        columns(title_line(line)).first() == Some(&title.as_str())
+    })
 }
 
 pub fn mcp_rows(text: &str) -> Vec<McpRow> {
