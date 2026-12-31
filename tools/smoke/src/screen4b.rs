@@ -164,7 +164,7 @@ pub(crate) fn mcp_servers_only(text: &str, filtered: bool) -> bool {
     };
     valid
         && lines
-            .last()
+            .next_back()
             .is_some_and(|line| line.starts_with("Enter tools · "))
         && !text.contains("Catalogue")
         && !text.contains("Hermes's catalogue")
