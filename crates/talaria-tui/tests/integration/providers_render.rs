@@ -330,6 +330,7 @@ fn opens_without_waiting_and_idles() {
             model: String::new(),
             provider: String::new(),
             providers: Vec::new(),
+            serving_fallback: None,
         })),
         began,
     );

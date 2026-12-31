@@ -1,4 +1,4 @@
-// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+// Hermes v1.1.2 commit d8778557d325ba4ad5c7da02ec9717c7e7b72e66 contract sha256 294d48c1adf6dc349d5a8ba8b2b7209f56346ca9c67f239a57c40d4124f6d41f
 pub mod legacy {
     pub mod agents_list {
         pub const NAME: &str = "agents.list";
@@ -847,6 +847,17 @@ pub mod legacy {
             type Result = Result;
         }
     }
+    pub mod groups_peer_reachable {
+        pub const NAME: &str = "groups.peer.reachable";
+        pub type Params = crate::schemas::GroupsPeerReachableParams;
+        pub type Result = crate::schemas::GroupsPeerReachableResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod groups_peer_register {
         pub const NAME: &str = "groups.peer.register";
         pub type Params = crate::schemas::GroupsPeerRegisterParams;
@@ -862,6 +873,17 @@ pub mod legacy {
         pub const NAME: &str = "groups.peer.revoke";
         pub type Params = crate::schemas::GroupsPeerRevokeParams;
         pub type Result = crate::schemas::GroupsPeerRevokeResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod groups_peer_seat {
+        pub const NAME: &str = "groups.peer.seat";
+        pub type Params = crate::schemas::GroupsPeerSeatParams;
+        pub type Result = crate::schemas::GroupsPeerRegisterResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3269,6 +3291,17 @@ pub mod canonical {
             type Result = Result;
         }
     }
+    pub mod groups_peer_reachable {
+        pub const NAME: &str = "groups.peer.reachable";
+        pub type Params = crate::schemas::GroupsPeerReachableParams;
+        pub type Result = crate::schemas::GroupsPeerReachableResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod groups_peer_register {
         pub const NAME: &str = "groups.peer.register";
         pub type Params = crate::schemas::CanonicalGroupsPeerRegisterParams;
@@ -3284,6 +3317,17 @@ pub mod canonical {
         pub const NAME: &str = "groups.peer.revoke";
         pub type Params = crate::schemas::CanonicalGroupsPeerRevokeParams;
         pub type Result = crate::schemas::GroupsPeerRevokeResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod groups_peer_seat {
+        pub const NAME: &str = "groups.peer.seat";
+        pub type Params = crate::schemas::GroupsPeerSeatParams;
+        pub type Result = crate::schemas::GroupsPeerRegisterResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3460,6 +3504,28 @@ pub mod canonical {
         pub const NAME: &str = "prompt.submit";
         pub type Params = crate::schemas::CanonicalSubmitParams;
         pub type Result = crate::schemas::CanonicalSubmitResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod rollback_file_history {
+        pub const NAME: &str = "rollback.file_history";
+        pub type Params = crate::schemas::RollbackFileHistoryParams;
+        pub type Result = crate::schemas::RollbackFileHistoryResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod rollback_file_restore {
+        pub const NAME: &str = "rollback.file_restore";
+        pub type Params = crate::schemas::RollbackFileRestoreParams;
+        pub type Result = crate::schemas::RollbackFileRestoreResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;

@@ -621,6 +621,7 @@ pub async fn handshake_with(
             hello_id,
             ClientHelloParams {
                 capabilities: Some(capabilities_params()),
+                replay_budget_bytes: None,
                 replay_epoch: None,
                 session_epochs: std::collections::HashMap::new(),
                 session_profiles: std::collections::HashMap::new(),

@@ -905,6 +905,7 @@ DEFAULT_KEY_OMISSIONS = (
     ),
     ("McpServersTestParams", "refresh", "default", "bool", "::std::ops::Not::not"),
     ("CanonicalSubmitParams", "hermes_launched", "default", "bool", "::std::ops::Not::not"),
+    ("CanonicalSubmitParams", "hud_origin", "default", "bool", "::std::ops::Not::not"),
     ("CanonicalSubmitParams", "observe_computer", "default", "bool", "::std::ops::Not::not"),
     ("CanonicalListParams", "picker", "default", "bool", "::std::ops::Not::not"),
     ("ModelOptionsParams", "picker_usage", "default", "bool", "::std::ops::Not::not"),

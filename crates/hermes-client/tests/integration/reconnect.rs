@@ -527,6 +527,7 @@ async fn mock_speaks_the_pinned_contract() {
     let since = |epoch: Option<&str>, cursor: i64| CanonicalEventsParams {
         last_seen: 0,
         last_sequence: cursor,
+        max_bytes: None,
         profile: None,
         replay_epoch: epoch.map(str::to_owned),
         session_id: id.clone(),

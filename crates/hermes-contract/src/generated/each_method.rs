@@ -1,4 +1,4 @@
-// Hermes v1.1.1 commit 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec contract sha256 98c98f955ceb975b565c24d43e5f778f5c092a4e6f96000574e13d3d48027bdc
+// Hermes v1.1.2 commit d8778557d325ba4ad5c7da02ec9717c7e7b72e66 contract sha256 294d48c1adf6dc349d5a8ba8b2b7209f56346ca9c67f239a57c40d4124f6d41f
 /// `each_method!(take)` calls `take!` with the module of every method and server request.
 #[macro_export]
 macro_rules! each_method {
@@ -26,8 +26,10 @@ macro_rules! each_method {
             methods::canonical::groups_discard,
             methods::canonical::groups_list_all,
             methods::canonical::groups_peer_invite,
+            methods::canonical::groups_peer_reachable,
             methods::canonical::groups_peer_register,
             methods::canonical::groups_peer_revoke,
+            methods::canonical::groups_peer_seat,
             methods::canonical::groups_retry,
             methods::canonical::image_attach_bytes,
             methods::canonical::inbox_list,
@@ -44,6 +46,8 @@ macro_rules! each_method {
             methods::canonical::prompt_resume_queue,
             methods::canonical::prompt_steer_queued,
             methods::canonical::prompt_submit,
+            methods::canonical::rollback_file_history,
+            methods::canonical::rollback_file_restore,
             methods::canonical::rollback_session_diff,
             methods::canonical::runtime_describe,
             methods::canonical::session_account_usage,
@@ -144,8 +148,10 @@ macro_rules! each_method {
             methods::legacy::groups_log,
             methods::legacy::groups_members_update,
             methods::legacy::groups_peer_invite,
+            methods::legacy::groups_peer_reachable,
             methods::legacy::groups_peer_register,
             methods::legacy::groups_peer_revoke,
+            methods::legacy::groups_peer_seat,
             methods::legacy::groups_promote,
             methods::legacy::groups_rename,
             methods::legacy::groups_replica_state,

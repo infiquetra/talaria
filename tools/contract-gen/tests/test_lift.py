@@ -250,6 +250,8 @@ pub struct CanonicalSubmitParams {
     #[serde(default)]
     pub hermes_launched: bool,
     #[serde(default)]
+    pub hud_origin: bool,
+    #[serde(default)]
     pub observe_computer: bool,
 }
 """
@@ -261,7 +263,7 @@ pub struct CanonicalSubmitParams {
         )
         self.assertEqual(
             rewritten.count('#[serde(default, skip_serializing_if = "::std::ops::Not::not")]'),
-            3,
+            4,
         )
         with self.assertRaises(contract_gen.ContractError):
             contract_gen.postprocess_schemas_rs(

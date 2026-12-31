@@ -21,6 +21,16 @@ against many small recordings.
 
 **Rule.** When the queue is compared with Hermes, read the list of stable releases first, then the newest one, then its source of today.
 
+## 2026-12-31 — Hermes advertises which prompts may carry a voice marker
+
+**Evidence.** In Hermes v1.1.2, `tui_gateway/contracts/events.py` says that a gateway without `hud_origin` in
+`gateway.ready` refuses that key in a prompt. The same release gives the key two defaults. The older interface
+leaves it unset, while the session interface in `tui_gateway/contracts/canonical_sessions.py` defaults it to
+`false`. The generated session request would send that value even for typed input.
+
+**Rule.** Check each interface separately when a prompt gains a field. Omit `hud_origin` unless the gateway
+advertises it and the prompt came from the desktop voice overlay.
+
 ## 2026-12-30 — A test that reads the real clock twice fails when a second passes in between
 
 **Evidence.** `what_is_replayed_has_no_time_of_its_own` failed once on `main` on a Mac: `left: ("ask", Some(9))`, `right: ("ask", Some(10))`. Its

@@ -1813,6 +1813,7 @@ mod tests {
                 model: String::new(),
                 provider: String::new(),
                 providers: Vec::new(),
+                serving_fallback: None,
             })),
             now,
         );
