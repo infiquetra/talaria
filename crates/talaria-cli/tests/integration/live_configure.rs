@@ -155,9 +155,11 @@ async fn live_dry_run_proposes_without_writing() {
         return;
     };
     let before = config_read(&rest, false).await.expect("raw configuration");
+    let home = tempfile::tempdir().expect("home");
     let mut ready = false;
     for _ in 0..3 {
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_talaria"))
+        let output = tokio::process::Command::from(crate::support::command(home.path()))
+            .env("HERMES_HOME", default_home())
             .args([
                 "--profile",
                 &hermes_contract::pinned::live_profile(),

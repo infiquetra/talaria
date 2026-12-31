@@ -242,6 +242,8 @@ enum Overlay {
     Rooms,
     /// The local recording for the focused failure card.
     FlightWhy,
+    /// Read a proposed write without answering the approval underneath it.
+    ApprovalDiff,
     /// A review opened with `/changes`.
     Review,
     /// Profile settings.
@@ -286,6 +288,7 @@ impl Overlay {
             Self::Hooks => "hooks",
             Self::Rooms => "rooms",
             Self::FlightWhy => "flight_why",
+            Self::ApprovalDiff => "prompt",
             Self::Review => "review",
             Self::Settings => "settings",
             Self::Doctor => "doctor",
@@ -3529,6 +3532,19 @@ impl<W: io::Write> TuiScreen<W> {
         }
         match fleet.focus() {
             FleetFocus::Answer => {
+                if let Some((row, _)) = fleet.peek()
+                    && view.acp_peek.is_none()
+                {
+                    let stack = if fleet_peek_is_foreground(row, view.profile, view.session_id) {
+                        &mut self.prompts
+                    } else {
+                        &mut self.peek_prompts
+                    };
+                    if stack.reading_file_diff() {
+                        stack.handle_key_without_correction(key, now);
+                        return Vec::new();
+                    }
+                }
                 if is_escape(&key) {
                     return input(FleetViewInput::Escape);
                 }
@@ -5236,6 +5252,15 @@ impl<W: io::Write> TuiScreen<W> {
             && let Some(actions) = self.overlay_control(Key::from(*raw), view)
         {
             return actions;
+        }
+        if self.overlay == Overlay::ApprovalDiff && !matches!(event, Event::Resize(..)) {
+            if let Event::Key(raw) = event
+                && !self.terminal.is_released()
+                && self.prompts.reading_file_diff()
+            {
+                self.prompts.handle_key(Key::from(raw), now);
+            }
+            return Vec::new();
         }
         if let Overlay::SessionHealth {
             source_epoch,
@@ -7216,6 +7241,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
         // must never be captured into cast frames or screen snapshots.
         flight.private_frame = masked
+            || self.prompts.shows_file_diff()
+            || (view.fleet.is_some() && self.peek_prompts.shows_file_diff())
             || view.flight_why.is_some()
             || view.permission_rules.is_some()
             || view.instructions.is_some_and(|page| page.shows_a_path())
@@ -7807,7 +7834,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 self.peek_prompts = PromptStack::new();
             }
             sync_peek_cards(&mut self.peek_prompts, frame, Some(fleet), now);
-        } else if fleet.triage_request().is_some() {
+        } else if fleet.triage_request().is_some() || self.peek_prompts.reading_file_diff() {
             self.peek_prompts = PromptStack::new();
         }
         let foreground = peeked
@@ -7818,6 +7845,23 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .as_ref()
             .and_then(|key| view.subagents.and_then(|hub| hub.counts(key)))
             .map(|counts| counts.live);
+        if fleet.focus() == &FleetFocus::Answer
+            && fleet.parked_call().is_none()
+            && view.acp_peek.is_none()
+            && view.review.is_none()
+        {
+            let stack = if foreground {
+                &mut self.prompts
+            } else {
+                &mut self.peek_prompts
+            };
+            if stack.reading_file_diff() {
+                let _ = self.terminal.draw_overlay(|area, buf| {
+                    stack.draw_file_diff(area, buf, &self.theme.views);
+                });
+                return;
+            }
+        }
         let panel = if foreground {
             view.state.map(|session| {
                 // Only the foreground session's summary is kept true by its reducer effects.
@@ -8086,12 +8130,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.workflow_wake = None;
         self.confirmation_wake = None;
         self.status_wake = None;
-        let turn_running = view
-            .state
-            .is_some_and(|state| matches!(state.turn(), SessionTurn::Running));
         let turn_elapsed = self
             .activity
-            .turn(turn_running, view.now_ms, Instant::now());
+            .session(view.state, view.now_ms, Instant::now());
+        let turn_running = turn_elapsed.is_some();
         // The count of applied session events moves for each one, including events without a
         // seq, which leave the replay cursor where it was.
         let quiet_ms = view
@@ -8754,6 +8796,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             return;
         }
+        if self.prompts.reading_file_diff() {
+            self.open_overlay(Overlay::ApprovalDiff);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                self.prompts.draw_file_diff(area, buf, &self.theme.views);
+            });
+            return;
+        }
+        self.close_overlay(Overlay::ApprovalDiff);
         let width = self.terminal.viewport().width;
         if let Some(state) = view.state {
             self.commit_closed_blocks(state, view, width);
@@ -10707,6 +10757,7 @@ fn run_selected(
         herdr: None,
 
         home: home.clone(),
+        user_home: None,
         launch_id: launch_id.clone(),
         preopened: None,
         list_title: None,
@@ -11353,6 +11404,10 @@ mod tests {
             }
 
             fn show(&mut self, n: i64, text: bool) {
+                self.show_with(n, text, |_| {});
+            }
+
+            fn show_with(&mut self, n: i64, text: bool, edit: impl FnOnce(&mut serde_json::Value)) {
                 let mut data: serde_json::Value = serde_json::from_str(include_str!(
                     "../../talaria-app/tests/data/open_approval.json"
                 ))
@@ -11365,6 +11420,7 @@ mod tests {
                     data["prompts"][0] = json!({"kind":"clarify", "prompt_id":prompt(n).prompt_id,
                         "execution_generation":n, "question":"Which parser?", "choices":[], "multi_select":false});
                 }
+                edit(&mut data["prompts"][0]);
                 let opened = OpenedSession::from_snapshot(serde_json::from_value(data).unwrap());
                 self.app.peek_frame = Some(PeekFrame {
                     key: row(n),
@@ -11467,6 +11523,25 @@ mod tests {
         fn assert_approval(actions: &[UserAction], n: i64) {
             assert_eq!(answers(actions), 1);
             assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn file_diff_in_fleet_takes_escape_and_page_keys_before_the_queue() {
+            let mut cards = Cards::new(KeyMap::defaults());
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show_with(1, false, |approval| {
+                approval["command"] = json!("write_file /project/AGENTS.md");
+                approval["file_diff"] =
+                    json!({"path": "/project/AGENTS.md", "diff": "@@ -1 +1 @@\n-old\n+new"});
+            });
+            assert_eq!(answers(&cards.press(KeyCode::Char('d'), 400)), 0);
+            cards.screen.sync_fleet(&cards.app.view());
+            let rows = key_sheet_rows(&cards.screen);
+            assert!(rows[0].contains("Proposed file change"), "{rows:?}");
+            assert!(cards.press(KeyCode::PageDown, 500).is_empty());
+            assert!(cards.press(KeyCode::Esc, 600).is_empty());
+            cards.screen.sync_fleet(&cards.app.view());
+            assert_approval(&cards.press(ONE, 700), 1);
         }
 
         #[test]
@@ -15344,6 +15419,89 @@ mod tests {
                     .to_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn file_diff_reader_returns_to_the_same_waiting_approval() {
+        use talaria_app::app::Screen;
+        let state = opened_fixture(|snapshot| {
+            snapshot["prompts"] = json!([{
+                "kind": "approval", "prompt_id": "write-1", "execution_generation": 2,
+                "choices": ["once", "deny"], "command": "write_file AGENTS.md",
+                "file_diff": {
+                    "path": "/project/AGENTS.md", "partial": true,
+                    "diff": format!("@@ -1 +1,44 @@\n-old\n+new\n{} ⋯\n+⋯last", "+change\n".repeat(40))
+                }
+            }]);
+        });
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.flight = Some(super::ScreenFlight::new(
+            std::sync::Arc::new(flight_recorder::FlightWriter::open(
+                home.path(),
+                flight_recorder::FlightConfig::for_app("talaria", "test"),
+            )),
+            &Default::default(),
+        ));
+        let start = Instant::now();
+        screen.input(
+            super::ScreenInput::Terminal(crossterm::event::Event::Resize(60, 24)),
+            &state.view(),
+            start,
+        );
+        let press = |screen: &mut TuiScreen<Vec<u8>>, code| {
+            key_sheet_press(
+                screen,
+                &state,
+                plain_key(code),
+                start + Duration::from_secs(1),
+            )
+        };
+        let before = key_sheet_rows(&screen).join("\n");
+        assert!(
+            before.contains("/project/AGENTS.md") && before.contains("+new"),
+            "{before}"
+        );
+        assert!(
+            before.contains("Partial") && before.contains("d expand"),
+            "{before}"
+        );
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        for code in [KeyCode::Down, KeyCode::Char('d')] {
+            assert!(matches!(
+                press(&mut screen, code).as_slice(),
+                [UserAction::Palette(super::PaletteInput::Close)]
+            ));
+        }
+        for code in [KeyCode::Enter, KeyCode::Char('1')] {
+            assert!(press(&mut screen, code).is_empty());
+        }
+        let top = key_sheet_rows(&screen);
+        assert_eq!(top.len(), 24);
+        let buffer = screen.terminal.active_buffer();
+        assert_eq!(buffer.area.width, 60);
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.fg == ratatui::style::Color::Reset
+                    && cell.bg == ratatui::style::Color::Reset)
+        );
+        assert!(
+            top[0].contains("Partial") && top[23].contains("Esc"),
+            "{top:?}"
+        );
+        assert!(top[21].contains("+change"), "{top:?}");
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        assert!(press(&mut screen, KeyCode::End).is_empty());
+        let bottom = key_sheet_rows(&screen);
+        assert!(bottom[22].contains("+⋯last"), "{bottom:?}");
+        assert!(press(&mut screen, KeyCode::Home).is_empty());
+        assert_eq!(key_sheet_rows(&screen), top);
+        assert!(press(&mut screen, KeyCode::Esc).is_empty());
+        assert!(key_sheet_rows(&screen).join("\n").contains("› 2. Deny"));
+        assert!(matches!(press(&mut screen, KeyCode::Enter).as_slice(),
+            [UserAction::Palette(super::PaletteInput::Close), UserAction::Approve { key, choice, .. }] if key.prompt_id == "write-1" && choice == "deny"));
     }
 
     #[test]

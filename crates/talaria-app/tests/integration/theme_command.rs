@@ -631,6 +631,7 @@ fn application_loop_applies_theme_files_and_reports_reload_results() {
         };
         let setup = app::RunSetup {
             remote_gateway: false, remote_host: None, herdr: None, home: dir.path().to_path_buf(),
+            user_home: Some(dir.path().to_path_buf()),
             launch_id: "theme-file-loop".into(), preopened: None, list_title: None,
             notices: vec![], keys: Default::default(), fleet: None,
         };

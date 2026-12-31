@@ -86,7 +86,8 @@ fn names_and_transport_modules() {
 #[test]
 fn v1_canonical_method_markers_exist() {
     use hermes_contract::methods::canonical::{
-        client_hello, inbox_list, inbox_read, prompt_resume_queue, session_worktrees,
+        client_hello, groups_peer_reachable, groups_peer_seat, inbox_list, inbox_read,
+        prompt_resume_queue, rollback_file_history, rollback_file_restore, session_worktrees,
     };
     use hermes_contract::native::NativeMethod;
 
@@ -95,9 +96,13 @@ fn v1_canonical_method_markers_exist() {
     }
 
     assert_native::<client_hello::Marker>("client.hello");
+    assert_native::<groups_peer_reachable::Marker>("groups.peer.reachable");
+    assert_native::<groups_peer_seat::Marker>("groups.peer.seat");
     assert_native::<inbox_list::Marker>("inbox.list");
     assert_native::<inbox_read::Marker>("inbox.read");
     assert_native::<prompt_resume_queue::Marker>("prompt.resume_queue");
+    assert_native::<rollback_file_history::Marker>("rollback.file_history");
+    assert_native::<rollback_file_restore::Marker>("rollback.file_restore");
     assert_native::<session_worktrees::Marker>("session.worktrees");
     assert_eq!(client_hello::NAME, "client.hello");
     assert_eq!(inbox_list::NAME, "inbox.list");

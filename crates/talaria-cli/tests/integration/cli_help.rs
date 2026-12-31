@@ -33,17 +33,12 @@ const GROUPS: [&str; 16] = [
 
 /// Run the binary with nothing of this machine in its environment but a search path.
 fn talaria(home: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home);
     command
         .args(args)
-        .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
         .current_dir(home)
         .stdin(Stdio::null());
-    if let Some(profile) = crate::support::coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command.output().expect("talaria runs")
 }
 
@@ -689,18 +684,13 @@ fn the_launch_parser_takes_no_command_groups() {
 #[cfg(unix)]
 fn talaria_named(home: &Path, name: &str, args: &[&str]) -> Output {
     use std::os::unix::process::CommandExt;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home);
     command
         .arg0(name)
         .args(args)
-        .env_clear()
         .env("PATH", "")
-        .env("HOME", home)
         .current_dir(home)
         .stdin(Stdio::null());
-    if let Some(profile) = crate::support::coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     command.output().expect("talaria runs")
 }
 
@@ -1001,16 +991,12 @@ fn completions_and_the_manual_page_are_the_same_on_any_machine() {
     // One run has nothing: no home folder, no search path, a narrow terminal.
     let bare = |what: &str| {
         let scratch = tempfile::tempdir().expect("folder");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command_without_home();
         command
             .args(["completions", what])
-            .env_clear()
             .env("COLUMNS", "20")
             .current_dir(scratch.path())
             .stdin(Stdio::null());
-        if let Some(profile) = crate::support::coverage_profile() {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
         let output = command.output().expect("talaria runs");
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stderr(&output), "");
@@ -1038,21 +1024,16 @@ fn completions_and_the_manual_page_are_the_same_on_any_machine() {
     };
     let before = (listing(home.path()), listing(&home.path().join(".talaria")));
     let furnished = |what: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command(home.path());
         command
             .args(["completions", what])
-            .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .env("HOME", home.path())
             .env("HERMES_HOME", home.path().join("plain-file"))
             .env("TALARIA_FLIGHT_DIR", home.path().join("plain-file"))
             .env("TALARIA_CONFIG_DIR", home.path().join("plain-file"))
             .env("COLUMNS", "200")
             .current_dir(home.path())
             .stdin(Stdio::null());
-        if let Some(profile) = crate::support::coverage_profile() {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
         let output = command.output().expect("talaria runs");
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stderr(&output), "", "the settings were read");
@@ -1118,17 +1099,12 @@ fn completions_exit_1_when_the_output_cannot_be_written() {
     let (reader, writer) = std::io::pipe().expect("pipe");
     drop(reader);
     let home = tempfile::tempdir().expect("home");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    let mut command = crate::support::command(home.path());
     command
         .args(["completions", "zsh"])
-        .env_clear()
-        .env("HOME", home.path())
         .stdin(Stdio::null())
         .stdout(writer)
         .stderr(Stdio::piped());
-    if let Some(profile) = crate::support::coverage_profile() {
-        command.env("LLVM_PROFILE_FILE", profile);
-    }
     let output = command.output().expect("talaria runs");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(

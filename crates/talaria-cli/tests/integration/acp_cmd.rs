@@ -31,9 +31,8 @@ fn mock_binary() -> PathBuf {
 }
 
 fn run(root: &Path, args: &[&str], mode: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let mut child = crate::support::command(root)
         .args(args)
-        .env("HOME", root)
         .env("HERMES_HOME", root)
         .env("TALARIA_MOCK_ACP_MODE", mode)
         .env("TALARIA_MOCK_ACP_LOG", root.join("log.jsonl"))
@@ -157,9 +156,8 @@ fn probe_failure_shows_the_last_line_the_agent_wrote() {
     std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("agent mode");
     config(tmp.path(), &agent_config(&agent));
     // `output` reads while the command runs; this much text can fill a pipe nobody reads.
-    let out = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let out = crate::support::command(tmp.path())
         .args(["acp", "agents", "--probe"])
-        .env("HOME", tmp.path())
         .env("HERMES_HOME", tmp.path())
         .stdin(Stdio::null())
         .output()
@@ -225,9 +223,8 @@ fn probe_failure_diagnostics_are_sanitized() {
     })
     .expect("configuration text");
     config(tmp.path(), &document);
-    let out = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let out = crate::support::command(tmp.path())
         .args(["acp", "agents", "--probe"])
-        .env("HOME", tmp.path())
         .env("HERMES_HOME", tmp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

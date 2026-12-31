@@ -62,6 +62,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+When a file first shows a letter shortcut, register its key handler in `PAGES` in
+`crates/talaria-tui/tests/integration/key_hints.rs` and run the `key_hints` tests.
+
 Use rustup; [rust-toolchain.toml](rust-toolchain.toml) pins the compiler and components.
 
 Run `tools/prepush.sh` before pushing. Add `--bench` to include benchmark checks.
@@ -72,6 +75,9 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+Export `CARGO_TARGET_DIR` if Cargo uses a non-default build folder so nested tests find the binaries.
+Use a headless shell with isolated loopback if desktop crash reporting or port probes disturb timing or mock connections.
 
 Line coverage must reach 80% across the workspace. Generated source under
 `/generated/` is excluded; inline test code counts. The measurement and `tools/prepush.sh`

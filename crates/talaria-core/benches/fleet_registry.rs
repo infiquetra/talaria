@@ -57,6 +57,7 @@ fn liveness() -> FleetInput {
             session_id: format!("s{index}"),
             status: LiveStatus::Idle,
             last_active: Some(1_792_690_002.0),
+            turn_started_at: None,
             message_count: 4,
             model: None,
             title: String::new(),

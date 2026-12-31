@@ -650,6 +650,7 @@ async fn run_wire<F: Future<Output = ()>>(
         no_ensure: true,
     };
     let setup = RunSetup {
+        user_home: Some(home.path().into()),
         home: home.path().into(),
         launch_id: "approval-oracle".into(),
         preopened: None,
@@ -738,6 +739,7 @@ async fn fallback_after_switch(reply: SubmitReply, occupied: bool) {
         no_ensure: true,
     };
     let setup = RunSetup {
+        user_home: Some(home.path().into()),
         home: home.path().into(),
         launch_id: "approval-oracle".into(),
         preopened: None,

@@ -9,8 +9,8 @@ use hermes_client::{CallError, CallOptions, Client};
 use hermes_contract::methods::canonical::rollback_session_diff;
 use hermes_contract::methods::legacy::{rollback_diff, rollback_list, rollback_restore};
 use hermes_contract::schemas::{
-    CanonicalSnapshot, RollbackDiffParams, RollbackListParams, RollbackRestoreParams,
-    RollbackRestoreResult, RollbackSessionDiffParams,
+    RollbackDiffParams, RollbackListParams, RollbackRestoreParams, RollbackRestoreResult,
+    RollbackSessionDiffParams,
 };
 use serde_json::{Map, Value, json};
 use talaria_core::mutation::{MutationOutcome, MutationRequest};
@@ -216,7 +216,7 @@ enum SessionParse {
 /// Read the fences, the idle check and the rows from a resume result. A snapshot for another
 /// session is refused before its rows can rebuild the foreground.
 fn session_read(requested_id: &str, raw: Value) -> SessionParse {
-    let Some(snapshot) = serde_json::from_value::<CanonicalSnapshot>(raw.clone()).ok() else {
+    let Ok(snapshot) = crate::sessions::decode_snapshot(raw.clone()) else {
         return SessionParse::Unreadable;
     };
     if !crate::sessions::requested_session_matches(requested_id, &snapshot.session_id) {

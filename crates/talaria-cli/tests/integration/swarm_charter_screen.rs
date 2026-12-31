@@ -59,7 +59,7 @@ fn copied(terminal: &Terminal, nth: usize) -> String {
 
 /// A command in a shell of the same person, in another folder and without a gateway.
 fn shell(home: &Path, command: &str) -> Output {
-    let program = Path::new(env!("CARGO_BIN_EXE_talaria")).parent().unwrap();
+    let program = Path::new(crate::support::BINARY).parent().unwrap();
     let path = format!("{}:/usr/bin:/bin", program.display());
     let elsewhere = home.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();

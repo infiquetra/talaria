@@ -58,7 +58,9 @@ impl SubscribedView {
     ) -> SubscribedView {
         let turn = match state.turn() {
             TurnState::Idle => SubscribedTurn::Idle,
-            TurnState::Running => SubscribedTurn::Running { started_at: None },
+            TurnState::Running => SubscribedTurn::Running {
+                started_at: state.turn_clock.started_at,
+            },
             TurnState::Finished(outcome) => SubscribedTurn::Finished(match outcome {
                 TurnOutcome::Completed => Outcome::Completed,
                 TurnOutcome::Failed => Outcome::Failed,

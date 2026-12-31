@@ -225,9 +225,10 @@ impl Flow {
             };
             let service = service.unwrap_or_else(|| {
                 self.runtime
-                    .block_on(talaria_app::model_roles::open_service(
+                    .block_on(talaria_app::model_roles::open_service_in(
                         home,
                         profile.clone(),
+                        Some(self._home.path()),
                     ))
                     .expect("the gateway is found")
             });

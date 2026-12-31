@@ -304,8 +304,8 @@ and open the page there. Its command stays in the slash list, with the reason in
 
 ## Verify a release against a live gateway
 
-Use an isolated configuration with a saved remote, a fresh `talaria remote login`
-and a disposable profile. The required `live-remote` operator gate sends a real
+Set `TALARIA_CONFIG_DIR` to an isolated configuration folder with a saved remote,
+a fresh `talaria remote login` and a disposable profile. The required `live-remote` operator gate sends a real
 prompt. From a clean checkout, run it against the same gateway you signed in to.
 Use `TALARIA_LIVE_PROFILE=default` if the gateway serves only `default` and you
 have permission to create a test session there. Leaving the profile unset selects

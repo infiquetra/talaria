@@ -285,7 +285,7 @@ impl Panel {
         }
     }
 
-    pub fn open(&mut self, home: Option<PathBuf>) -> Job {
+    pub fn open(&mut self, home: Option<PathBuf>, dir: Option<PathBuf>) -> Job {
         self.close();
         self.overlay = Some(Hosts::new(vec![Host {
             status: "Loading hosts…".into(),
@@ -293,7 +293,7 @@ impl Panel {
         }]));
         Job {
             generation: self.generation,
-            work: Work::Load(home),
+            work: Work::Load(home, dir),
         }
     }
 
@@ -424,7 +424,7 @@ pub struct Job {
 }
 
 enum Work {
-    Load(Option<PathBuf>),
+    Load(Option<PathBuf>, Option<PathBuf>),
     Status(Arc<Roster>, String),
     Change(Arc<Roster>, Effect, Option<String>),
     Resolve(Arc<Roster>, Option<String>, Option<String>),
@@ -458,11 +458,10 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| "Host operation interrupted.")?
 }
 
-pub(crate) async fn configured() -> AppMessage {
-    let saved = blocking(|| {
-        Ok(!Remotes::load(&remote_store::talaria_home()?)?
-            .entries
-            .is_empty())
+pub(crate) async fn configured(dir: Option<PathBuf>) -> AppMessage {
+    let saved = blocking(move || {
+        let dir = dir.ok_or("could not find the configuration folder")?;
+        Ok(!Remotes::load(&dir)?.entries.is_empty())
     })
     .await
     .unwrap_or_default();
@@ -482,12 +481,12 @@ impl Job {
     async fn run(self, sender: &mpsc::UnboundedSender<AppMessage>) -> Result<Answer, String> {
         let generation = self.generation;
         let (roster, message) = match self.work {
-            Work::Load(home) => {
+            Work::Load(home, dir) => {
                 return blocking(move || {
                     let home = home.ok_or("The home directory is unknown.")?;
                     let roster = Roster::read(
                         &home,
-                        &remote_store::talaria_home()?,
+                        &dir.ok_or("could not find the configuration folder")?,
                         remote_store::has_hermes_home_env(),
                     )?;
                     Ok(Answer::Roster(Arc::new(roster), None))
@@ -693,7 +692,7 @@ mod tests {
         let roster = Arc::new(Roster::read(home.path(), &dir, false).unwrap());
         let mut panel = Panel::default();
         for input in [Input::Connect, Input::SetDefault] {
-            let load = panel.open(None);
+            let load = panel.open(None, None);
             panel.receive(
                 Reply {
                     generation: load.generation,
@@ -704,7 +703,7 @@ mod tests {
             let job = panel.input(input.clone(), Some("lab".into())).unwrap();
             panel.input(Input::Back, Some("lab".into()));
             assert!(panel.overlay.is_none());
-            panel.open(None);
+            panel.open(None, None);
             let result = if input == Input::Connect {
                 Answer::Destination(roster.resolve(None, None).unwrap(), roster.clone())
             } else {

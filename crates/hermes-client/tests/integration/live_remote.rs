@@ -24,8 +24,7 @@ fn config_dir() -> std::path::PathBuf {
     std::env::var_os("TALARIA_CONFIG_DIR")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".talaria")))
-        .expect("configuration folder")
+        .expect("set TALARIA_CONFIG_DIR to the isolated live remote configuration folder")
 }
 
 fn read_config(home: &Path, name: &str) -> Result<(RemoteConfig, TokenStore), &'static str> {

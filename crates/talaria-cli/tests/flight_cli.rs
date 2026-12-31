@@ -15,18 +15,14 @@ const OTHER: &str = "00000000000000000000000000000002";
 const ACTIVE: &str = "00000000000000000000000000000003";
 
 fn command(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_talaria"));
-    cmd.env("TALARIA_FLIGHT_DIR", root)
-        .env_remove("HOME")
-        .arg("flight");
+    let mut cmd = fork_terminal::command_without_home();
+    cmd.env("TALARIA_FLIGHT_DIR", root).arg("flight");
     cmd
 }
 
 fn flight_cmd_with_home(home: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_talaria"));
-    cmd.env("HOME", home)
-        .env_remove("TALARIA_FLIGHT_DIR")
-        .arg("flight");
+    let mut cmd = fork_terminal::command(home);
+    cmd.arg("flight");
     cmd
 }
 
@@ -1814,9 +1810,7 @@ fn flight_dir_cli_precedence_and_help_follow_four_level_order() {
     assert_eq!(empty_flag.status.code(), Some(2));
 
     // When none of the four sources is set, talaria flight fails cleanly.
-    let no_source = Command::new(env!("CARGO_BIN_EXE_talaria"))
-        .env_remove("HOME")
-        .env_remove("TALARIA_FLIGHT_DIR")
+    let no_source = fork_terminal::command_without_home()
         .args(["flight", "ls"])
         .output()
         .unwrap();
@@ -1847,9 +1841,7 @@ fn recorder_and_flight_ls_agree_on_configured_folder() {
     let default_dir = home.path().join(".talaria/flights");
     write_config(home.path(), "[flight]\ndir = \"~/recorded-flights\"\n");
 
-    let recorded = Command::new(env!("CARGO_BIN_EXE_talaria"))
-        .env("HOME", home.path())
-        .env_remove("TALARIA_FLIGHT_DIR")
+    let recorded = fork_terminal::command(home.path())
         .args(["acp", "agents"])
         .output()
         .unwrap();
@@ -1880,8 +1872,7 @@ fn recorder_and_flight_ls_agree_on_configured_folder() {
 
     // When TALARIA_FLIGHT_DIR overrides config.toml, recorder and ls still agree.
     let env_dir = TempDir::new().unwrap();
-    let recorded_env = Command::new(env!("CARGO_BIN_EXE_talaria"))
-        .env("HOME", home.path())
+    let recorded_env = fork_terminal::command(home.path())
         .env("TALARIA_FLIGHT_DIR", env_dir.path())
         .args(["acp", "agents"])
         .output()
@@ -6204,7 +6195,7 @@ mod screens {
     #[test]
     fn every_way_out_of_replay_leaves_the_terminal_as_it_was() {
         let session = Session::new();
-        let binary = env!("CARGO_BIN_EXE_talaria");
+        let binary = fork_terminal::BINARY;
         for (end, status) in [
             ("q", 0),
             ("\x1b", 0),

@@ -200,14 +200,12 @@ impl Place {
     }
     /// A workflow command in this place, for one that takes no runs folder.
     pub(crate) fn bare(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+        let mut command = crate::support::command(self.temp.path());
         command
-            .env_clear()
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
             )
-            .env("HOME", self.temp.path())
             .env("HERMES_HOME", self.path("gateway"))
             .env("TALARIA_CONFIG_DIR", self.path("config"))
             .stdin(Stdio::null())
@@ -215,9 +213,6 @@ impl Place {
             .stderr(Stdio::piped())
             .arg("workflow")
             .args(args);
-        if let Some(profile) = crate::support::coverage_profile() {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
         command
     }
     pub(crate) fn workflow(&self, args: &[&str]) -> Command {

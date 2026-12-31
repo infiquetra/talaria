@@ -721,8 +721,26 @@ fn refused_field(data: Option<&Value>) -> Option<&str> {
     }
 }
 
+/// A malformed optional clock should not cost the entire session.
+pub(crate) fn decode_snapshot(mut value: Value) -> serde_json::Result<CanonicalSnapshot> {
+    fn drop_bad_clock(object: &mut Value) {
+        if let Some(fields) = object.as_object_mut()
+            && fields
+                .get("turn_started_at")
+                .is_some_and(|v| !v.is_number())
+        {
+            fields.remove("turn_started_at");
+        }
+    }
+    drop_bad_clock(&mut value);
+    if let Some(info) = value.get_mut("info") {
+        drop_bad_clock(info);
+    }
+    serde_json::from_value(value)
+}
+
 fn snapshot_from(value: Value) -> Result<OpenedSession, OpenError> {
-    serde_json::from_value::<CanonicalSnapshot>(value)
+    decode_snapshot(value)
         .map(OpenedSession::from_snapshot)
         .map_err(|_| OpenError::Link("the session reply did not decode".to_string()))
 }

@@ -136,7 +136,7 @@ printf '%s\n' "$*"
 exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$PWD" HERMES_HOME="$PWD" TMPDIR="$PWD" {coverage} {} --no-flight "$@"
 "#,
             shell_words::quote(home.path().to_str().unwrap()),
-            shell_words::quote(env!("CARGO_BIN_EXE_talaria")),
+            shell_words::quote(crate::support::BINARY),
         ),
     )
     .unwrap();

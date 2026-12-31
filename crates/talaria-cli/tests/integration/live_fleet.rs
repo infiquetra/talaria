@@ -119,8 +119,13 @@ fn run_nonce() -> u128 {
         .map_or(0, |elapsed| elapsed.as_nanos())
 }
 
-fn run_fleet(home: &Path, args: &[&str], limit: Duration) -> Result<std::process::Output, String> {
-    let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+fn run_fleet(
+    user_home: &Path,
+    home: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<std::process::Output, String> {
+    let child = crate::support::command(user_home)
         .args(args)
         .env("HERMES_HOME", home)
         .stdin(Stdio::null())
@@ -144,10 +149,11 @@ fn run_fleet(home: &Path, args: &[&str], limit: Duration) -> Result<std::process
 }
 
 fn spawn_watch(
+    user_home: &Path,
     home: &Path,
     seconds: &str,
 ) -> Result<(std::process::Child, std::sync::mpsc::Receiver<String>), String> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let mut child = crate::support::command(user_home)
         .args([
             "fleet",
             "list",
@@ -207,6 +213,7 @@ async fn live_fleet_lists_fixture_sessions() {
         let second = create_session(&client, folder.path(), "b").await?;
         let started = Instant::now();
         let output = run_fleet(
+            folder.path(),
             &home,
             &[
                 "fleet",
@@ -248,7 +255,7 @@ async fn live_waiting_session_reaches_queue() {
         std::fs::write(folder.path().join("talaria-fleet-probe"), b"")
             .map_err(|error| error.to_string())?;
         let session_id = create_session(&client, folder.path(), "wait").await?;
-        let (mut child, lines) = spawn_watch(&home, "300")?;
+        let (mut child, lines) = spawn_watch(folder.path(), &home, "300")?;
         let mut needs = Vec::new();
         let mut closed = Vec::new();
         for episode in 0..3 {
@@ -402,7 +409,7 @@ async fn live_finished_turn_outcome() {
     let result = async {
         let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
         let session_id = create_session(&client, folder.path(), "done").await?;
-        let (mut child, lines) = spawn_watch(&home, "180")?;
+        let (mut child, lines) = spawn_watch(folder.path(), &home, "180")?;
         // The watch has seen the session before the turn starts: a turn shorter than the
         // watch's start-up would otherwise end before its first read.
         let opened = Instant::now();

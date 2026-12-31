@@ -44,6 +44,7 @@ const DENY_SET: &[(&str, &[&str])] = &[
         &["session_epochs", "session_profiles", "watermarks"],
     ),
     ("groups.members.update", &["target"]),
+    ("groups.peer.reachable", &["profiles"]),
     ("session.create", &["api_key", "client_env"]),
     ("session.resume", &["api_key"]),
     ("file.attach", &["path", "data_url", "name"]),

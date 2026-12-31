@@ -3,8 +3,10 @@
 //! Each test skips naming the missing precondition; under
 //! `TALARIA_LIVE_REQUIRE=1` a skip panics.
 
+mod support;
+
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 fn profile_flags() -> Vec<String> {
@@ -220,7 +222,8 @@ fn workdir() -> tempfile::TempDir {
 }
 
 fn run(args: &[&str], dir: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    support::command(dir)
+        .env("HERMES_HOME", hermes_client::default_home())
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

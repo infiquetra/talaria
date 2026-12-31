@@ -35,7 +35,6 @@ use talaria_workflow::{
     runner::{
         ESTIMATED_COST, Refusal, RunStatus,
         runs::{charter_runs, summarize_run},
-        runs_dir,
     },
     staffing::{Roster, StaffingTable},
     swarm::charter::{
@@ -341,13 +340,13 @@ fn lost_edit(result: RawEdit) -> Option<String> {
 }
 
 impl Charters {
-    pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
+    pub(crate) fn setup(&mut self, home: &Path, runs: &Path) -> io::Result<()> {
         let drafts = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
         Folder::open(&drafts, &CHARTER)?;
         self.places = Some(Places {
             drafts,
             staffing: StaffingTable::default_path(home),
-            runs: runs_dir(None),
+            runs: runs.to_path_buf(),
         });
         Ok(())
     }

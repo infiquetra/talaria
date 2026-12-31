@@ -129,7 +129,7 @@ async fn fleet_is_told_and_row_appears() {
     // The periodic reads never come due, so the row can only come from what the launch reports.
     let never = Duration::from_secs(24 * 60 * 60);
     let fleet = Arc::new(Recorded {
-        fleet: FleetService::start(
+        fleet: FleetService::start_with_runs(
             home.path().to_path_buf(),
             "fixture".into(),
             FleetConfig {
@@ -139,6 +139,7 @@ async fn fleet_is_told_and_row_appears() {
                 call_timeout: FleetConfig::default().call_timeout,
                 ..FleetConfig::scaled_for_tests()
             },
+            home.path().join("runs"),
             |_| {},
         ),
         calls: Mutex::new(Vec::new()),

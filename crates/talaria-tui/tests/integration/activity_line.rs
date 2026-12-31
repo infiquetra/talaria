@@ -486,6 +486,41 @@ fn idle_clock_schedules_nothing() {
 }
 
 #[test]
+fn a_resumed_turn_shows_its_whole_time_and_wakes_on_the_next_second() {
+    let snapshot = serde_json::from_value(serde_json::json!({
+        "session_id":"s", "stored_session_id":"stored", "messages":[], "message_count":0,
+        "running":true, "turn_started_at":1_792_690_000.25, "authority_epoch":1,
+        "replay_epoch":"epoch", "last_sequence":1, "subscription_id":"sub", "revision":1,
+        "execution_generation":1, "pending":[], "prompts":[], "info":{"desktop_protocol":"1"}
+    }))
+    .unwrap();
+    let mut session = talaria_core::session::SessionState::from_snapshot(snapshot);
+    session.anchor_turn(500, 1_792_690_065.0);
+    let now = Instant::now();
+    let mut clock = ActivityClock::default();
+    let elapsed = clock.session(Some(&session), 500, now).unwrap();
+    let style = style(ColorDepth::TrueColor, Motion::Reduced);
+    let section = line(None, elapsed, &style);
+    assert_eq!(
+        text(&render(&section, 80)),
+        "✻ Working · 1m 04s · Esc twice to interrupt"
+    );
+    clock.shown(now);
+    assert_eq!(
+        clock.next_wake(Motion::Reduced, now),
+        Some(now + Duration::from_millis(250))
+    );
+    let elapsed = clock
+        .session(Some(&session), 750, now + Duration::from_millis(250))
+        .unwrap();
+    let section = line(None, elapsed, &style);
+    assert_eq!(
+        text(&render(&section, 80)),
+        "✻ Working · 1m 05s · Esc twice to interrupt"
+    );
+}
+
+#[test]
 fn clock_animates_only_while_the_row_shows() {
     let start = Instant::now();
     let mut clock = ActivityClock::default();

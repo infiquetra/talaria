@@ -43,10 +43,11 @@ fn view(session_id: &str) -> (RowKey, SubscribedView) {
 async fn foreground_prompt_reaches_queue() {
     let home = tempfile::tempdir().expect("a temporary home");
     let _gateway = StandaloneGateway::start(home.path());
-    let handle = FleetService::start(
+    let handle = FleetService::start_with_runs(
         home.path().to_path_buf(),
         "fixture".into(),
         FleetConfig::scaled_for_tests(),
+        home.path().join("runs"),
         |_| {},
     );
     let (key, open) = view("local-session-1");

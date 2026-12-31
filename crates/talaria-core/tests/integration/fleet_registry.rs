@@ -36,6 +36,7 @@ fn live(session: &str, status: LiveStatus, count: u64) -> LiveItem {
         session_id: session.into(),
         status,
         last_active: Some(1_700_000_010.0),
+        turn_started_at: None,
         message_count: count,
         model: None,
         title: String::new(),

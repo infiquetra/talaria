@@ -58,6 +58,8 @@ class MethodTests(unittest.TestCase):
                 "groups.attachment.upload",
                 "groups.discard",
                 "groups.list_all",
+                "groups.peer.reachable",
+                "groups.peer.seat",
             ],
         )
 

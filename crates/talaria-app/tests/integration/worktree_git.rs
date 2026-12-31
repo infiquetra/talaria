@@ -1416,6 +1416,7 @@ mod interactive {
                 remote_gateway,
                 remote_host: None,
                 herdr: None,
+                user_home: Some(home.to_path_buf()),
                 home: home.to_path_buf(),
                 launch_id: "tree-loop".into(),
                 preopened: None,

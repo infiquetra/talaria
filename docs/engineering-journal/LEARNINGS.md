@@ -2,6 +2,56 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-24 — Interactive Linux run of a shipped Talaria binary
+
+**Evidence.** The operator checked the archive against `SHA256SUMS` with
+`sha256sum -c SHA256SUMS --ignore-missing`. Before the session, `talaria doctor` reported
+10 ok, 0 warnings and 0 failures against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- uname: Linux
+- install: standalone release archive `talaria-0.9.9-rc.3-x86_64-unknown-linux-musl.tar.gz`
+- version: `talaria 0.9.9-rc.3`
+- tag: `v0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+Only the `x86_64-unknown-linux-musl` standalone archive was exercised interactively in this run.
+The `aarch64-unknown-linux-musl` archive and Linux Homebrew installation were outside its scope.
+
+**Mechanism.** The operator started `talaria --no-ensure`, sent a prompt, saw the reply and
+returned to the shell with `/quit`. The GitHub command line tool packaged on this Ubuntu 24.04
+machine was version 2.45.0. It returned `unknown command "attestation" for "gh"` because
+`gh attestation verify` needs version 2.50.0 or newer. The checksum matched, and the build
+provenance went unchecked.
+
+**Rule.** Record the checksum, build attestation and interactive result separately for each archive.
+
+## 2026-12-24 — Talaria inside Zellij
+
+**Evidence.** Before the session, `talaria doctor` reported 10 ok, 0 warnings and 0 failures
+against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- machine: Darwin
+- install: standalone release archive `talaria-0.9.9-rc.3-aarch64-apple-darwin.tar.gz`
+- tag: `v0.9.9-rc.3`
+- zellij: `zellij 0.46.2`
+- version: `talaria 0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+This run did not open the opt-in workspace, so it does not prove that mode.
+
+**Mechanism.** The operator started `talaria --no-ensure` in a Zellij pane and sent a prompt.
+In default inline mode the reply streamed into the pane and the status row stayed readable.
+Zellij's top tab bar and bottom shortcut bar stayed intact. `/quit` returned to the shell
+in the same pane.
+
+**Rule.** Check the reply, status row, both Zellij bars and the return to the shell in each display mode.
+
 ## 2026-12-31 — Every command pays for all recordings that are kept
 
 **Evidence.** On 2026-12-30 five tests of `talaria fleet list` ran into their limit of 30 seconds, in a home with about 4,800 recordings and right after a
@@ -14,12 +64,48 @@ against many small recordings.
 
 **Rule.** Tidying that runs at the end of every command has to be cheap when there is nothing to do, and must not wait for another one that tidies.
 
+## 2026-12-31 — A test gateway has its own home, and the client needs one too
+
+**Evidence.** With an empty parent home, `fleet_cmd::text_and_json_output` left one recording in the parent's
+`.talaria/flights` and failed the new assertion that the fixture held the recording. With the fixture home
+passed to the child, the assertion passed and the parent had no `.talaria` folder. Three in-process app tests
+then passed in a fresh parent home but created `.talaria/drafts` there.
+
+**Mechanism.** `HERMES_HOME` locates the gateway and `TALARIA_RUNS_DIR` locates workflows. The recorder uses
+`HOME` unless another recording folder is set. A child inherits all three unless the test sets its environment.
+The app loop also creates the drafts folder at startup. Its setup previously supplied only the Hermes home,
+so the app read the user's settings and created the folder under the process home.
+
+**Rule.** Start Talaria through the test helpers with a private home. Pass the same choice in `RunSetup` when
+driving the app loop in-process. The gateway home is a separate input in both cases.
+
+## 2026-12-31 — A mock gateway can hear from other programs on the machine
+
+**Evidence.** A remote page test counted two connections for one session ticket. Tracing the mock showed
+the expected `GET /api/ws` followed by a separate `GET /` from a Go HTTP client. The mock counts an
+unrecognised request as a WebSocket connection. The same tests passed with a private loopback interface.
+On Ubuntu, a separate workflow fixture that exits on a signal took over a second to exit with the desktop
+bus available. Without the bus it exited in under a third of a second with the same signal.
+
+**Rule.** Run these tests in a headless shell with a private loopback interface when the host probes
+new ports or its crash reporter delays the signal fixture. Keep the timing and connection assertions.
+
 ## 2026-12-31 — "In no release yet" is true only on the day it is written
 
 **Evidence.** QUEUED.md said on 2026-12-30 that five functions of Hermes were in no release. They had been looked up in the newest source. The tag v1.1.2 of
 2026-12-28 had three of them already. The tags had not been looked at.
 
 **Rule.** When the queue is compared with Hermes, read the list of stable releases first, then the newest one, then its source of today.
+
+## 2026-12-31 — Hermes advertises which prompts may carry a voice marker
+
+**Evidence.** In Hermes v1.1.2, `tui_gateway/contracts/events.py` says that a gateway without `hud_origin` in
+`gateway.ready` refuses that key in a prompt. The same release gives the key two defaults. The older interface
+leaves it unset, while the session interface in `tui_gateway/contracts/canonical_sessions.py` defaults it to
+`false`. The generated session request would send that value even for typed input.
+
+**Rule.** Check each interface separately when a prompt gains a field. Omit `hud_origin` unless the gateway
+advertises it and the prompt came from the desktop voice overlay.
 
 ## 2026-12-30 — A test that reads the real clock twice fails when a second passes in between
 
@@ -29,6 +115,13 @@ new second: 15 failures in 60 rounds. With the clock read once: none in 60.
 
 **Rule.** A test that needs a recent time reads the clock once and works with that value. To see whether one depends on the clock, start it right
 before a new second.
+
+## 2026-12-31 — An awk error looked like an unpinned action
+
+**Evidence.** In `workflow-file-shape`, mawk 1.3.4 stopped at `{40}` on a valid workflow. The test reported an unpinned action for
+every nonzero exit. When asked to write to a path under `/dev/null`, both mawk and GNU awk gave the same misleading report.
+
+**Rule.** Count the full run of hex digits with `match` and `RLENGTH`, and read the findings only after awk succeeds.
 
 ## 2026-12-30 — A message to a room can be sent twice with one id, and is there once
 
@@ -46,6 +139,17 @@ Afterwards the log of the room was read on a connection of its own.
 In the fourth case the page was closed while the gateway was down, and was opened again afterwards.
 
 **Rule.** After a lost answer, look for the id in the log first, and send the same id again only if it is not there.
+
+## 2026-12-31 — A file approval can carry two different excerpts
+
+**Evidence.** In stock Hermes 1.1.2, `tools/builtin/files/guards.py` cuts the text in the
+approval command at 1,500 characters and the separate `file_diff` at 40,000. Each keeps
+both ends. The longer excerpt can therefore be complete when the command says its own
+preview is partial. When both are cut, the last lines can belong to a hunk whose header
+is missing.
+
+**Rule.** Use `file_diff.partial` for the diff warning, keep the supplied lines in order
+even after a gap, and withhold both excerpts from recorded approval frames.
 
 ## 2026-12-30 — A stop that is asked for again answers with 0
 
@@ -112,6 +216,29 @@ provider that has its key, whatever that one can do.
 **Fix.** A choice for both also writes the uses that have a choice of their own. The answer names a use that went to a provider that can't do it.
 
 **Generalizable rule.** After a write, compare what Hermes uses with every part of what the person chose, not only with the part that was sent.
+
+## 2026-12-31 — A turn can start before the first frame
+
+**Evidence.** Hermes v1.1.2 `tui_gateway/server.py` reads `turn_started_at` in epoch seconds from
+the in-flight turn. `session_registry.py` includes it in the snapshot and the active list. The list's
+`started_at` belongs to the session. A fleet test saw 102 seconds where Hermes had sent 42.25.
+
+**Mechanism.** A turn can predate the entire application clock. Subtracting its age from the
+application's elapsed time would lose the part before launch. The working row and receipt now
+use the age at first observation plus the time measured since. A reconnect to the same running
+generation keeps that observation. A future start or one over a year old falls back to local timing
+so a clock error or a placeholder near 1970 cannot produce millions of minutes.
+
+**Rule.** Pair the reported start with both clocks once and carry that reading only for the same turn.
+
+**Fleet verification.** In a live run the fleet opened at 24 seconds still showed `now` at 1m 03s.
+A fresh attachment at 1m 05s showed `1m`. A new snapshot updates the rows, but only a tick advances
+the overlay clock. A quiet gateway may never change the rows. The app now advances a cached
+snapshot's clock when opening the fleet and schedules the next change of a visible working age.
+In the retest the turn began at 08:45:49 UTC. The client attached at 17 seconds and the untouched
+fleet changed to `1m` at 08:46:49 UTC. A fresh attachment at 1m 05s showed the same age in the fleet.
+
+**Rule.** A label that changes with time needs a deadline even when its source sends no updates.
 
 ## 2026-12-30 — A capital from `to_uppercase` in a label names another key
 

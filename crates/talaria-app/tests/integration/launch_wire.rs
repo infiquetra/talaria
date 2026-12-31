@@ -370,6 +370,7 @@ mod remote_launch {
             .expect("connection")
             .with_remote(remote);
         let setup = RunSetup {
+            user_home: Some(rig.home.path().to_path_buf()),
             home: rig.home.path().to_path_buf(),
             launch_id: LAUNCH_ID.to_owned(),
             preopened: Some(connection),

@@ -454,7 +454,7 @@ fn sigint_at_the_resume_list_ends_the_process_by_the_signal() {
     let gateway = list_gateway(home.path());
     let script = format!(
         "{} --no-ensure --resume; echo status=$?",
-        env!("CARGO_BIN_EXE_talaria")
+        crate::support::BINARY
     );
     let mut terminal = Launch::new(home.path()).script(&script).spawn();
     assert!(

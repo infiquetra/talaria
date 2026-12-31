@@ -533,6 +533,10 @@ where the shell supports job control.
 
 ## Approval card controls
 
+On a file approval with a diff, press `d` from the choices to read it full screen.
+Use `Up`, `Down`, `Page Up`, `Page Down`, `Home` and `End` to scroll.
+`Esc` returns to the approval without answering.
+
 When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` answer at once with the numbered option, without `Enter` (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).
 
 An `Enter` within three quarters of a second after such a digit does nothing, so one pressed out of habit does not reach what is behind the card.

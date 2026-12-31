@@ -40,6 +40,7 @@ fn item(session: &str, status: LiveStatus) -> LiveItem {
         session_id: session.into(),
         status,
         last_active: None,
+        turn_started_at: None,
         message_count: 1,
         model: Some("m".into()),
         title: format!("live {session}"),
@@ -963,6 +964,96 @@ fn a_session_found_at_rest_does_not_announce_an_old_turn() {
     let effects = fleet.attach("s", SubscribedTurn::Finished(Outcome::Failed), &[]);
     assert!(effects.is_empty());
     assert_eq!(fleet.state("s"), Some(RowState::Idle));
+}
+
+#[test]
+fn a_running_turn_uses_the_gateway_start_even_when_the_row_was_already_working() {
+    let mut fleet = Fleet::new();
+    fleet.list(&["s"]);
+    fleet.live(&[("s", LiveStatus::Working)]);
+    let live = |at| {
+        LiveItem::from_value(&serde_json::json!({
+            "id":"s", "status":"working", "title":"live s", "message_count":1,
+            "turn_started_at":at
+        }))
+        .unwrap()
+    };
+    fleet.live_items(P, vec![live(42.25)]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 42.25);
+    fleet.attach("s", RUNNING, &[]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 42.25);
+    fleet.attach(
+        "s",
+        SubscribedTurn::Running {
+            started_at: Some(98.5),
+        },
+        &[],
+    );
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 98.5);
+    fleet.attach(
+        "s",
+        SubscribedTurn::Running {
+            started_at: Some(98.5),
+        },
+        &["p"],
+    );
+    assert_eq!(
+        fleet.reg.row(&key("s")).unwrap().state_since,
+        fleet.n as f64
+    );
+    fleet.attach(
+        "s",
+        SubscribedTurn::Running {
+            started_at: Some(98.5),
+        },
+        &[],
+    );
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 98.5);
+    fleet.live_items(P, vec![live(12.0)]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 98.5);
+    fleet.send(|_, at| FleetInput::Unsubscribed { key: key("s"), at });
+    fleet.live_items(P, vec![live(103.0)]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 103.0);
+}
+
+#[test]
+fn a_poll_before_the_roster_or_after_an_attach_can_supply_a_start() {
+    let live = || {
+        LiveItem::from_value(&serde_json::json!({
+            "id":"s", "status":"working", "title":"live s", "message_count":1,
+            "turn_started_at":42.25
+        }))
+        .unwrap()
+    };
+    let mut fleet = Fleet::new();
+    fleet.live_items(P, vec![live()]);
+    fleet.list(&["s"]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 42.25);
+    let mut fleet = Fleet::new();
+    fleet.list(&["s"]);
+    fleet.attach("s", RUNNING, &[]);
+    fleet.live_items(P, vec![live()]);
+    assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 42.25);
+}
+
+#[test]
+fn a_bad_turn_start_never_hides_or_ages_a_working_row() {
+    let mut fleet = Fleet::new();
+    fleet.list(&["s"]);
+    for start in [
+        serde_json::json!(-1),
+        serde_json::json!(0),
+        serde_json::json!(1e30),
+        serde_json::json!("bad"),
+    ] {
+        let row = LiveItem::from_value(&serde_json::json!({
+            "id":"s", "status":"working", "title":"live s", "message_count":1,
+            "turn_started_at":start
+        }))
+        .unwrap();
+        fleet.live_items(P, vec![row]);
+        assert_eq!(fleet.reg.row(&key("s")).unwrap().state_since, 102.0);
+    }
 }
 
 #[test]

@@ -242,7 +242,12 @@ the name. `c` puts the command for a new one on the clipboard of your terminal; 
 Where your instruction files are is in no request log and no flight recording: the answer of Hermes is
 recorded with the name and the state of each file and without its path. The list of `/instructions`
 is recorded with the same names. While a question there shows a whole path, the screen is left out. What is
-in a file never passes through Talaria's screen or its recordings; your editor shows it.
+in a file opened from that list appears only in your editor.
+
+A file write approval can separately show the path and proposed changes sent by Hermes.
+When the approval carries a diff, Talaria leaves its card and full screen diff out of
+screen recordings. In recorded gateway frames it removes the diff, command excerpt and
+description from that approval. A prompt, reply or tool result can still mention the file.
 
 ### Conversations of other programs
 

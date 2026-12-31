@@ -64,7 +64,7 @@ fn input_format_usage_errors() {
         assert_eq!(&err.next_step, next_step, "{args:?}");
     }
     use portable_pty::{PtySize, native_pty_system};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let pair = native_pty_system()
         .openpty(PtySize::default())
         .expect("pty");
@@ -74,7 +74,8 @@ fn input_format_usage_errors() {
         .write(true)
         .open(tty)
         .expect("slave");
-    let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let home = tempfile::tempdir().expect("home");
+    let output = crate::support::command(home.path())
         .args([
             "-p",
             "--input-format",

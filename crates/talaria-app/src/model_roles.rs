@@ -1,6 +1,6 @@
 //! Runs one model-role effect and turns the reply into inputs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -533,22 +533,34 @@ fn raw_view(raw: &Value) -> RawRoles {
 /// Find the running gateway and build the service for one profile. The gateway is never
 /// started or restarted from here. With no gateway the page reports it is not connected.
 pub async fn open_service(home: PathBuf, profile: String) -> Option<Arc<ModelRolesService>> {
-    service_through(&LocalHermes::of_this_computer(home), profile).await
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    open_service_in(home, profile, user_home.as_deref()).await
+}
+
+pub async fn open_service_in(
+    home: PathBuf,
+    profile: String,
+    user_home: Option<&Path>,
+) -> Option<Arc<ModelRolesService>> {
+    service_through(&LocalHermes::of_this_computer(home), profile, user_home).await
 }
 
 /// As [`open_service`], for a page of the interface.
 pub(crate) async fn service_through(
     local: &LocalHermes,
     profile: String,
+    user_home: Option<&Path>,
 ) -> Option<Arc<ModelRolesService>> {
     let gateway = local.discover().await.ok()?;
     // An unserved profile gets no client; the service says so before it sends anything.
     let id = gateway.endpoint().resolve_profile(&profile).ok();
     let rest = id.and_then(|id| gateway.rest(id).ok());
-    let saved_default = crate::config::load_models().ok().and_then(|saved| {
-        let chosen = saved.defaults.get(&profile)?;
-        Some((chosen.provider.clone()?, chosen.model.clone()?))
-    });
+    let saved_default = crate::config::load_models_at(user_home)
+        .ok()
+        .and_then(|saved| {
+            let chosen = saved.defaults.get(&profile)?;
+            Some((chosen.provider.clone()?, chosen.model.clone()?))
+        });
     Some(Arc::new(
         ModelRolesService::new(ModelRolesOpen {
             profile,

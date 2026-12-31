@@ -32,6 +32,7 @@ async fn live_capabilities_read() {
             return;
         }
     };
+    let home = tempfile::tempdir().expect("home");
     let mut counts = Vec::new();
     let live_profile = hermes_contract::pinned::live_profile();
     for profile in [live_profile.as_str(), "default"] {
@@ -39,13 +40,14 @@ async fn live_capabilities_read() {
             continue;
         }
         for list in ["skills", "toolsets", "plugins"] {
-            let result = support::captured(
-                support::talaria(
-                    &["capabilities", list, "--json", "--profile", profile],
-                    &environment.home,
-                ),
-                Duration::from_secs(60),
+            let mut command = support::talaria(
+                &["capabilities", list, "--json", "--profile", profile],
+                home.path(),
             );
+            command
+                .env("HERMES_HOME", &environment.home)
+                .current_dir(&environment.home);
+            let result = support::captured(command, Duration::from_secs(60));
             assert!(
                 result.status.success(),
                 "capabilities read failed for {list}"

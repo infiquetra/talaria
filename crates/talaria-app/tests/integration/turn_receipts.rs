@@ -437,6 +437,7 @@ where
         remote_gateway: false,
         remote_host: None,
         herdr: None,
+        user_home: Some(gateway.home().to_path_buf()),
         home: gateway.home().to_path_buf(),
         launch_id: "0123456789abcdef".to_string(),
         preopened: None,

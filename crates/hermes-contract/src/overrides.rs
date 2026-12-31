@@ -83,6 +83,7 @@ pub fn prompt_submit_params(
         finite: false,
         unattended: false,
         hermes_launched: false,
+        hud_origin: false,
         surface: None,
         voice_context: None,
         interrupted: false,

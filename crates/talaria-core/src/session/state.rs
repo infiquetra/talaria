@@ -186,8 +186,7 @@ pub struct SessionState {
     pub(crate) final_prefix: usize,
     pub(crate) turn: TurnState,
     pub(crate) turn_start: usize,
-    /// Elapsed milliseconds on the app clock at the live start of this turn.
-    pub(crate) turn_started_ms: Option<u64>,
+    pub(crate) turn_clock: super::times::TurnClock,
     /// The snapshot this state came from showed a turn already running, so that turn's earlier
     /// cells sit before `turn_start` and its tools are not in `tools`. A new turn clears it.
     pub(crate) resumed_running: bool,
@@ -356,7 +355,7 @@ impl SessionState {
             final_prefix: 0,
             turn: TurnState::Idle,
             turn_start: 0,
-            turn_started_ms: None,
+            turn_clock: Default::default(),
             resumed_running: false,
             observed_from_start: false,
             tool_events: 0,
@@ -873,7 +872,7 @@ impl SessionState {
 
     /// The turn ended or was given up: nothing names its step any more.
     pub(crate) fn end_step(&mut self) {
-        self.turn_started_ms = None;
+        self.turn_clock = Default::default();
         self.activity = None;
         self.status_step = None;
         self.after_tool = false;
@@ -1170,7 +1169,7 @@ impl SessionState {
         self.times.reply_over();
         self.turn_id = None;
         self.suggestion = None;
-        self.turn_started_ms = None;
+        self.turn_clock = Default::default();
         self.usage.last_turn_tokens = None;
         self.turn_costs.turn_started();
         self.observed_from_start = false;

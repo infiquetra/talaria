@@ -21,7 +21,7 @@ fn home() -> tempfile::TempDir {
 }
 
 fn run(home: &Path, args: &[&str]) -> Output {
-    let child = Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let child = crate::support::command(home)
         .args(args)
         .env("HERMES_HOME", home)
         .env("TALARIA_RUNS_DIR", home.join("runs"))
@@ -68,6 +68,10 @@ fn text_and_json_output() {
         }),
     );
     let output = run(home.path(), &["fleet", "list"]);
+    assert!(
+        home.path().join(".talaria/flights").is_dir(),
+        "fleet records in the test home"
+    );
     let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "exit");
     assert!(

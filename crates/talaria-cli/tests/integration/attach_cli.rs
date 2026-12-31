@@ -228,7 +228,7 @@ fn run_with_captured_stderr(
     err_name: &str,
 ) -> (Option<u32>, String, String) {
     let err_file = home.join(err_name);
-    let mut script = format!("exec '{}'", env!("CARGO_BIN_EXE_talaria"));
+    let mut script = format!("exec '{}'", crate::support::BINARY);
     for arg in args {
         script.push_str(&format!(" '{arg}'"));
     }
