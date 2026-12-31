@@ -304,6 +304,7 @@ fn idle_interactive_loop_consumes_journal_without_keypresses_or_animation() {
             remote_gateway: false,
             remote_host: None,
             herdr: None,
+            user_home: Some(home.path().to_path_buf()),
             home: home.path().to_path_buf(),
             launch_id: "idle-workflow-test".into(),
             preopened: None,

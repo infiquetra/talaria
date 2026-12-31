@@ -20,7 +20,11 @@ use toml::{Table, Value};
 /// The shared file for favourites and defaults on this machine.
 #[must_use]
 pub fn models_path() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".talaria/models.json"))
+    models_path_at(std::env::var_os("HOME").as_deref().map(Path::new))
+}
+
+pub(crate) fn models_path_at(home: Option<&Path>) -> Option<PathBuf> {
+    home.map(|home| home.join(".talaria/models.json"))
 }
 
 /// Match Hermes's public label for a served profile home.
@@ -108,8 +112,14 @@ fn zone_offset(mut command: std::process::Command) -> Option<i32> {
 
 /// Read model choices before the application begins handling input.
 pub fn load_models() -> Result<talaria_core::models::SavedModels, String> {
+    load_models_at(std::env::var_os("HOME").as_deref().map(Path::new))
+}
+
+pub(crate) fn load_models_at(
+    home: Option<&Path>,
+) -> Result<talaria_core::models::SavedModels, String> {
     use crate::models_file::SavedModelsFile;
-    match models_path() {
+    match models_path_at(home) {
         Some(path) => talaria_core::models::SavedModels::read(&path),
         None => Err("~/.talaria/models.json could not be read (the home folder is unavailable); favourites and saved defaults are off until it is fixed or removed.".into()),
     }

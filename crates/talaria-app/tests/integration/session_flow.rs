@@ -507,6 +507,7 @@ impl Rig {
             remote_gateway: false,
             remote_host: None,
             herdr: None,
+            user_home: Some(self.gateway.home().to_path_buf()),
             home: self.gateway.home().to_path_buf(),
             launch_id: LAUNCH_ID.to_string(),
             preopened: None,

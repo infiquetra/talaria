@@ -10707,6 +10707,7 @@ fn run_selected(
         herdr: None,
 
         home: home.clone(),
+        user_home: None,
         launch_id: launch_id.clone(),
         preopened: None,
         list_title: None,

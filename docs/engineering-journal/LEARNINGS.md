@@ -18,13 +18,16 @@ against many small recordings.
 
 **Evidence.** With an empty parent home, `fleet_cmd::text_and_json_output` left one recording in the parent's
 `.talaria/flights` and failed the new assertion that the fixture held the recording. With the fixture home
-passed to the child, the assertion passed and the parent had no `.talaria` folder.
+passed to the child, the assertion passed and the parent had no `.talaria` folder. Three in-process app tests
+then passed in a fresh parent home but created `.talaria/drafts` there.
 
 **Mechanism.** `HERMES_HOME` locates the gateway and `TALARIA_RUNS_DIR` locates workflows. The recorder uses
 `HOME` unless another recording folder is set. A child inherits all three unless the test sets its environment.
+The app loop also creates the drafts folder at startup. Its setup previously supplied only the Hermes home,
+so the app read the user's settings and created the folder under the process home.
 
-**Rule.** Start Talaria through the test helpers with a private home. For live tests, pass the gateway's
-home separately. The boundary check catches direct launches that would bypass the helpers.
+**Rule.** Start Talaria through the test helpers with a private home. Pass the same choice in `RunSetup` when
+driving the app loop in-process. The gateway home is a separate input in both cases.
 
 ## 2026-12-31 — "In no release yet" is true only on the day it is written
 

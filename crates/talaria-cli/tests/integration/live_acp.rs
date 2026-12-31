@@ -53,10 +53,12 @@ async fn live_acp_session_reaches_the_fleet() {
         return;
     };
     let id = entry.id.clone();
-    let fleet = FleetService::start(
+    let home = tempfile::tempdir().expect("home");
+    let fleet = FleetService::start_with_runs(
         hermes_client::default_home(),
         hermes_contract::pinned::live_profile(),
         FleetConfig::default(),
+        home.path().join("runs"),
         |_| {},
     );
     let mut service = AcpService::start(config, fleet);

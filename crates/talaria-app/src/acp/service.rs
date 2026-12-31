@@ -1258,10 +1258,11 @@ mod tests {
                 let _ = kept.send(command);
             }
         });
-        let fleet = crate::fleet::FleetService::start(
+        let fleet = crate::fleet::FleetService::start_with_runs(
             std::env::temp_dir().join("talaria-no-such-home"),
             "default".into(),
             crate::fleet::FleetConfig::default(),
+            std::env::temp_dir().join("talaria-no-such-home/runs"),
             |_| {},
         );
         let mut service =
@@ -1346,10 +1347,11 @@ echo "{{\"jsonrpc\":\"2.0\",\"id\":${{id%%[!0-9]*}},\"result\":{{\"sessionId\":\
     }
 
     fn service_with(agents: Vec<AcpAgentEntry>) -> (AcpService, crate::fleet::FleetHandle) {
-        let fleet = crate::fleet::FleetService::start(
+        let fleet = crate::fleet::FleetService::start_with_runs(
             std::env::temp_dir().join("talaria-no-such-home"),
             "default".into(),
             crate::fleet::FleetConfig::default(),
+            std::env::temp_dir().join("talaria-no-such-home/runs"),
             |_| {},
         );
         let service =

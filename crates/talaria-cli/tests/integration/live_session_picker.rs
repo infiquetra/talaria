@@ -245,7 +245,9 @@ where
     // that carries a different title.
     static LAUNCHES: AtomicU64 = AtomicU64::new(0);
     let number = LAUNCHES.fetch_add(1, Ordering::Relaxed) + 1;
+    let user_home = tempfile::tempdir().expect("home");
     let setup = RunSetup {
+        user_home: Some(user_home.path().to_path_buf()),
         remote_gateway: false,
         remote_host: None,
         herdr: None,
