@@ -1,5 +1,6 @@
 //! The card stack and its transient input state.
 
+mod file_diff;
 mod question;
 use question::QuestionPane;
 pub use question::QuestionRows;
@@ -65,6 +66,7 @@ struct Card {
     /// True when an approval card opened with no preselected row (for example, when the
     /// permanent `always` choice is the sole offer) so plain Enter cannot confirm by accident.
     approval_unselected: bool,
+    reader: Option<file_diff::Reader>,
     /// The highlighted job of a schedule card that asks about several. `None` while one of the
     /// choices is highlighted, as when the card opens.
     job: Option<usize>,
@@ -123,6 +125,7 @@ impl Card {
             content,
             selected,
             approval_unselected,
+            reader: None,
             job: None,
             field,
             text: String::new(),
@@ -334,6 +337,7 @@ fn same_focus(left: &Content, right: &Content) -> bool {
             before.key == after.key
                 && before.kind == after.kind
                 && before.command == after.command
+                && before.context.file_diff == after.context.file_diff
                 && before.description == after.description
                 && before.question == after.question
                 && before.choices == after.choices
@@ -354,6 +358,7 @@ fn same_draft(left: &Content, right: &Content) -> bool {
             before.key == after.key
                 && before.kind == after.kind
                 && before.command == after.command
+                && before.context.file_diff == after.context.file_diff
                 && before.description == after.description
                 && before.question == after.question
                 && before.choices == after.choices
@@ -1023,6 +1028,12 @@ impl PromptStack {
         if key.kind == KeyKind::Release {
             return result;
         }
+        if let Some(reader) = &mut self.cards[0].reader {
+            if reader.handle_key(key) {
+                self.cards[0].reader = None;
+            }
+            return result;
+        }
         if std::mem::take(&mut self.refocus) {
             self.focused_at = Some(now);
         }
@@ -1106,6 +1117,14 @@ impl PromptStack {
             return result;
         }
         if key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other {
+            return result;
+        }
+        if key.code == KeyCode::Char('d')
+            && key.kind == KeyKind::Press
+            && self.shows_file_diff()
+            && !self.cards[0].editing_choice_text()
+        {
+            self.cards[0].reader = Some(file_diff::Reader::default());
             return result;
         }
         let confirm_blocked = self.approval_confirm_is_blocked();
@@ -1560,6 +1579,11 @@ impl PromptStack {
             Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.field => {
                 "Type a note\nEnter submit the selected answer\nEsc or Tab return to choices"
             }
+            Content::Prompt(cell)
+                if cell.kind == PromptKind::Approval && cell.context.file_diff.is_some() =>
+            {
+                "d read the diff full screen\nUp / Down select\nEnter confirm\n1–9 answer at once\nTab add a note"
+            }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
                 "Up / Down select\nEnter confirm\n1–9 answer at once\nTab add a note"
             }
@@ -1999,7 +2023,11 @@ impl PromptSection<'_> {
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
                 if cell.jobs.is_empty() {
-                    if let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty()) {
+                    if cell.context.file_diff.is_some() {
+                        rows.rows
+                            .extend(file_diff::lines(cell, &self.views, width, true));
+                    } else if let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty())
+                    {
                         rows.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
                             append_approval_command(rows, cell, command, width);
                         });
@@ -2496,7 +2524,14 @@ impl PromptSection<'_> {
         parts.insert(if urgent { 0 } else { parts.len() }, Part::Place);
         for part in parts {
             let (text, rows) = match part {
-                Part::Command => (cell.command.as_deref(), &mut command_rows),
+                Part::Command => (
+                    cell.context
+                        .file_diff
+                        .as_ref()
+                        .map(|change| change.path.as_str())
+                        .or(cell.command.as_deref()),
+                    &mut command_rows,
+                ),
                 Part::Description => (cell.description.as_deref(), &mut desc_rows),
                 Part::Place => (
                     place.as_ref().map(|place| place.text.as_str()),
@@ -2512,6 +2547,9 @@ impl PromptSection<'_> {
                 views: &self.views,
             };
             match part {
+                Part::Command if cell.context.file_diff.is_some() => {
+                    single.rows = file_diff::lines(cell, &self.views, width, true);
+                }
                 Part::Command => single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
                     append_approval_command(rows, cell, text, width);
                 }),
@@ -2968,10 +3006,17 @@ fn add_capped_prefixed(rows: &mut Vec<Line<'static>>, prefix: &str, body: &str, 
 
 /// The title names a kind this client does not know, in the word of Hermes.
 fn approval_title(cell: &PromptCell) -> String {
-    cell.context.kind.map_or_else(
+    let mut title = cell.context.kind.map_or_else(
         || "Approval needed".to_owned(),
         |kind| format!("Approval needed: {kind}"),
-    )
+    );
+    if let Some(change) = &cell.context.file_diff {
+        if change.partial {
+            title.push_str(" · Partial diff · middle omitted");
+        }
+        title.push_str(" · d expand");
+    }
+    title
 }
 
 fn append_approval_command(

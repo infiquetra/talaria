@@ -151,6 +151,13 @@ or a cloud sandbox. Over a [remote gateway](remote-gateways.md) it names the com
 Your own computer and a place that cannot be reached are drawn in the warning style. Below that,
 in the muted style after `Hermes:`, stands why Hermes asks. A card that is short of room leaves the reason out first.
 
+When Hermes sends a file change with an approval, the card shows the path and a preview.
+Lines beginning with `-` are removed and lines beginning with `+` are added. Press `d` on
+the choices to read the change at full height. Scroll with ↑ and ↓, Page Up and Page Down,
+or Home and End. Esc returns to the same choice without answering. **Partial** means
+Hermes left out the middle. Even the full screen can only show what Hermes sent. An
+approval still covers the whole write.
+
 When Hermes 1.1 proposes several scheduled jobs at once, the card lists them, each with a tick.
 Press ↑ from the first choice to reach them and Space to take a tick away or put it back. An allow
 saves only the jobs with a tick, and the first choice says how many: `Allow once, 2 of 3 jobs`.

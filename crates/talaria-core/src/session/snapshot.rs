@@ -117,15 +117,18 @@ pub(crate) fn with_page(
             command,
             description: prompt.description,
             question,
-            context: super::ApprovalContext::read(
-                prompt
-                    .approval_kind
-                    .map(|kind| Value::from(kind.to_string()))
-                    .as_ref(),
-                prompt.why.map(Value::from).as_ref(),
-                prompt.runs_on.map(Value::from).as_ref(),
-                prompt.boundary.map(Value::Object).as_ref(),
-            ),
+            context: super::ApprovalContext {
+                file_diff: prompt.file_diff.map(Into::into),
+                ..super::ApprovalContext::read(
+                    prompt
+                        .approval_kind
+                        .map(|kind| Value::from(kind.to_string()))
+                        .as_ref(),
+                    prompt.why.map(Value::from).as_ref(),
+                    prompt.runs_on.map(Value::from).as_ref(),
+                    prompt.boundary.map(Value::Object).as_ref(),
+                )
+            },
             choices: prompt.choices,
             multi_select: prompt.multi_select.unwrap_or(false),
             edit: prompt.edit.map(|_| Value::Object(serde_json::Map::new())),

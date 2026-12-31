@@ -4435,6 +4435,24 @@ fn approval_both_ways(extra: Value) -> [ApprovalContext; 2] {
 }
 
 #[test]
+fn a_file_diff_survives_live_and_waiting_approvals() {
+    let change = json!({
+        "path": "/project/AGENTS.md",
+        "diff": "@@ -1 +1 @@\n-before\n+after",
+        "partial": true,
+    });
+    let [live, waiting] = approval_both_ways(json!({"file_diff": change}));
+    assert_eq!(
+        serde_json::to_value(live.file_diff.as_deref()).unwrap(),
+        change
+    );
+    assert_eq!(live, waiting);
+    for context in approval_both_ways(json!({})) {
+        assert_eq!(context, ApprovalContext::default());
+    }
+}
+
+#[test]
 fn an_approval_keeps_why_hermes_asks_and_where_the_command_runs() {
     for context in approval_both_ways(json!({
         "why": "Asked because approvals are set to Manual.",

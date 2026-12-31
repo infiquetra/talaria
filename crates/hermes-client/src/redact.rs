@@ -563,6 +563,17 @@ impl Walk<'_> {
     }
 
     fn object(&mut self, map: &mut Map<String, Value>, path: &str, rules: &Rules) {
+        // A file approval repeats a shorter preview in the command. Leave a replayable
+        // approval without a diff, just like one from a gateway that supplies no preview.
+        if !self.outbound && map.get("file_diff").is_some_and(Value::is_object) {
+            map.insert("file_diff".into(), Value::Null);
+            self.note(&join(path, "file_diff"), "file-approval".into());
+            for key in ["command", "description"] {
+                if let Some(text) = map.get_mut(key).filter(|v| v.is_string()) {
+                    self.withhold(text, &join(path, key), "file-approval".into());
+                }
+            }
+        }
         let method = map.get("method").and_then(Value::as_str).map(str::to_owned);
         let listed = method.as_deref().and_then(|method| {
             DENY_SET
@@ -746,6 +757,34 @@ pub fn local_forbidden_literals() -> Vec<String> {
 mod connector_link_tests {
     use super::{REDACTED, Redactor};
     use serde_json::json;
+
+    #[test]
+    fn file_diff_and_command_excerpt_stay_out_of_live_and_waiting_recordings() {
+        let approval = json!({
+            "kind": "approval", "choices": ["once", "deny"], "prompt_id": "write-1",
+            "execution_generation": 2, "command": "write /private/file\n+private text",
+            "file_diff": {"path": "/private/file", "diff": "+private text", "partial": true}
+        });
+        for (frame, path) in [
+            (
+                json!({"method":"event","params":{"type":"approval.request","payload":approval}}),
+                "/params/payload",
+            ),
+            (
+                json!({"id":1,"result":{"prompts":[approval]}}),
+                "/result/prompts/0",
+            ),
+        ] {
+            let redacted = Redactor::new(Vec::new())
+                .unwrap()
+                .redact_inbound(&frame.to_string());
+            let frame = redacted.frame.unwrap();
+            assert!(!frame.to_string().contains("private"));
+            let prompt = frame.pointer(path).unwrap();
+            assert!(prompt["file_diff"].is_null());
+            assert_eq!(prompt["choices"], approval["choices"]);
+        }
+    }
 
     #[test]
     fn the_path_of_an_instruction_file_is_withheld_and_its_label_and_state_stay() {
