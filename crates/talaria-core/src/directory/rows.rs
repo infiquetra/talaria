@@ -200,19 +200,31 @@ pub fn format_age(started_at: Option<f64>, now: f64) -> String {
     if ago < 60.0 {
         return "now".to_owned();
     }
+    match age_unit(ago) {
+        Some((seconds, unit)) => format!("{}{unit}", (ago / seconds).floor() as i64),
+        None => utc_date(started_at),
+    }
+}
+
+/// The date at eight weeks is fixed. The units before it change on multiples of their length.
+fn age_unit(ago: f64) -> Option<(f64, &'static str)> {
     if ago < 3_600.0 {
-        return format!("{}m", (ago / 60.0).floor() as i64);
+        Some((60.0, "m"))
+    } else if ago < 86_400.0 {
+        Some((3_600.0, "h"))
+    } else if ago < 604_800.0 {
+        Some((86_400.0, "d"))
+    } else if ago < 4_838_400.0 {
+        Some((604_800.0, "w"))
+    } else {
+        None
     }
-    if ago < 86_400.0 {
-        return format!("{}h", (ago / 3_600.0).floor() as i64);
-    }
-    if ago < 604_800.0 {
-        return format!("{}d", (ago / 86_400.0).floor() as i64);
-    }
-    if ago < 4_838_400.0 {
-        return format!("{}w", (ago / 604_800.0).floor() as i64);
-    }
-    utc_date(started_at)
+}
+
+pub(crate) fn next_age_change(started_at: f64, now: f64) -> Option<f64> {
+    let ago = (now - started_at).max(0.0);
+    let (seconds, _) = age_unit(ago)?;
+    Some(started_at + ((ago / seconds).floor() + 1.0) * seconds)
 }
 
 /// The UTC date of a timestamp, as `YYYY-MM-DD`.

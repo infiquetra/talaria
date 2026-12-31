@@ -261,6 +261,29 @@ fn turn_receipt_handles_local_and_remote_interrupts_without_a_reply_or_duplicate
 }
 
 #[test]
+fn a_running_turn_uses_the_snapshot_clock_in_the_fleet_view() {
+    use talaria_core::fleet::{SubscribedTurn, SubscribedView};
+
+    for (outer, info, expected) in [
+        (json!(42.5), json!(40.0), Some(42.5)),
+        (Value::Null, json!(40.0), Some(40.0)),
+        (Value::Null, Value::Null, None),
+    ] {
+        let mut snapshot = crate::snapshot_json::base(SESSION);
+        snapshot["running"] = json!(true);
+        snapshot["turn_started_at"] = outer;
+        snapshot["info"]["turn_started_at"] = info;
+        let state = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+        assert_eq!(
+            SubscribedView::from_state(&state, &[]).turn,
+            SubscribedTurn::Running {
+                started_at: expected
+            }
+        );
+    }
+}
+
+#[test]
 fn turn_receipt_reports_only_observed_changes_after_attaching_mid_turn() {
     let mut snapshot = crate::snapshot_json::base(SESSION);
     snapshot["running"] = json!(true);

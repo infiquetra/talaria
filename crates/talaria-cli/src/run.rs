@@ -8130,12 +8130,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.workflow_wake = None;
         self.confirmation_wake = None;
         self.status_wake = None;
-        let turn_running = view
-            .state
-            .is_some_and(|state| matches!(state.turn(), SessionTurn::Running));
         let turn_elapsed = self
             .activity
-            .turn(turn_running, view.now_ms, Instant::now());
+            .session(view.state, view.now_ms, Instant::now());
+        let turn_running = turn_elapsed.is_some();
         // The count of applied session events moves for each one, including events without a
         // seq, which leave the replay cursor where it was.
         let quiet_ms = view

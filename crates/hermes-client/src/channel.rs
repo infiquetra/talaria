@@ -628,7 +628,9 @@ pub(crate) fn decode_event_params(
         Err(error) => {
             let kind = params.get("type").and_then(Value::as_str);
             let is_empty = |key: &str, value: &Value| {
-                value.is_null() || (key == "approval_mode" && !value.is_string())
+                value.is_null()
+                    || (key == "approval_mode" && !value.is_string())
+                    || (key == "turn_started_at" && !value.is_number())
             };
             if kind == Some("session.info")
                 && params
@@ -2237,6 +2239,14 @@ mod tests {
         }
         params["payload"] = json!({"title": null, "running": "invalid"});
         assert!(decode_event_params(&params).is_err());
+        params["payload"] = json!({"running": true, "turn_started_at": "invalid"});
+        let frame =
+            decode_event_params(&params).expect("a bad clock leaves the rest of session.info");
+        let hermes_contract::events::Notification::SessionInfo(info) = frame.notification else {
+            panic!("session.info must remain typed");
+        };
+        assert!(info.running);
+        assert_eq!(info.turn_started_at, None);
         for mode in [json!(3), json!({"mode": "off"}), json!(null)] {
             params["payload"] = json!({"approval_mode": mode, "model": "fixture-model"});
             let frame = decode_event_params(&params).expect("the wrong field is left out");

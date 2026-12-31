@@ -105,6 +105,20 @@ fn apply(state: &mut SessionState, event: &Event, live_ms: Option<u64>) -> Vec<E
                 return Vec::new();
             }
             if name == "session.info" {
+                if let Notification::SessionInfo(info) = &frame.notification
+                    && info.running
+                    && state.turn == TurnState::Running
+                    && frame
+                        .execution_generation
+                        .is_none_or(|generation| state.execution_generation == Some(generation))
+                    && state.turn_clock.started_at.is_none()
+                    && let Some(start) = info.turn_started_at
+                {
+                    state.turn_clock.started_at = Some(start);
+                    if let (Some(now), Some(wall)) = (live_ms, state.times.live_ms()) {
+                        state.anchor_turn(now, wall as f64 / 1_000.0);
+                    }
+                }
                 if let Some(cwd) = raw["payload"]["cwd"].as_str() {
                     state.tool_folder = Some(cwd.to_owned());
                 }
@@ -505,10 +519,10 @@ fn session(
                 || generation
                     .zip(state.execution_generation)
                     .is_some_and(|(new, old)| new > old);
-            let started = if observed {
-                live_ms
+            let clock = if observed {
+                super::times::TurnClock::live(live_ms)
             } else {
-                state.turn_started_ms
+                state.turn_clock
             };
             if observed {
                 // A turn whose end was never seen leaves what its advisors said.
@@ -517,7 +531,7 @@ fn session(
             state.begin_turn();
             state.turn_id = nonblank(payload, "turn_id").map(str::to_owned);
             state.author_started(payload);
-            state.turn_started_ms = started;
+            state.turn_clock = clock;
             state.observed_from_start = observed;
             state.execution_generation = generation;
             state.interrupted = false;
@@ -1143,9 +1157,7 @@ fn finish_turn(state: &mut SessionState, outcome: TurnOutcome, live_ms: Option<u
     if let Some(now) = live_ms
         && matches!(outcome, TurnOutcome::Completed | TurnOutcome::Interrupted)
     {
-        let elapsed = state
-            .turn_started_ms
-            .and_then(|start| now.checked_sub(start));
+        let elapsed = state.turn_elapsed_ms(now);
         let text = super::cell::turn_receipt(
             &state.cells[state.turn_start..],
             outcome == TurnOutcome::Interrupted,

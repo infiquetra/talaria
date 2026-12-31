@@ -43,13 +43,12 @@ pub fn rebuild_foreground(
 }
 
 pub(crate) fn rebuild_after_gap(state: &mut AppState, snapshot: Value) -> Vec<AppEffect> {
-    let result =
-        match serde_json::from_value::<hermes_contract::schemas::CanonicalSnapshot>(snapshot) {
-            Ok(decoded) => Ok(crate::sessions::OpenedSession::from_snapshot(decoded)),
-            Err(_) => Err(crate::sessions::OpenError::Link(
-                "the session reply did not decode".to_string(),
-            )),
-        };
+    let result = match crate::sessions::decode_snapshot(snapshot) {
+        Ok(decoded) => Ok(crate::sessions::OpenedSession::from_snapshot(decoded)),
+        Err(_) => Err(crate::sessions::OpenError::Link(
+            "the session reply did not decode".to_string(),
+        )),
+    };
     recovered(state, result)
 }
 
@@ -63,15 +62,14 @@ pub(crate) fn rebuild_after_rewind(
     notice: Vec<String>,
 ) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
-    let mut fresh =
-        match serde_json::from_value::<hermes_contract::schemas::CanonicalSnapshot>(snapshot) {
-            Ok(decoded) => crate::sessions::OpenedSession::from_snapshot(decoded),
-            Err(_) => {
-                return vec![notice_lines(&rewind_text::reload_failed(
-                    "the session reply did not decode",
-                ))];
-            }
-        };
+    let mut fresh = match crate::sessions::decode_snapshot(snapshot) {
+        Ok(decoded) => crate::sessions::OpenedSession::from_snapshot(decoded),
+        Err(_) => {
+            return vec![notice_lines(&rewind_text::reload_failed(
+                "the session reply did not decode",
+            ))];
+        }
+    };
     // Hermes rewinds in place, keeping the stored id and the compaction count, so nothing else
     // tells that the prompt that carried the whole workflow skill may be gone.
     state.hivecode.rearm(&talaria_core::session::SessionId::new(
@@ -86,6 +84,7 @@ pub(crate) fn rebuild_after_rewind(
         fresh.carry_background_from(old);
         fresh.state.carry_times_from(&old.state);
     }
+    state.anchor_turn(&mut fresh.state);
     let shown: &[Cell] = old.as_ref().map_or(&[], |old| {
         &old.state.cells()[..state.committed_cells.min(old.state.cells().len())]
     });
@@ -342,6 +341,7 @@ pub(crate) fn recovered(
         })
     });
     fresh.state.carry_times_from(&old.state);
+    state.anchor_turn(&mut fresh.state);
     if let Some(kept) = kept {
         state.committed_cells = kept;
     } else {
@@ -455,6 +455,7 @@ pub(crate) fn recover_retained(
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     fresh.state.carry_times_from(&old.state);
+    state.anchor_turn(&mut fresh.state);
     fresh.state.queue.observe_time(now_ms);
     let mut effects = vec![AppEffect::Resync {
         session_id: fresh.session_id.clone(),

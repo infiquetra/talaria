@@ -343,6 +343,30 @@ fn cursor_follows_its_session() {
 }
 
 #[test]
+fn working_ages_wake_at_their_next_visible_change_without_a_new_snapshot() {
+    let mut state = FleetViewState::new(None, NOW);
+    assert_eq!(state.next_working_age(), None);
+    let mut work = row("fixture", "s", "running", RowState::Working, None);
+    work.state_since = NOW - 24.25;
+    update(&mut state, snap(vec![work], Vec::new()), 8);
+    state.take_frame();
+    assert_eq!(state.next_working_age(), Some(NOW + 35.75));
+    update(&mut state, FleetViewInput::Tick { now: NOW + 35.75 }, 8);
+    assert!(state.needs_redraw());
+    assert_eq!(state.next_working_age(), Some(NOW + 95.75));
+    update(&mut state, FleetViewInput::Tick { now: NOW + 3_600.0 }, 8);
+    assert_eq!(state.next_working_age(), Some(NOW + 7_175.75));
+    update(
+        &mut state,
+        FleetViewInput::Tick {
+            now: NOW + 4_838_400.0,
+        },
+        8,
+    );
+    assert_eq!(state.next_working_age(), None);
+}
+
+#[test]
 fn unchanged_snapshot_needs_no_frame() {
     let rows = vec![row("fixture", "s-idle", "rest", RowState::Idle, None)];
     let mut state = FleetViewState::new(None, NOW);

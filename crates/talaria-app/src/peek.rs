@@ -401,7 +401,7 @@ impl PeekService {
             )
             .await;
         match result {
-            Ok(value) => match serde_json::from_value::<CanonicalSnapshot>(value) {
+            Ok(value) => match crate::sessions::decode_snapshot(value) {
                 Ok(snapshot)
                     if crate::sessions::requested_session_matches(
                         session_id,
@@ -473,7 +473,7 @@ impl PeekService {
     /// Build a peek from a recorded resume reply, with no link. Replays drive it with
     /// [`PeekService::on_link_event`].
     pub fn replay_snapshot(&mut self, key: RowKey, snapshot: Value) -> Result<(), PeekError> {
-        let opened = serde_json::from_value::<CanonicalSnapshot>(snapshot)
+        let opened = crate::sessions::decode_snapshot(snapshot)
             .map(OpenedSession::from_snapshot)
             .map_err(|_| PeekError::Refused {
                 reason: "the session reply did not decode".to_owned(),

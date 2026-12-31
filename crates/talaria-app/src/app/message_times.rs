@@ -7,6 +7,11 @@ use super::AppState;
 const AHEAD_MS: i64 = 60 * 60 * 1000;
 
 impl AppState {
+    /// Match a snapshot's wall-clock start to the same app clock used for live events.
+    pub(crate) fn anchor_turn(&self, session: &mut talaria_core::session::SessionState) {
+        session.anchor_turn(self.now_ms, self.wall_s);
+    }
+
     /// The wall clock when something arrived at `at_ms` on the application's own clock, in
     /// milliseconds since 1970. An event may wait here while a session is opened.
     pub(super) fn wall_at(&self, at_ms: u64) -> Option<i64> {
@@ -160,6 +165,125 @@ mod tests {
     }
 
     const LIVE: [(&str, Option<i64>); 2] = [("ask", Some(10)), ("answer", Some(13))];
+
+    fn running(start: Value) -> Value {
+        let mut value = snapshot("one", json!([]), 1);
+        value["running"] = json!(true);
+        value["execution_generation"] = json!(2);
+        value["turn_started_at"] = start;
+        value
+    }
+
+    fn open_turn(app: &mut AppState, value: Value) {
+        let open = OpenedSession::from_snapshot(crate::sessions::decode_snapshot(value).unwrap());
+        let _ = opened_session(app, open, None);
+    }
+
+    fn receipt(app: &AppState) -> &str {
+        app.view()
+            .state
+            .unwrap()
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Notice(n) if n.kind == talaria_core::session::NoticeKind::TurnReceipt => {
+                    Some(n.text.as_str())
+                }
+                _ => None,
+            })
+            .expect("turn receipt")
+    }
+
+    #[test]
+    fn opening_fleet_advances_the_time_of_a_cached_snapshot() {
+        let mut app = AppState::new("times");
+        let mut snapshot = crate::fleet_attention::empty_snapshot();
+        snapshot.as_of = base() as f64;
+        let _ = super::super::update(
+            &mut app,
+            super::super::AppMessage::Fleet(crate::fleet::FleetNotice::Changed(snapshot.into())),
+        );
+        app.now_ms = 65_000;
+        let _ = super::super::open_fleet_view(&mut app);
+        assert_eq!(app.fleet.as_ref().unwrap().now(), base() as f64 + 65.0);
+    }
+
+    #[test]
+    fn a_running_turn_can_learn_its_start_from_session_info() {
+        let mut app = AppState::new("times");
+        tick(&mut app, 65);
+        open_turn(&mut app, running(Value::Null));
+        tick(&mut app, 70);
+        event(
+            &mut app,
+            "one",
+            2,
+            "session.info",
+            json!({
+                "running":true, "turn_started_at":base() + 5
+            }),
+            false,
+        );
+        tick(&mut app, 76);
+        event(&mut app, "one", 3, "message.complete", json!({}), false);
+        assert_eq!(receipt(&app), "✓ 1m 11s");
+    }
+
+    #[test]
+    fn a_running_turn_keeps_its_full_time_across_a_gap() {
+        let mut app = AppState::new("times");
+        tick(&mut app, 65);
+        let mut value = running(json!(base() as f64 + 0.25));
+        open_turn(&mut app, value.clone());
+        tick(&mut app, 70);
+        app.wall_s += 60.0;
+        value["last_sequence"] = json!(3);
+        let _ = rebuild_foreground(&mut app, value, RebuildMode::AfterGap);
+        tick(&mut app, 76);
+        event(&mut app, "one", 4, "message.complete", json!({}), false);
+        assert_eq!(receipt(&app), "✓ 1m 15s");
+    }
+
+    #[test]
+    fn a_bad_turn_start_leaves_the_session_open_without_a_duration() {
+        let mut app = AppState::new("times");
+        tick(&mut app, 65);
+        for start in [
+            json!(base() + 70),
+            json!(0),
+            json!(-1),
+            json!(1),
+            json!(1e40),
+            json!("broken"),
+        ] {
+            open_turn(&mut app, running(start));
+            assert_eq!(app.view().state.unwrap().turn_elapsed_ms(app.now_ms), None);
+        }
+    }
+
+    #[test]
+    fn an_old_gateway_keeps_a_locally_observed_start_across_a_reconnect() {
+        let mut app = AppState::new("times");
+        app.opened = Some(session("one", json!([]), 0));
+        tick(&mut app, 12);
+        event(&mut app, "one", 1, "message.start", json!({}), false);
+        let mut value = running(Value::Null);
+        tick(&mut app, 65);
+        let _ = rebuild_foreground(&mut app, value.clone(), RebuildMode::AfterGap);
+        assert_eq!(
+            app.view().state.unwrap().turn_elapsed_ms(app.now_ms),
+            Some(53_000)
+        );
+        value["turn_started_at"] = json!(base() + 800);
+        let _ = rebuild_foreground(&mut app, value.clone(), RebuildMode::AfterGap);
+        assert_eq!(
+            app.view().state.unwrap().turn_elapsed_ms(app.now_ms),
+            Some(53_000)
+        );
+        value["execution_generation"] = json!(3);
+        let _ = rebuild_foreground(&mut app, value, RebuildMode::AfterGap);
+        assert_eq!(app.view().state.unwrap().turn_elapsed_ms(app.now_ms), None);
+    }
 
     #[test]
     fn a_live_turn_shows_when_it_began_and_a_new_opening_what_hermes_stored() {

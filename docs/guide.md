@@ -177,7 +177,9 @@ holds for background and interactive sessions alike. Review changes before
 using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
-or enter `/fleet` to list live sessions. You can peek at a session, see
+or enter `/fleet` to list live sessions. A working row shows how long the turn
+has run when Hermes gives its start. A waiting row shows how long it has
+waited for you. You can peek at a session, see
 [how far its plan is](terminal-ui.md#how-far-a-session-is), answer a request or attach to a
 Hermes session. `r` writes to one: Enter queues the text, and
 Alt+K [gives it to the turn that runs](terminal-ui.md#reply-to-a-session-from-the-fleet-or-steer-it). `x` stops a running turn, Shift+X ends a
