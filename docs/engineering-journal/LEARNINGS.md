@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — An approval can have a Deny key for the wrong command
+
+**Evidence.** The fleet smoke check reported a missing Deny choice. The capture showed
+`4. Deny`, but the model appended an exit status check and directory listing to the probe
+command. The harness correctly left that request unanswered.
+
+**Mechanism.** The same condition checked focus, the choice and the command. Its error named
+only the choice. The probe now explicitly asks for one terminal call without additions. It
+reports a command mismatch separately and rechecks the command and digit just before typing.
+Scripted terminals verify the exact request, a suffix and a digit change during the focus delay.
+
+**Rule.** Identify the requested action as well as its key before answering an approval.
+
 ## 2026-12-31 — A quiet screen still costs time on every incoming event
 
 **Evidence.** The first local release run exceeded the 5% mean processor budget for streaming,

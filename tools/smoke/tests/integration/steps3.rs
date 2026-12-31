@@ -696,6 +696,56 @@ fn needs_you_passes() {
 }
 
 #[test]
+fn needs_you_uses_the_exact_probe_and_only_the_focused_deny_digit() {
+    let exec = play(
+        &Shapes {
+            needs_you: NeedsYou::Triage,
+            ..Shapes::default()
+        },
+        Step::NeedsYou,
+    );
+    assert_passes(&exec, "needs-you");
+    assert!(
+        exec.run_texts()
+            .iter()
+            .any(|line| line.contains(support::scripts3::probe_prompt()))
+    );
+    assert_eq!(exec.typed_texts().last().map(String::as_str), Some("4"));
+    assert!(!exec.typed_texts().iter().any(|text| text == "a"));
+    assert_one_close_tab(&exec);
+}
+
+#[test]
+fn needs_you_leaves_an_unexpected_triage_card_unanswered() {
+    for (shape, reason) in [
+        (
+            NeedsYou::ExtraCommand,
+            "the focused approval did not show the exact probe command",
+        ),
+        (
+            NeedsYou::ChangedDigit,
+            "the approval card changed before denial",
+        ),
+    ] {
+        let exec = play(
+            &Shapes {
+                needs_you: shape,
+                ..Shapes::default()
+            },
+            Step::NeedsYou,
+        );
+        assert_fails_with(&exec, "needs-you", reason);
+        assert!(
+            !exec
+                .typed_texts()
+                .iter()
+                .any(|text| text == "a" || text.parse::<u8>().is_ok())
+        );
+        assert_one_close_tab(&exec);
+    }
+}
+
+#[test]
 fn needs_you_launch_fails() {
     fails(
         Shapes {

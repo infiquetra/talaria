@@ -65,6 +65,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 Run process tests with normal interrupt handling. A shell background job can inherit ignored
 interrupts and let a signalled child report success. See the [release guide](tools/release/README.md).
 
+In live approval checks, ask for a single command with no additions. A model can append
+status checks, so verify the exact command and focused choice immediately before answering.
+
 Use fresh request and submission IDs for each independent live test run. Reuse them only to retry
 the same operation because Hermes remembers finished turns.
 
