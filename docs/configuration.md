@@ -335,6 +335,9 @@ memory_save = ['ctrl+s']
 memory_close = ["esc"]
 learned_edit = ["e"]
 learned_delete = ["d"]
+learned_approve = ["a"]
+learned_approve_all = ["A"]
+learned_discard_all = ["D"]
 cron_new = ["ctrl+n"]
 cron_edit = ["ctrl+g"]
 cron_run_now = ["ctrl+t"]
@@ -1196,8 +1199,8 @@ The default block above is authoritative for the settings it shows. It does not 
 |---|---|---|---|---|
 | action name | string or list of strings | built-in bindings | valid chord names; an empty list unbinds | see [keybindings](keybindings.md) |
 
-`[keys]` accepts 417 action names. The default block holds 382 of them: 381 set to their default
-keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 154 names that
+`[keys]` accepts 420 action names. The default block holds 385 of them: 384 set to their default
+keys and 1 as a comment, `toggle_vim`, which has no default key. They include all 157 names that
 belong to a single screen, such as the settings screen or the scheduled jobs screen.
 
 The block leaves out the other 35:
@@ -1208,7 +1211,7 @@ The block leaves out the other 35:
 [Keybindings](keybindings.md) lists 254 names, with what each one does. It leaves out the model
 picker names and the single-screen names, except for those of the capabilities screen, the scheduled
 jobs screen, the page of shell hooks, the group chats and the Learned tab, so the two pages together
-cover all 417.
+cover all 420.
 
 ### `editor`
 

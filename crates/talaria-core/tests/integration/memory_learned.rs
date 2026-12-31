@@ -272,6 +272,7 @@ impl Desk {
         let away = || LearnedProblem::Other("Could not reach Hermes.".into());
         Some(match effect {
             LearnedEffect::List { op } => LearnedInput::Listed {
+                pending: Ok(Vec::new()),
                 op,
                 at: READ_AT,
                 result: if self.away {
@@ -280,6 +281,7 @@ impl Desk {
                     Ok(self.hermes.entries())
                 },
             },
+            LearnedEffect::Review { .. } => panic!("no pending writes"),
             LearnedEffect::Check { op, skill } => LearnedInput::Checked {
                 op,
                 at: READ_AT,
@@ -518,6 +520,7 @@ fn an_old_gateway_a_foreign_profile_and_a_gone_entry_read_differently() {
         };
         state.update(
             MemoryInput::Learned(LearnedInput::Listed {
+                pending: Ok(Vec::new()),
                 op: *op,
                 at: 0,
                 result: Err(problem),
@@ -1459,4 +1462,147 @@ fn a_thousand_edits_against_a_restless_review_touch_only_their_own_entry() {
         }
     }
     assert!(kept > 100 && arrived > 100, "{kept} {arrived}");
+}
+
+#[test]
+fn a_pending_review_uses_one_list_and_late_answers_cannot_replace_it() {
+    let mut desk = Desk::new(&[], &[], &[]);
+    let key = |desk: &mut Desk, key| {
+        desk.state
+            .update(MemoryInput::Key(MemoryKey::Learned(key)), desk.now)
+    };
+    let list = |effects: Vec<MemoryEffect>| {
+        let [MemoryEffect::Learned(LearnedEffect::List { op })] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        *op
+    };
+    let listed = |op, id: &str| {
+        MemoryInput::Learned(LearnedInput::Listed {
+            op,
+            at: READ_AT,
+            result: Ok(vec![]),
+            pending: Ok(vec![PendingMemory {
+                id: id.into(),
+                summary: "Private summary".into(),
+                text: "Private text".into(),
+                stale: false,
+                unpinned: false,
+            }]),
+        })
+    };
+    let old = list(key(&mut desk, LearnedKey::Reload));
+    let current = list(key(&mut desk, LearnedKey::Reload));
+    desk.state.update(listed(current, "aaaaaaaa"), desk.now);
+    desk.press(LearnedKey::Open);
+    desk.press(LearnedKey::Delete);
+    desk.state.update(listed(old, "bbbbbbbb"), desk.now);
+    desk.press(LearnedKey::Right);
+    let sent = key(&mut desk, LearnedKey::Open);
+    let [
+        MemoryEffect::Learned(LearnedEffect::Review {
+            op,
+            all: false,
+            approve: false,
+            ids,
+        }),
+    ] = sent.as_slice()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(ids, &["aaaaaaaa"]);
+    assert!(!format!("{sent:?}").contains("aaaaaaaa"));
+    assert!(desk.state.is_busy());
+    desk.press(LearnedKey::Open);
+    desk.press(LearnedKey::ApproveAll);
+    assert!(desk.view().question.is_none());
+    let answer = |op| {
+        MemoryInput::Learned(LearnedInput::Reviewed {
+            op,
+            outcome: ReviewOutcome::Count {
+                done: 0,
+                failed: 0,
+                gone: 1,
+                warned: false,
+            },
+        })
+    };
+    assert!(desk.state.update(answer(old), desk.now).is_empty());
+    assert!(desk.state.is_busy());
+    let refresh = list(desk.state.update(answer(*op), desk.now));
+    assert!(!desk.state.is_busy());
+    assert!(desk.note().contains("already handled"));
+    assert!(matches!(desk.view().body, LearnedBody::Message(_)));
+    desk.state.update(listed(refresh, "cccccccc"), desk.now);
+    assert!(desk.note().contains("already handled"));
+    assert_eq!(desk.rows().len(), 1);
+    desk.press(LearnedKey::ApproveAll);
+    desk.press(LearnedKey::Right);
+    let sent = key(&mut desk, LearnedKey::Open);
+    let [
+        MemoryEffect::Learned(LearnedEffect::Review {
+            op,
+            all: true,
+            approve: true,
+            ids,
+        }),
+    ] = sent.as_slice()
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(ids, &["cccccccc"]);
+    let lost = MemoryInput::Learned(LearnedInput::Reviewed {
+        op: *op,
+        outcome: ReviewOutcome::Lost,
+    });
+    let _refresh = list(desk.state.update(lost, desk.now));
+    assert!(desk.note().contains("No reply"));
+}
+
+#[test]
+fn a_failed_pending_reload_leaves_saved_entries_available_and_stops_the_old_review() {
+    let mut desk = desk();
+    let reload = |desk: &mut Desk| {
+        let input = MemoryInput::Key(MemoryKey::Learned(LearnedKey::Reload));
+        let effects = desk.state.update(input, desk.now);
+        let [MemoryEffect::Learned(LearnedEffect::List { op })] = effects.as_slice() else {
+            panic!("{effects:?}");
+        };
+        *op
+    };
+    let listed = |desk: &mut Desk, op, pending| {
+        let list = LearnedInput::Listed {
+            op,
+            at: READ_AT,
+            result: Ok(desk.hermes.entries()),
+            pending,
+        };
+        desk.state.update(MemoryInput::Learned(list), desk.now);
+    };
+    let op = reload(&mut desk);
+    listed(
+        &mut desk,
+        op,
+        Ok(vec![PendingMemory {
+            id: "aaaaaaaa".into(),
+            summary: "Proposed change".into(),
+            text: "Preview".into(),
+            unpinned: false,
+            stale: false,
+        }]),
+    );
+    desk.select("Proposed change");
+    let op = reload(&mut desk);
+    desk.press(LearnedKey::ApproveAll);
+    assert!(desk.view().question.is_none());
+    listed(
+        &mut desk,
+        op,
+        Err(LearnedProblem::Profile("profile_scope_mismatch".into())),
+    );
+    assert!(desk.note().contains("profile_scope_mismatch"));
+    assert!(!desk.rows().iter().any(|row| row.0 == "pending"));
+    desk.select(TABS);
+    desk.press(LearnedKey::Open);
+    assert!(matches!(desk.view().body, LearnedBody::Text { text, .. } if text.as_str() == TABS));
 }

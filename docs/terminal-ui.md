@@ -1191,6 +1191,15 @@ names this place. The list is read when you open the tab and when you press `Ctr
   `agent` is a skill that Hermes made by itself in a review, `learn` one that it made in a conversation,
   and `installed` one from a skills hub. Nothing stands there when Hermes does not know.
 
+**Review pending memories.** With `memory.write_approval` on in Hermes v1.1.2 or later, changes
+waiting for approval appear above the saved entries. Enter shows the full entries before and after
+each proposed change. If an original entry has changed, the proposal says **out of date**.
+Discard it and ask Hermes to propose the change again.
+
+On a pending row, `a` approves and `d` discards. From the list, `A` approves all listed changes
+and `D` discards them. Each action asks first. Choose the action with Right and press Enter.
+A change that arrived after you loaded the list waits for another review.
+
 **Read.** Enter shows the whole text. The list has only the start of a long memory.
 
 **Correct.** `e` opens the text in [your editor](configuration.md#editor). Save and close it to send

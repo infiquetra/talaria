@@ -294,3 +294,117 @@ async fn a_change_that_gets_no_answer_in_time_is_unknown() {
     assert!(error.outcome_unknown());
     assert_eq!(mock.requests().await.len(), 1);
 }
+
+#[tokio::test]
+async fn pending_actions_send_the_named_id_or_exactly_the_ids_on_screen_once() {
+    let (mock, rest) = setup().await;
+    let seen = ["1234abcd".to_owned(), "77777777".to_owned()];
+    for approve in [true, false] {
+        for all in [true, false] {
+            let verb = if approve { "approve" } else { "discard" };
+            let count = if approve { "applied" } else { "discarded" };
+            let target = if all { "all" } else { &seen[0] };
+            let route = format!("/api/memory/pending/{target}/{verb}");
+            let ids = if all { &seen[..] } else { &seen[..1] };
+            mock.set_route("POST", &route, move |_| {
+                (
+                    200,
+                    json!({"ok":true, (count):1, "failed":[], "remaining":1}),
+                )
+            });
+            let outcome = api::review_pending(&rest, "work", ids, all, approve)
+                .await
+                .unwrap();
+            assert_eq!(outcome.done, 1);
+            assert_eq!(outcome.gone, usize::from(all));
+            let requests = mock.requests().await;
+            let sent = requests.last().unwrap();
+            assert_eq!(sent.path, format!("{route}?profile=work"));
+            if all {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&sent.body).unwrap(),
+                    json!({"ids":seen})
+                );
+            }
+            mock.drop_after_request("POST", &route).await;
+            assert!(
+                api::review_pending(&rest, "work", ids, all, approve)
+                    .await
+                    .unwrap_err()
+                    .outcome_unknown()
+            );
+            assert_eq!(mock.requests().await.len(), requests.len() + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn pending_actions_never_send_an_unrestricted_or_ambiguous_selection() {
+    let (mock, rest) = setup().await;
+    for id in ["all", "ALL", "", "abc?path", "../other", "12345678/discard"] {
+        for all in [true, false] {
+            assert!(
+                api::review_pending(&rest, "work", &[id.into()], all, false)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    assert!(
+        api::review_pending(&rest, "work", &[], true, true)
+            .await
+            .is_err()
+    );
+    assert!(mock.requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_partial_approval_and_a_gone_memory_are_not_successes() {
+    let (mock, rest) = setup().await;
+    let ids = ["1234abcd".to_owned(), "77777777".to_owned()];
+    mock.set_route("POST", "/api/memory/pending/all/approve", |_| {
+        (
+            200,
+            json!({"ok": false, "applied":1, "remaining":1, "failed":[
+            {"id":"77777777", "error":"private entry changed"}], "warnings":["private warning"]}),
+        )
+    });
+    let report = api::review_pending(&rest, "work", &ids, true, true)
+        .await
+        .unwrap();
+    assert_eq!((report.done, report.failed, report.gone), (1, 1, 0));
+    assert!(report.warned);
+    assert!(!format!("{report:?}").contains("private"));
+    mock.set_route("POST", "/api/memory/pending/1234abcd/discard", |_| {
+        (
+            404,
+            json!({"detail":"No pending memory write with id '1234abcd'."}),
+        )
+    });
+    assert!(matches!(
+        api::review_pending(&rest, "work", &ids[..1], false, false).await,
+        Err(LearningError::Gone(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_pending_list_cannot_turn_one_memory_into_a_bulk_action() {
+    let (mock, rest) = setup().await;
+    for ids in [vec!["all"], vec!["abcdabcd", "abcdabcd"]] {
+        mock.set_route("GET", "/api/memory/pending", move |_| {
+            let items: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    json!({
+                        "id":id, "summary":"name", "unpinned":true,"stale":false,"operations":[]
+                    })
+                })
+                .collect();
+            (200, json!({"items":items}))
+        });
+        assert!(matches!(
+            api::pending_memories(&rest, "work").await,
+            Err(LearningError::BadReply(_))
+        ));
+    }
+}

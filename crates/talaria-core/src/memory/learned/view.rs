@@ -92,6 +92,9 @@ pub enum LearnedHint {
     Open,
     Edit,
     Delete,
+    Approve,
+    ApproveAll,
+    DiscardAll,
     Reload,
     Copy,
     Save,
@@ -125,6 +128,23 @@ impl Learned {
     fn body(&self, now: Instant) -> LearnedBody {
         match &self.page {
             Page::List => self.list_view(now),
+            Page::Pending { offset } => match self.current_pending() {
+                Some(item) => LearnedBody::Text {
+                    about: "Pending memory change".into(),
+                    warning: if item.stale {
+                        Some("This change is out of date. The original entry has changed.")
+                    } else if item.unpinned {
+                        Some(
+                            "Hermes could not verify the original entry. Discard and recreate this change.",
+                        )
+                    } else {
+                        None
+                    },
+                    text: item.text.clone(),
+                    offset: *offset,
+                },
+                None => self.list_view(now),
+            },
             Page::Text(reader) => LearnedBody::Text {
                 about: match self.facts(&reader.entry, now) {
                     facts if facts.is_empty() => name(&reader.entry),
@@ -162,7 +182,27 @@ impl Learned {
                 },
             })
             .collect();
-        let kept = rows.len();
+        rows.extend(self.pending.iter().map(|item| {
+            LearnedRow {
+                kind: "pending",
+                title: item.summary.clone(),
+                facts: if item.stale {
+                    "out of date"
+                } else if item.unpinned {
+                    "original entry unknown"
+                } else {
+                    "awaiting approval"
+                }
+                .into(),
+            }
+        }));
+        let about = |saved: String| {
+            if self.pending.is_empty() {
+                saved
+            } else {
+                format!("{} pending · {saved}", self.pending.len())
+            }
+        };
         let message = match &self.list {
             ListState::Unread => Some("Loading what Hermes learned…".to_owned()),
             ListState::Failed(text) => Some(text.clone()),
@@ -173,11 +213,11 @@ impl Learned {
             ListState::Ready => None,
         };
         if let Some(message) = message {
-            if kept == 0 {
+            if rows.is_empty() {
                 return LearnedBody::Message(message);
             }
             return LearnedBody::List {
-                about: message,
+                about: about(message),
                 warning: None,
                 rows,
                 selected: self.cursor,
@@ -200,11 +240,11 @@ impl Learned {
             .count();
         let memories = self.entries.len() - skills;
         LearnedBody::List {
-            about: format!(
+            about: about(format!(
                 "{} and {}, newest first",
                 count(skills, "skill", "skills"),
                 count(memories, "memory", "memories"),
-            ),
+            )),
             warning: self
                 .entries
                 .iter()
@@ -252,6 +292,7 @@ impl Learned {
     }
 
     fn question_view(&self, question: &Question) -> Option<LearnedQuestion> {
+        let summaries;
         let (lines, text, buttons) = match &question.ask {
             Ask::Remove { entry, seen } if entry.kind.is_skill() => (
                 vec![
@@ -277,6 +318,43 @@ impl Learned {
                 seen,
                 ["Cancel", "Remove"],
             ),
+            Ask::Review { all, approve } => {
+                let verb = if *approve { "Approve" } else { "Discard" };
+                let item = self.current_pending()?;
+                let (target, warning, text) = if *all {
+                    summaries = LearnedText::new(
+                        self.pending
+                            .iter()
+                            .take(START_LINES + 1)
+                            .map(|item| format!("• {}", item.summary.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                    (
+                        if self.pending.len() == 1 {
+                            "the one listed change".into()
+                        } else {
+                            format!("all {} listed changes", self.pending.len())
+                        },
+                        self.pending.iter().any(|item| item.stale || item.unpinned),
+                        &summaries,
+                    )
+                } else {
+                    (
+                        "this memory change".into(),
+                        item.stale || item.unpinned,
+                        &item.text,
+                    )
+                };
+                let mut lines = vec![format!("{verb} {target} for profile {}?", self.profile)];
+                if *all {
+                    lines.push("Changes that arrived since this list was read will wait.".into());
+                }
+                if *approve && warning {
+                    lines.push("Hermes may refuse an out of date or unverified change.".into());
+                }
+                (lines, text, ["Cancel", verb])
+            }
             Ask::Discard(number) => (
                 vec![
                     "Throw your edited text away?".into(),
@@ -313,6 +391,14 @@ impl Learned {
                         (LearnedHint::Copy, "copy"),
                         (LearnedHint::Delete, "throw away"),
                     ]);
+                } else if self.current_pending().is_some() {
+                    hints.extend([
+                        (LearnedHint::Open, "review"),
+                        (LearnedHint::Approve, "approve"),
+                        (LearnedHint::Delete, "discard"),
+                        (LearnedHint::ApproveAll, "approve all"),
+                        (LearnedHint::DiscardAll, "discard all"),
+                    ]);
                 } else if let Some(entry) = self.selected_entry() {
                     hints.push((LearnedHint::Open, "read"));
                     if can_change(entry) {
@@ -326,6 +412,12 @@ impl Learned {
                     (LearnedHint::Close, "close"),
                 ]);
             }
+            Page::Pending { .. } => hints.extend([
+                (LearnedHint::Scroll, "scroll"),
+                (LearnedHint::Approve, "approve"),
+                (LearnedHint::Delete, "discard"),
+                (LearnedHint::Close, "back"),
+            ]),
             Page::Text(reader) => {
                 hints.push((LearnedHint::Scroll, "scroll"));
                 if can_change(&reader.entry) {

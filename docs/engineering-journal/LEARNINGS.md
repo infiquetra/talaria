@@ -160,6 +160,16 @@ came back once, three of them beside a draft that stayed, and no other prompt ca
 **Generalizable rule.** An outcome says how the other side filed a request, not that it did the work, and so does an event that says
 "complete". Look for something that only the work leaves behind.
 
+## 2026-12-31 — A bulk memory review can succeed after another reviewer took an entry
+
+In Hermes v1.1.2, `_pending_targets` in `hermes_cli/web_routers/memory_pending.py` returns a
+missing entry error for a named write. For `all` it silently skips a missing identifier. The
+`remaining` count can include writes that arrived during review. Leaving out `ids` would include
+those writes in the decision.
+
+**Rule.** Send the identifiers from the displayed list and count already handled writes by
+subtracting successes and failures from that selection.
+
 ## 2026-12-30 — One key for a web provider in Hermes is three, and the general one is the weakest
 
 **Evidence.** Stock Hermes v1.1.1 in the lab. "Use it for search" with Brave wrote `web.search_backend: brave-free`, and reading pages then

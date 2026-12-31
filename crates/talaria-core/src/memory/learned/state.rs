@@ -2,7 +2,8 @@
 
 use super::{
     LearnedChange, LearnedCheck, LearnedEdit, LearnedEffect, LearnedEntry, LearnedInput,
-    LearnedKey, LearnedKind, LearnedProblem, LearnedText, LearnedWritten, effect,
+    LearnedKey, LearnedKind, LearnedProblem, LearnedText, LearnedWritten, PendingMemory,
+    ReviewOutcome, effect,
     find::{Seen, changeable, same, stored},
     shelf::{Kept, Looked, NOT_SENT, Stop, Target, order, problem_text},
 };
@@ -24,6 +25,9 @@ pub(super) enum ListState {
 
 pub(super) enum Page {
     List,
+    Pending {
+        offset: usize,
+    },
     /// The whole text of one entry.
     Text(Box<Reader>),
     /// A kept text beside the one that Hermes has.
@@ -45,6 +49,10 @@ pub(super) enum Ask {
         seen: LearnedText,
     },
     Discard(u64),
+    Review {
+        all: bool,
+        approve: bool,
+    },
 }
 pub(super) struct Question {
     pub ask: Ask,
@@ -65,6 +73,10 @@ enum Job {
         entry: LearnedEntry,
         shown: Option<LearnedText>,
         remove: bool,
+    },
+    Reviewing {
+        op: u64,
+        approve: bool,
     },
     /// The editor has the terminal.
     Editing {
@@ -96,6 +108,7 @@ impl Job {
             Self::Open { op, .. }
             | Self::Before { op, .. }
             | Self::Editing { op, .. }
+            | Self::Reviewing { op, .. }
             | Self::Saving { op, .. }
             | Self::Looking { op, .. }
             | Self::Removing { op, .. }
@@ -128,6 +141,8 @@ pub struct Learned {
     listing: Option<u64>,
     /// The entries in the order of Hermes: skills, then the memories as they stand in the files.
     pub(super) entries: Vec<LearnedEntry>,
+    /// Shown between unsent edits and saved entries, in the order Hermes returned.
+    pub(super) pending: Vec<PendingMemory>,
     /// Places in `entries`, the newest first.
     pub(super) newest: Vec<usize>,
     pub(super) read_at: Option<(i64, Instant)>,
@@ -153,6 +168,7 @@ impl Default for Learned {
             list: ListState::Unread,
             listing: None,
             entries: Vec::new(),
+            pending: Vec::new(),
             newest: Vec::new(),
             read_at: None,
             cursor: 0,
@@ -193,6 +209,9 @@ impl Learned {
             self.clear();
         }
         self.note = self.is_busy().then(|| WAITING.into());
+        if matches!(self.job, Some(Job::Reviewing { .. })) {
+            return Vec::new();
+        }
         self.list()
     }
 
@@ -240,6 +259,7 @@ impl Learned {
         self.list = ListState::Unread;
         self.listing = None;
         self.entries.clear();
+        self.pending.clear();
         self.newest.clear();
         self.read_at = None;
         self.cursor = 0;
@@ -274,7 +294,12 @@ impl Learned {
 
     pub(crate) fn update(&mut self, input: LearnedInput, now: Instant) -> Vec<MemoryEffect> {
         match input {
-            LearnedInput::Listed { op, at, result } => {
+            LearnedInput::Listed {
+                op,
+                at,
+                result,
+                pending,
+            } => {
                 if self.listing != Some(op) {
                     return Vec::new();
                 }
@@ -282,6 +307,7 @@ impl Learned {
                 if self.note.as_deref() == Some(WAITING) && self.job.is_none() {
                     self.note = None;
                 }
+                self.take_pending(pending);
                 match result {
                     Ok(entries) => self.take_list(entries, at, now),
                     Err(problem) => {
@@ -289,7 +315,7 @@ impl Learned {
                         self.outdated = false;
                         let text = problem_text(&problem);
                         if matches!(self.list, ListState::Ready) {
-                            self.note = Some(format!("The list could not be read again: {text}"));
+                            self.add_note(format!("The list could not be read again: {text}"));
                         } else {
                             self.list = ListState::Failed(text);
                         }
@@ -297,6 +323,10 @@ impl Learned {
                 }
                 Vec::new()
             }
+            LearnedInput::Reviewed { op, outcome } => match self.take_job(op) {
+                Some(Job::Reviewing { approve, .. }) => self.reviewed(approve, outcome),
+                _ => Vec::new(),
+            },
             LearnedInput::Checked { op, at, result } => match self.take_job(op) {
                 Some(Job::Looking { number, .. }) => {
                     let checked = result.inspect(|check| {
@@ -403,7 +433,7 @@ impl Learned {
             LearnedKey::Scroll(row) => {
                 match &mut self.page {
                     Page::Text(reader) => reader.offset = row,
-                    Page::Kept { offset, .. } => *offset = row,
+                    Page::Pending { offset } | Page::Kept { offset, .. } => *offset = row,
                     Page::List => {}
                 }
                 return Some(Vec::new());
@@ -425,6 +455,14 @@ impl Learned {
             }
             return Some(Vec::new());
         }
+        if self.current_pending().is_some() && key != LearnedKey::Reload {
+            if self.listing.is_some() {
+                self.note = Some(WAITING.into());
+            } else {
+                self.pending_key(key);
+            }
+            return Some(Vec::new());
+        }
         Some(match key {
             LearnedKey::Reload => self.reload(),
             LearnedKey::Open => self.open(),
@@ -433,6 +471,106 @@ impl Learned {
             LearnedKey::Save => self.save(),
             _ => Vec::new(),
         })
+    }
+
+    pub(super) fn current_pending(&self) -> Option<&PendingMemory> {
+        if !matches!(self.page, Page::List | Page::Pending { .. }) {
+            return None;
+        }
+        self.pending.get(self.cursor.checked_sub(self.kept_here())?)
+    }
+
+    fn add_note(&mut self, message: String) {
+        self.note = Some(match self.note.take() {
+            Some(previous) => format!("{previous} {message}"),
+            None => message,
+        });
+    }
+
+    fn take_pending(&mut self, pending: Result<Vec<PendingMemory>, LearnedProblem>) {
+        let pending = pending.unwrap_or_else(|error| {
+            self.add_note(format!(
+                "Could not load pending memories. {}",
+                problem_text(&error)
+            ));
+            Vec::new()
+        });
+        let kept = self.kept_here();
+        if !self.outdated && self.selected_entry().is_some() {
+            self.cursor = self.cursor - self.pending.len() + pending.len();
+        } else if let Some(item) = self.current_pending()
+            && let Some(index) = pending.iter().position(|new| new.id == item.id)
+        {
+            self.cursor = kept + index;
+        }
+        self.pending = pending;
+        self.cursor = self.cursor.min(self.rows().saturating_sub(1));
+    }
+
+    fn pending_key(&mut self, key: LearnedKey) {
+        if key == LearnedKey::Open {
+            self.page = Page::Pending { offset: 0 };
+            self.note = None;
+            return;
+        }
+        let (all, approve) = match key {
+            LearnedKey::Approve => (false, true),
+            LearnedKey::Delete => (false, false),
+            LearnedKey::ApproveAll if matches!(self.page, Page::List) => (true, true),
+            LearnedKey::DiscardAll if matches!(self.page, Page::List) => (true, false),
+            _ => return,
+        };
+        self.question = Some(Question {
+            ask: Ask::Review { all, approve },
+            confirm: false,
+        });
+    }
+
+    fn reviewed(&mut self, approve: bool, outcome: ReviewOutcome) -> Vec<MemoryEffect> {
+        let verb = if approve { "Approved" } else { "Discarded" };
+        let message = match &outcome {
+            ReviewOutcome::Count {
+                done,
+                failed,
+                gone,
+                warned,
+            } => {
+                let mut lines = Vec::new();
+                if *done > 0 {
+                    lines.push(format!("{verb} {done}."));
+                }
+                if *gone > 0 {
+                    lines.push(format!("{gone} already handled."));
+                }
+                if *failed > 0 {
+                    lines.push(format!("{failed} failed. Review the remaining changes."));
+                }
+                if *warned {
+                    lines.push(
+                        "Hermes reported a warning. Check the saved entries before trying again."
+                            .into(),
+                    );
+                }
+                lines.join(" ")
+            }
+            ReviewOutcome::Lost => "No reply. Check what Hermes saved before trying again.".into(),
+            ReviewOutcome::Refused(reason) => format!("Review failed. {}", problem_text(reason)),
+        };
+        self.page = Page::List;
+        // Do not offer the same write again while waiting for either list, even after a lost reply.
+        self.pending.clear();
+        self.cursor = self.cursor.min(self.rows().saturating_sub(1));
+        if !self.shown {
+            let outside = match outcome {
+                ReviewOutcome::Lost => "No reply to the review. Check what Hermes saved.",
+                ReviewOutcome::Refused(_) => "Hermes did not accept the memory review.",
+                _ => "The memory review finished. Check the remaining changes.",
+            };
+            return self.tell("", outside);
+        }
+        self.note = Some(message);
+        self.outdated = true;
+        self.list()
     }
 
     fn number(&mut self) -> u64 {
@@ -467,7 +605,7 @@ impl Learned {
 
     fn take_list(&mut self, entries: Vec<LearnedEntry>, at: i64, now: Instant) {
         let selected = self.selected_entry().cloned();
-        let kept = self.kept_here();
+        let kept = self.kept_here() + self.pending.len();
         let mut newest: Vec<usize> = (0..entries.len()).collect();
         // A time that Hermes does not have goes last.
         newest
@@ -528,7 +666,7 @@ impl Learned {
     }
 
     pub(super) fn rows(&self) -> usize {
-        self.kept_here() + self.newest.len()
+        self.kept_here() + self.pending.len() + self.newest.len()
     }
 
     /// The kept text of the selected row.
@@ -540,7 +678,9 @@ impl Learned {
     }
 
     pub(super) fn selected_entry(&self) -> Option<&LearnedEntry> {
-        let place = self.cursor.checked_sub(self.kept_here())?;
+        let place = self
+            .cursor
+            .checked_sub(self.kept_here() + self.pending.len())?;
         self.entries.get(*self.newest.get(place)?)
     }
 
@@ -557,7 +697,7 @@ impl Learned {
         match &self.page {
             Page::List => self.selected_kept().map(|kept| kept.number),
             Page::Kept { number, .. } => Some(*number),
-            Page::Text(_) => None,
+            Page::Pending { .. } | Page::Text(_) => None,
         }
     }
 
@@ -566,7 +706,7 @@ impl Learned {
         match &self.page {
             Page::List => self.selected_entry().map(|entry| (entry.clone(), None)),
             Page::Text(reader) => Some((reader.entry.clone(), Some(reader.text.clone()))),
-            Page::Kept { .. } => None,
+            Page::Pending { .. } | Page::Kept { .. } => None,
         }
     }
 
@@ -582,7 +722,10 @@ impl Learned {
     fn reload(&mut self) -> Vec<MemoryEffect> {
         self.note = None;
         match &self.page {
-            Page::List => self.list(),
+            Page::List | Page::Pending { .. } => {
+                self.page = Page::List;
+                self.list()
+            }
             Page::Text(reader) => {
                 let entry = reader.entry.clone();
                 self.read_for_page(entry)
@@ -749,6 +892,26 @@ impl Learned {
                     return Vec::new();
                 }
                 return match question.ask {
+                    Ask::Review { all, approve } => {
+                        // No list can be in flight when a question opens, and a question
+                        // takes all keys. This is still the list that was on screen.
+                        let ids = if all {
+                            self.pending.iter().map(|item| item.id.clone()).collect()
+                        } else if let Some(item) = self.current_pending() {
+                            vec![item.id.clone()]
+                        } else {
+                            return Vec::new();
+                        };
+                        let op = self.number();
+                        self.job = Some(Job::Reviewing { op, approve });
+                        self.note = Some(WAITING.into());
+                        effect(LearnedEffect::Review {
+                            op,
+                            ids,
+                            all,
+                            approve,
+                        })
+                    }
                     Ask::Discard(number) => {
                         self.drop_kept(number);
                         self.note = Some("Your edited text was thrown away.".into());

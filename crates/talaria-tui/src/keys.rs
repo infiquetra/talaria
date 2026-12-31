@@ -241,7 +241,7 @@ static ROUTE_PICKER_BINDINGS: [(RolesKey, &str, &[&str]); 9] = [
     (RolesKey::Escape, "route_picker_cancel", &["esc"]),
 ];
 
-static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 16] = [
+static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 19] = [
     (MemoryKey::Up, "memory_up", "up"),
     (MemoryKey::Down, "memory_down", "down"),
     (MemoryKey::Open, "memory_open", "enter"),
@@ -261,6 +261,21 @@ static MEMORY_BINDINGS: [(MemoryKey, &str, &str); 16] = [
         MemoryKey::Learned(LearnedKey::Delete),
         "learned_delete",
         "d",
+    ),
+    (
+        MemoryKey::Learned(LearnedKey::Approve),
+        "learned_approve",
+        "a",
+    ),
+    (
+        MemoryKey::Learned(LearnedKey::ApproveAll),
+        "learned_approve_all",
+        "A",
+    ),
+    (
+        MemoryKey::Learned(LearnedKey::DiscardAll),
+        "learned_discard_all",
+        "D",
     ),
 ];
 
@@ -491,8 +506,11 @@ fn screen_description(name: &str) -> &'static str {
         "memory_close" => "Close the editor, card or screen, asking first if edits are pending.",
         "learned_edit" => "On the Learned tab, correct the skill or memory in your editor.",
         "learned_delete" => {
-            "On the Learned tab, remove the memory or archive the skill, after asking."
+            "On the Learned tab, discard a pending change, remove a memory or archive a skill, after asking."
         }
+        "learned_approve" => "Approve a pending memory change, after asking.",
+        "learned_approve_all" => "Approve all listed memory changes, after asking.",
+        "learned_discard_all" => "Discard all listed memory changes, after asking.",
         "configure_up" => "Move to the previous proposed change.",
         "configure_down" => "Move to the next proposed change.",
         "configure_page_up" => "Move up one page of proposed changes, or scroll open details.",
@@ -4895,7 +4913,7 @@ mod tests {
             assert!(Binding::from_config_name(name).is_some(), "{name}");
         }
         let distinct: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
-        assert_eq!((listed.len(), distinct.len()), (417, 417));
+        assert_eq!((listed.len(), distinct.len()), (420, 420));
         for action in Action::ALL {
             assert!(distinct.contains(action.config_name()), "{action:?}");
         }

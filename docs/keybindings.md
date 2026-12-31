@@ -564,7 +564,10 @@ The keys that move, open, reload, copy, save and close are the `memory_*` keys o
 The two tabs are never shown together, so a key can do one thing on each.
 
 - `e` (`learned_edit`) corrects the skill or memory in your editor.
-- `d` (`learned_delete`) removes the memory or archives the skill, after asking.
+- `d` (`learned_delete`) discards a pending change, removes a memory or archives a skill, after asking.
+- `a` (`learned_approve`) approves one pending memory change after asking.
+- On a pending row, `A` (`learned_approve_all`) approves all listed changes and `D`
+  (`learned_discard_all`) discards them. Both ask first.
 
 In a long text, `PageUp`, `PageDown`, `Space`, `Home` and `End` scroll. Tab switches between the two
 tabs. A question takes `Left`, `Right`, `Tab`, `Enter` and `Esc`. These are fixed.

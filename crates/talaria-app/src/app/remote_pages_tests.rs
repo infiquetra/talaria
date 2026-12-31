@@ -394,6 +394,7 @@ fn an_edited_text_that_returns_on_a_remote_is_sent_nowhere_and_kept_for_this_com
     }
     let list = |op| {
         MemoryInput::Learned(LearnedInput::Listed {
+            pending: Ok(Vec::new()),
             op,
             at: 1_760_000_000,
             result: Ok(vec![LearnedEntry {
