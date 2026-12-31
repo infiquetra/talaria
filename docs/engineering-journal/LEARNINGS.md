@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-31 — The recorder must be running before a stop time means anything
+
+**Evidence.** The guide's recorder test timed out with no audio in the workspace run.
+In the concurrent coverage run the same stop failed with a nonzero helper exit. The
+test passed alone. Delaying FFmpeg startup by 2.4 seconds reproduced a nonzero exit
+and zero bytes with the test's 1.5-second recording window.
+
+**Mechanism.** The clock starts when Bash launches. If the stop arrives before FFmpeg
+has encoded a sample, it can quit without writing a WAV file. The test now checks a
+finite tone on first launch. Nextest runs the timed check alone like the other voice
+transport checks. Both runners passed the focused tests with the original stop limit.
+
+**Rule.** Verify the recorder can produce audio before measuring how quickly it stops.
+
 ## 2026-12-31 — Live delegation can leave work running after a test passes
 
 **Evidence.** Two foreground tests timed out waiting for idle even though both prompts got

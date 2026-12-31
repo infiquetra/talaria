@@ -62,6 +62,9 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+Verify FFmpeg can produce a tone before timing the recorder's stop. Keep the timed test
+with the other isolated voice checks in `.config/nextest.toml`.
+
 Run process tests with normal interrupt handling. A shell background job can inherit ignored
 interrupts and let a signalled child report success. See the [release guide](tools/release/README.md).
 
