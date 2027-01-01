@@ -405,6 +405,74 @@ pair!(
     ),]
 );
 #[test]
+fn hidden_catalogue_requires_an_explicit_answer_and_working_server_filter() {
+    let hidden = ("@mcp-hidden", "", "");
+    let exec = exec_4b(&script_4b(&[hidden]), true, false, 1.0, 900);
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    let notice = "This Hermes has no catalogue of MCP servers.";
+    for change in [
+        (
+            "@mcp-servers",
+            "fixture\n",
+            "fixture  [Servers]  Catalogue\n",
+        ),
+        ("@mcp-tab", "Enter tools", "Enter install"),
+        (
+            "@mcp-tab",
+            "Ctrl+N adds one.",
+            "Ctrl+N adds one; Tab opens Hermes's catalogue.",
+        ),
+        (
+            "@mcp-tab",
+            "Ctrl+N adds one.",
+            "Ctrl+N adds one.\nCould not load catalogue: timeout.",
+        ),
+        ("@mcp-filter", "filter: deepwiki", "type to filter"),
+        ("@mcp-filter", "No server matches", "Could not load"),
+        (
+            "@mcp-filter",
+            "No server matches \"deepwiki\".",
+            "› unrelated  remote  off",
+        ),
+        ("@mcp-cleared", "type to filter", "filter: deepwiki"),
+        ("@mcp-confirm", notice, ""),
+        ("@mcp-confirm", notice, "Could not load catalogue: timeout."),
+        (
+            "@mcp-confirm",
+            notice,
+            "agent: This Hermes has no catalogue of MCP servers.",
+        ),
+        (
+            "@mcp-confirm",
+            notice,
+            "This Hermes has no catalogue of MCP servers.\nCould not load catalogue: timeout.",
+        ),
+        ("@mcp-confirm", "profile fixture", "profile default"),
+        ("@mcp-confirm", "Enter tools", "Enter install"),
+        ("mcp-browse-teardown.txt", ">", "> draft"),
+    ] {
+        let failed = exec_4b(&script_4b(&[hidden, change]), true, false, 1.0, 900);
+        assert!(
+            matches!(
+                failed.report.outcomes.last(),
+                Some(StepOutcome::Fail {
+                    step: "mcp-browse",
+                    ..
+                })
+            ),
+            "{change:?}: {}",
+            failed.lines()
+        );
+        assert_eq!(failed.close_tabs(), 1);
+    }
+    check_failure(
+        "mcp-browse",
+        &[hidden, ("@mcp-confirm", notice, "Saved.")],
+        "a write banner appeared; the suite must never change anything",
+    );
+}
+
+#[test]
 fn empty_catalogue_filters_and_clears_without_installing() {
     let initial = scripts4b::fixture("mcp-browse-r2.txt", &[]);
     let filtered = scripts4b::fixture("mcp-browse-r3.txt", &[]);
@@ -527,6 +595,89 @@ pair!(
         ),
     ]
 );
+#[test]
+fn memory_open_reads_the_settings_tab_and_its_file_rows() {
+    let file = "memory-open-r1.txt";
+    let original = scripts4b::fixture(file, &[]);
+    let screen = "Tab: [Settings]  Learned   Memory · profile fixture
+MEMORY PROVIDER  active: built-in only
+ > ● built-in only        Hermes's own MEMORY.md and USER.md                                    in use
+BUILT-IN MEMORY
+    Agent memory (MEMORY.md)                                                                    empty
+    User profile (USER.md)                                                                      empty
+SKILL CURATOR
+   active
+Runs every 7 days after 2 h idle. Marks unused skills stale after 14 days, archives after 30.
+Last run or first check: 2026-12-30 10:00 UTC
+Enter open · u use · s memory settings · k curator settings · Ctrl+R reload · Esc close
+";
+    let exec = exec_4b(
+        &script_4b(&[(file, &original, screen)]),
+        true,
+        false,
+        1.0,
+        900,
+    );
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    let (start, end) = span(&exec, "memory-open");
+    assert_eq!(
+        inputs(&exec.term.calls()[start..end]),
+        ["text:/memory-settings", "key:enter", "key:esc"]
+    );
+    for (before, after, reason) in [
+        (
+            "[Settings]  Learned",
+            " Settings  [Learned]",
+            "memory did not show \"Memory · profile fixture\" within 30 s",
+        ),
+        (
+            "profile fixture",
+            "profile default",
+            "memory did not show \"Memory · profile fixture\" within 30 s",
+        ),
+        (
+            "BUILT-IN MEMORY",
+            "BUILT-IN FILES",
+            "memory section BUILT-IN MEMORY missing",
+        ),
+        (
+            "Agent memory (MEMORY.md)",
+            "Agent memory",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "User profile (USER.md)",
+            "User profile",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "empty",
+            "unknown",
+            "a built-in memory file row shows neither a size nor \"empty\"",
+        ),
+        (
+            "   active",
+            "   unknown",
+            "the curator row shows none of active, paused, off",
+        ),
+    ] {
+        let broken = screen.replace(before, after);
+        check_failure("memory-open", &[(file, &original, &broken)], reason);
+    }
+    check_failure(
+        "memory-open",
+        &[
+            (file, &original, screen),
+            (
+                "memory-open-r2.txt",
+                ">",
+                "Tab: [Settings]  Learned   Memory · profile fixture\n>",
+            ),
+        ],
+        "the memory title is still shown after Esc",
+    );
+}
+
 pair!(
     memory_open_passes_on_the_recorded_screen,
     memory_open_fails_with_its_exact_reason,
@@ -616,6 +767,33 @@ pair!(
         ),
     ]
 );
+#[test]
+fn cron_browse_checks_the_inbox_title_and_empty_list_before_dismissal() {
+    let file = "cron-browse-r1.txt";
+    let old = scripts4b::fixture(file, &[]);
+    let screen = "Scheduled jobs · Inbox: 0 unread · profile fixture
+No scheduled jobs in profile fixture. Ctrl+N creates one.
+Tab inbox · Enter details · Ctrl+N new · Ctrl+T run now · Ctrl+G edit · Ctrl+E pause/resume · Ctrl+D remove · Ctrl+R reload · Esc close
+";
+    let change = (file, old.as_str(), screen);
+    let exec = exec_4b(&script_4b(&[change]), true, false, 1.0, 900);
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    check_failure(
+        "cron-browse",
+        &[(
+            file,
+            &old,
+            &screen.replace("Ctrl+N creates one.", "Loading failed."),
+        )],
+        "the job list shows neither rows with a state nor the empty text",
+    );
+    check_failure(
+        "cron-browse",
+        &[change, ("@stuck-cron-browse", "", "")],
+        "the scheduled jobs overlay did not close after 3 Esc",
+    );
+}
+
 pair!(
     cron_browse_passes_on_the_recorded_screen,
     cron_browse_fails_with_its_exact_reason,

@@ -2,55 +2,89 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
-## 2026-12-24 — Interactive Linux run of a shipped Talaria binary
+## 2026-12-31 — The recorder must be running before a stop time means anything
 
-**Evidence.** The operator checked the archive against `SHA256SUMS` with
-`sha256sum -c SHA256SUMS --ignore-missing`. Before the session, `talaria doctor` reported
-10 ok, 0 warnings and 0 failures against a running Hermes 1.1.0 gateway.
+**Evidence.** The guide's recorder test timed out with no audio in the workspace run.
+In the concurrent coverage run the same stop failed with a nonzero helper exit. The
+test passed alone. Delaying FFmpeg startup by 2.4 seconds reproduced a nonzero exit
+and zero bytes with the test's 1.5-second recording window.
 
-- date: 2026-12-24
-- uname: Linux
-- install: standalone release archive `talaria-0.9.9-rc.3-x86_64-unknown-linux-musl.tar.gz`
-- version: `talaria 0.9.9-rc.3`
-- tag: `v0.9.9-rc.3`
-- reply visible: yes
-- quit: yes
-- issue: none
+**Mechanism.** The clock starts when Bash launches. If the stop arrives before FFmpeg
+has encoded a sample, it can quit without writing a WAV file. The test now checks a
+finite tone on first launch. Nextest runs the timed check alone like the other voice
+transport checks. Both runners passed the focused tests with the original stop limit.
 
-Only the `x86_64-unknown-linux-musl` standalone archive was exercised interactively in this run.
-The `aarch64-unknown-linux-musl` archive and Linux Homebrew installation were outside its scope.
+**Rule.** Verify the recorder can produce audio before measuring how quickly it stops.
 
-**Mechanism.** The operator started `talaria --no-ensure`, sent a prompt, saw the reply and
-returned to the shell with `/quit`. The GitHub command line tool packaged on this Ubuntu 24.04
-machine was version 2.45.0. It returned `unknown command "attestation" for "gh"` because
-`gh attestation verify` needs version 2.50.0 or newer. The checksum matched, and the build
-provenance went unchecked.
+## 2026-12-31 — Live delegation can leave work running after a test passes
 
-**Rule.** Record the checksum, build attestation and interactive result separately for each archive.
+**Evidence.** Two foreground tests timed out waiting for idle even though both prompts got
+a reply within two seconds. An earlier delegation was still running. An assertion for active
+children at detach failed in both the row and steering tests. After waiting for completion,
+all three delegation tests passed, followed by both foreground tests with their original limits.
 
-## 2026-12-24 — Talaria inside Zellij
+**Mechanism.** Detaching leaves the turn running. Talaria includes background work in its
+status, so the next session can show activity after its own reply. The tests now record the
+first result under the original deadline, then follow events for that session until the
+parent sends `message.complete` and the live child count reaches zero.
 
-**Evidence.** Before the session, `talaria doctor` reported 10 ok, 0 warnings and 0 failures
-against a running Hermes 1.1.0 gateway.
+**Rule.** Observe a live result on time and finish the work that produced it before detaching.
 
-- date: 2026-12-24
-- machine: Darwin
-- install: standalone release archive `talaria-0.9.9-rc.3-aarch64-apple-darwin.tar.gz`
-- tag: `v0.9.9-rc.3`
-- zellij: `zellij 0.46.2`
-- version: `talaria 0.9.9-rc.3`
-- reply visible: yes
-- quit: yes
-- issue: none
+## 2026-12-31 — An approval can have a Deny key for the wrong command
 
-This run did not open the opt-in workspace, so it does not prove that mode.
+**Evidence.** The fleet smoke check reported a missing Deny choice. The capture showed
+`4. Deny`, but the model appended an exit status check and directory listing to the probe
+command. The harness correctly left that request unanswered.
 
-**Mechanism.** The operator started `talaria --no-ensure` in a Zellij pane and sent a prompt.
-In default inline mode the reply streamed into the pane and the status row stayed readable.
-Zellij's top tab bar and bottom shortcut bar stayed intact. `/quit` returned to the shell
-in the same pane.
+**Mechanism.** The same condition checked focus, the choice and the command. Its error named
+only the choice. The probe now explicitly asks for one terminal call without additions. It
+reports a command mismatch separately and rechecks the command and digit just before typing.
+Scripted terminals verify the exact request, a suffix and a digit change during the focus delay.
 
-**Rule.** Check the reply, status row, both Zellij bars and the return to the shell in each display mode.
+**Rule.** Identify the requested action as well as its key before answering an approval.
+
+## 2026-12-31 — A quiet screen still costs time on every incoming event
+
+**Evidence.** The first local release run exceeded the 5% mean processor budget for streaming,
+background output and queued messages. The background case wrote one frame even though the
+client received 6,000 output chunks. Profiling pointed to wrapping, buffer initialization
+and copying event data. On one virtual processor, a diagnostic measurement of the original
+binary gave 8.108%, 6.129% and 9.581%. With the changes below, the harness reported 3.913%,
+4.964% and 4.593%. Background output passed only on the third built-in attempt. These are
+diagnostics on this machine. The full release run is a separate check.
+
+**Mechanism.** The client copied the whole event for an unknown notification before replacing
+it with the decoded one. It also copied the payload during validation and deserialization.
+The decoder now retains the original parameters and moves owned data into the result.
+The inline renderer resets and reuses the spare buffer, borrows changed cells, and avoids
+grapheme processing for printable single-column text that fits. Tabs, controls and Unicode
+still use the existing width or sanitization rules.
+
+**Rule.** Measure the work between received events and unchanged screen draws. Check both
+the decoded event's raw data and the resulting terminal cells when removing copies.
+
+## 2026-12-31 — The session mock must answer the client's heartbeat
+
+**Evidence.** The short session passed, but the 1,000-turn release test rejected `gateway.ping`.
+A direct call to the mock returned `unknown_method`. The recorded `live_schema_agent_returns_object`
+exchange shows an empty object as the request and `{"ok":true}` as the result.
+
+**Mechanism.** The client schedules a heartbeat every 15 seconds. Short runs could end before
+the first one. Adding the recorded reply to the mock's validated session methods let all
+1,000 turns complete. The regression test also checks that extra fields cause `invalid_params`.
+
+**Rule.** Test periodic requests directly as well as in long sessions.
+
+## 2026-12-31 — Background release jobs can ignore interrupts
+
+**Evidence.** The join search signal test expected an interrupted child to give no answer.
+It got exit code zero and a successful answer when Bash launched the suite in the background.
+The same test passed in the foreground and with the default interrupt and quit handlers restored.
+
+**Mechanism.** With job control off, Bash starts a background job ignoring `SIGINT` and `SIGQUIT`.
+The runner's ignored signal mask was `0x6`. The test child inherited it across program launches.
+
+**Rule.** Preserve normal signal handling when launching process tests unattended.
 
 ## 2026-12-31 — Every command pays for all recordings that are kept
 
@@ -107,6 +141,108 @@ leaves it unset, while the session interface in `tui_gateway/contracts/canonical
 **Rule.** Check each interface separately when a prompt gains a field. Omit `hud_origin` unless the gateway
 advertises it and the prompt came from the desktop voice overlay.
 
+## 2026-12-31 — An awk error looked like an unpinned action
+
+**Evidence.** In `workflow-file-shape`, mawk 1.3.4 stopped at `{40}` on a valid workflow. The test reported an unpinned action for
+every nonzero exit. When asked to write to a path under `/dev/null`, both mawk and GNU awk gave the same misleading report.
+
+**Rule.** Count the full run of hex digits with `match` and `RLENGTH`, and read the findings only after awk succeeds.
+
+## 2026-12-31 — A file approval can carry two different excerpts
+
+**Evidence.** In stock Hermes 1.1.2, `tools/builtin/files/guards.py` cuts the text in the
+approval command at 1,500 characters and the separate `file_diff` at 40,000. Each keeps
+both ends. The longer excerpt can therefore be complete when the command says its own
+preview is partial. When both are cut, the last lines can belong to a hunk whose header
+is missing.
+
+**Rule.** Use `file_diff.partial` for the diff warning, keep the supplied lines in order
+even after a gap, and withhold both excerpts from recorded approval frames.
+
+## 2026-12-31 — A bulk memory review can succeed after another reviewer took an entry
+
+In Hermes v1.1.2, `_pending_targets` in `hermes_cli/web_routers/memory_pending.py` returns a
+missing entry error for a named write. For `all` it silently skips a missing identifier. The
+`remaining` count can include writes that arrived during review. Leaving out `ids` would include
+those writes in the decision.
+
+**Rule.** Send the identifiers from the displayed list and count already handled writes by
+subtracting successes and failures from that selection.
+
+## 2026-12-31 — A turn can start before the first frame
+
+**Evidence.** Hermes v1.1.2 `tui_gateway/server.py` reads `turn_started_at` in epoch seconds from
+the in-flight turn. `session_registry.py` includes it in the snapshot and the active list. The list's
+`started_at` belongs to the session. A fleet test saw 102 seconds where Hermes had sent 42.25.
+
+**Mechanism.** A turn can predate the entire application clock. Subtracting its age from the
+application's elapsed time would lose the part before launch. The working row and receipt now
+use the age at first observation plus the time measured since. A reconnect to the same running
+generation keeps that observation. A future start or one over a year old falls back to local timing
+so a clock error or a placeholder near 1970 cannot produce millions of minutes.
+
+**Rule.** Pair the reported start with both clocks once and carry that reading only for the same turn.
+
+**Fleet verification.** In a live run the fleet opened at 24 seconds still showed `now` at 1m 03s.
+A fresh attachment at 1m 05s showed `1m`. A new snapshot updates the rows, but only a tick advances
+the overlay clock. A quiet gateway may never change the rows. The app now advances a cached
+snapshot's clock when opening the fleet and schedules the next change of a visible working age.
+In the retest the turn began at 08:45:49 UTC. The client attached at 17 seconds and the untouched
+fleet changed to `1m` at 08:46:49 UTC. A fresh attachment at 1m 05s showed the same age in the fleet.
+
+**Rule.** A label that changes with time needs a deadline even when its source sends no updates.
+
+## 2026-12-31 — A second live check can ask for a turn that has already finished
+
+**Evidence.** The remote release check passed once on stock Hermes v1.1.2. On the same
+gateway the next handshake succeeded, but no first token arrived in 120 seconds. The gateway
+still had just one completed admission for the fixed submission ID. With fresh identifiers
+two more runs on that gateway both streamed and completed. The gateway then had three distinct
+completed admissions.
+
+**Mechanism.** Repeating the session request and submission IDs asks Hermes to recognise a
+retry. The test was waiting for a new stream even though its turn had already finished.
+
+**Rule.** Give each independent run fresh IDs. Keep them stable for retries within that run.
+
+## 2026-12-31 — A host name and a box hid two answers from the release check
+
+**Evidence.** The phase 2b rehearsal showed `@local · profile fixture` before the model and
+`approvals: manual`. The reader expected the profile first. It also looked for
+`Usage · this session` while `/usage` showed a `Usage` box with a `Session` heading.
+Both new screen tests returned no match with the old readers.
+
+**Rule.** Read the optional host only at the start of the status bar and require both
+`Tokens` and `Cost` in the same session section, before the next section or the closing border.
+
+## 2026-12-31 — A server list without a catalogue needs an answer of its own
+
+**Evidence.** The phase 4b release check expected ten remote rows after Tab. On Hermes
+v1.1.2 the Servers page stayed open. Talaria hides the tab when the catalogue is empty.
+The same page can appear while the request is still in flight. Only a successful empty
+reply to `/mcp catalogue` gives the notice “This Hermes has no catalogue of MCP servers.”
+
+**Rule.** Check that Tab leaves Servers open, the filter works and Esc clears it. Ask
+for the catalogue by name and require the notice before counting the hidden case as a pass.
+
+## 2026-12-31 — Both memory tabs name the same profile
+
+**Evidence.** The phase 4b rehearsal timed out on `/memory-settings` with the three
+sections already visible. Talaria puts `Tab: [Settings]  Learned` before the title.
+The Learned page names the same profile with the brackets around Learned instead.
+
+**Rule.** Either tab means the memory overlay is open. Only the selected Settings tab
+with the requested profile starts the checks of the provider, files and curator.
+
+## 2026-12-31 — The scheduled jobs title can include an unread count
+
+**Evidence.** The phase 4b check waited for `Scheduled jobs · profile fixture` while
+Talaria showed `Scheduled jobs · Inbox: 0 unread · profile fixture` above the empty list.
+The same heading can stay on screen after Esc.
+
+**Rule.** Match the full count and profile when opening the page. Use the same overlay
+check before sending another Enter and before declaring the composer idle.
+
 ## 2026-12-30 — A test that reads the real clock twice fails when a second passes in between
 
 **Evidence.** `what_is_replayed_has_no_time_of_its_own` failed once on `main` on a Mac: `left: ("ask", Some(9))`, `right: ("ask", Some(10))`. Its
@@ -115,13 +251,6 @@ new second: 15 failures in 60 rounds. With the clock read once: none in 60.
 
 **Rule.** A test that needs a recent time reads the clock once and works with that value. To see whether one depends on the clock, start it right
 before a new second.
-
-## 2026-12-31 — An awk error looked like an unpinned action
-
-**Evidence.** In `workflow-file-shape`, mawk 1.3.4 stopped at `{40}` on a valid workflow. The test reported an unpinned action for
-every nonzero exit. When asked to write to a path under `/dev/null`, both mawk and GNU awk gave the same misleading report.
-
-**Rule.** Count the full run of hex digits with `match` and `RLENGTH`, and read the findings only after awk succeeds.
 
 ## 2026-12-30 — A message to a room can be sent twice with one id, and is there once
 
@@ -139,17 +268,6 @@ Afterwards the log of the room was read on a connection of its own.
 In the fourth case the page was closed while the gateway was down, and was opened again afterwards.
 
 **Rule.** After a lost answer, look for the id in the log first, and send the same id again only if it is not there.
-
-## 2026-12-31 — A file approval can carry two different excerpts
-
-**Evidence.** In stock Hermes 1.1.2, `tools/builtin/files/guards.py` cuts the text in the
-approval command at 1,500 characters and the separate `file_diff` at 40,000. Each keeps
-both ends. The longer excerpt can therefore be complete when the command says its own
-preview is partial. When both are cut, the last lines can belong to a hunk whose header
-is missing.
-
-**Rule.** Use `file_diff.partial` for the diff warning, keep the supplied lines in order
-even after a gap, and withhold both excerpts from recorded approval frames.
 
 ## 2026-12-30 — A stop that is asked for again answers with 0
 
@@ -204,16 +322,6 @@ came back once, three of them beside a draft that stayed, and no other prompt ca
 **Generalizable rule.** An outcome says how the other side filed a request, not that it did the work, and so does an event that says
 "complete". Look for something that only the work leaves behind.
 
-## 2026-12-31 — A bulk memory review can succeed after another reviewer took an entry
-
-In Hermes v1.1.2, `_pending_targets` in `hermes_cli/web_routers/memory_pending.py` returns a
-missing entry error for a named write. For `all` it silently skips a missing identifier. The
-`remaining` count can include writes that arrived during review. Leaving out `ids` would include
-those writes in the decision.
-
-**Rule.** Send the identifiers from the displayed list and count already handled writes by
-subtracting successes and failures from that selection.
-
 ## 2026-12-30 — One key for a web provider in Hermes is three, and the general one is the weakest
 
 **Evidence.** Stock Hermes v1.1.1 in the lab. "Use it for search" with Brave wrote `web.search_backend: brave-free`, and reading pages then
@@ -226,29 +334,6 @@ provider that has its key, whatever that one can do.
 **Fix.** A choice for both also writes the uses that have a choice of their own. The answer names a use that went to a provider that can't do it.
 
 **Generalizable rule.** After a write, compare what Hermes uses with every part of what the person chose, not only with the part that was sent.
-
-## 2026-12-31 — A turn can start before the first frame
-
-**Evidence.** Hermes v1.1.2 `tui_gateway/server.py` reads `turn_started_at` in epoch seconds from
-the in-flight turn. `session_registry.py` includes it in the snapshot and the active list. The list's
-`started_at` belongs to the session. A fleet test saw 102 seconds where Hermes had sent 42.25.
-
-**Mechanism.** A turn can predate the entire application clock. Subtracting its age from the
-application's elapsed time would lose the part before launch. The working row and receipt now
-use the age at first observation plus the time measured since. A reconnect to the same running
-generation keeps that observation. A future start or one over a year old falls back to local timing
-so a clock error or a placeholder near 1970 cannot produce millions of minutes.
-
-**Rule.** Pair the reported start with both clocks once and carry that reading only for the same turn.
-
-**Fleet verification.** In a live run the fleet opened at 24 seconds still showed `now` at 1m 03s.
-A fresh attachment at 1m 05s showed `1m`. A new snapshot updates the rows, but only a tick advances
-the overlay clock. A quiet gateway may never change the rows. The app now advances a cached
-snapshot's clock when opening the fleet and schedules the next change of a visible working age.
-In the retest the turn began at 08:45:49 UTC. The client attached at 17 seconds and the untouched
-fleet changed to `1m` at 08:46:49 UTC. A fresh attachment at 1m 05s showed the same age in the fleet.
-
-**Rule.** A label that changes with time needs a deadline even when its source sends no updates.
 
 ## 2026-12-30 — A capital from `to_uppercase` in a label names another key
 
@@ -2185,6 +2270,56 @@ pathspec does, and `git update-index` then records its commit without running an
 
 **Generalizable rule.** To run Git safely in a folder somebody else wrote to, look at the commands it
 starts in the repositories inside that folder, not only at the outer repository's configuration.
+
+## 2026-12-24 — Interactive Linux run of a shipped Talaria binary
+
+**Evidence.** The operator checked the archive against `SHA256SUMS` with
+`sha256sum -c SHA256SUMS --ignore-missing`. Before the session, `talaria doctor` reported
+10 ok, 0 warnings and 0 failures against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- uname: Linux
+- install: standalone release archive `talaria-0.9.9-rc.3-x86_64-unknown-linux-musl.tar.gz`
+- version: `talaria 0.9.9-rc.3`
+- tag: `v0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+Only the `x86_64-unknown-linux-musl` standalone archive was exercised interactively in this run.
+The `aarch64-unknown-linux-musl` archive and Linux Homebrew installation were outside its scope.
+
+**Mechanism.** The operator started `talaria --no-ensure`, sent a prompt, saw the reply and
+returned to the shell with `/quit`. The GitHub command line tool packaged on this Ubuntu 24.04
+machine was version 2.45.0. It returned `unknown command "attestation" for "gh"` because
+`gh attestation verify` needs version 2.50.0 or newer. The checksum matched, and the build
+provenance went unchecked.
+
+**Rule.** Record the checksum, build attestation and interactive result separately for each archive.
+
+## 2026-12-24 — Talaria inside Zellij
+
+**Evidence.** Before the session, `talaria doctor` reported 10 ok, 0 warnings and 0 failures
+against a running Hermes 1.1.0 gateway.
+
+- date: 2026-12-24
+- machine: Darwin
+- install: standalone release archive `talaria-0.9.9-rc.3-aarch64-apple-darwin.tar.gz`
+- tag: `v0.9.9-rc.3`
+- zellij: `zellij 0.46.2`
+- version: `talaria 0.9.9-rc.3`
+- reply visible: yes
+- quit: yes
+- issue: none
+
+This run did not open the opt-in workspace, so it does not prove that mode.
+
+**Mechanism.** The operator started `talaria --no-ensure` in a Zellij pane and sent a prompt.
+In default inline mode the reply streamed into the pane and the status row stayed readable.
+Zellij's top tab bar and bottom shortcut bar stayed intact. `/quit` returned to the shell
+in the same pane.
+
+**Rule.** Check the reply, status row, both Zellij bars and the return to the shell in each display mode.
 
 ## 2026-12-24 — A failure that nobody answered is not the same fact as a failed answer
 

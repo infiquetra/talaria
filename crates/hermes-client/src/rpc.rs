@@ -91,7 +91,7 @@ pub(crate) fn classify_value(value: &Value) -> FrameClass {
     if id.is_some_and(Value::is_string) && method.is_some_and(|name| name != "event") {
         return FrameClass::ServerRequest;
     }
-    if method == Some("event") && value.pointer("/params/type").is_some_and(Value::is_string) {
+    if method == Some("event") && value["params"]["type"].is_string() {
         return FrameClass::Event;
     }
     if method.is_some() {

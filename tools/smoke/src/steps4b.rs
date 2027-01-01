@@ -70,21 +70,6 @@ pub(crate) fn submit(run: &Run<'_>, pane: &PaneId, value: &str) -> Result<(), Ab
     run.clock.sleep(Duration::from_millis(300));
     Ok(())
 }
-fn overlay_open(text: &str) -> bool {
-    [
-        MCP_TITLE_FMT,
-        CAPABILITIES_TITLE_FMT,
-        MEMORY_TITLE_FMT,
-        CRON_TITLE_FMT,
-        MESSAGING_TITLE_FMT,
-    ]
-    .iter()
-    .any(|format| {
-        let prefix = format.split("<name>").next().unwrap_or(format);
-        text.lines()
-            .any(|line| title_line(line).starts_with(prefix))
-    }) || consent_hint_found(text)
-}
 pub(crate) fn safe_fallback(text: &str, submitted: &str) -> bool {
     !overlay_open(text)
         && !crate::steps::card_words(text)
@@ -226,6 +211,40 @@ fn empty_catalogue(screen: &str) -> bool {
         && catalogue_rows(screen).is_empty()
 }
 
+fn close_mcp(run: &Run<'_>, initial: &str) -> Result<(), Abort> {
+    key(run, "esc")?;
+    let last = teardown(run, "MCP servers", read(run)?)?;
+    require(
+        idle_screen(&last)
+            && crate::screen2a::normalised(initial) == crate::screen2a::normalised(&last),
+        "the screen after closing MCP servers differs from the screen before",
+    )
+}
+
+fn confirm_no_catalogue(run: &mut Run<'_>) -> Result<(), Abort> {
+    // A slow or failed catalogue request can also leave the Servers page alone.
+    // Only a successful empty reply to the explicit request produces this notice.
+    let mut screen = open(run, "/mcp catalogue", "MCP servers", 30)?;
+    loop {
+        if screen.lines().any(|line| line.trim() == MCP_NO_CATALOGUE) {
+            return require(
+                mcp_servers_only(&screen, false),
+                "/mcp catalogue did not return to the Servers page",
+            );
+        }
+        if screen.contains("Could not load catalogue:")
+            || run.deadline.saturating_sub(run.clock.now()) <= Duration::from_millis(200)
+        {
+            return Err(Abort::Failed(format!(
+                "/mcp catalogue did not show \"{MCP_NO_CATALOGUE}\""
+            )));
+        }
+        run.clock.sleep(Duration::from_millis(200));
+        screen = raw(run)?;
+        guard(&screen)?;
+    }
+}
+
 fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     let r1 = open(run, "/mcp", "MCP servers", 30)?;
     require(
@@ -236,8 +255,9 @@ fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     let r2 = read(run)?;
     let rows = catalogue_rows(&r2);
     let empty = empty_catalogue(&r2);
+    let hidden = mcp_servers_only(&r1, false) && mcp_servers_only(&r2, false);
     require(
-        empty || rows.len() >= 10,
+        hidden || empty || rows.len() >= 10,
         format!(
             "the Catalogue tab shows {} remote rows, not at least 10",
             rows.len()
@@ -250,7 +270,12 @@ fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     text(run, MCP_FILTER)?;
     let filtered = read(run)?;
     let rows = catalogue_rows(&filtered);
-    if empty {
+    if hidden {
+        require(
+            mcp_servers_only(&filtered, true),
+            "the Servers page did not show the requested filter and its result",
+        )?;
+    } else if empty {
         require(
             rows.is_empty()
                 && filtered.contains("Servers  [Catalogue]")
@@ -266,18 +291,23 @@ fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     }
     key(run, "esc")?;
     let cleared = read(run)?;
-    if empty {
+    if hidden {
+        require(
+            mcp_servers_only(&cleared, false),
+            "Esc did not clear the Servers filter",
+        )?;
+    } else if empty {
         require(
             empty_catalogue(&cleared),
             "Esc did not clear the catalogue filter",
         )?;
     }
-    key(run, "esc")?;
-    let last = teardown(run, "MCP servers", read(run)?)?;
-    require(
-        crate::screen2a::normalised(initial) == crate::screen2a::normalised(&last),
-        "the screen after closing MCP servers differs from the screen before",
-    )
+    close_mcp(run, initial)?;
+    if hidden {
+        confirm_no_catalogue(run)?;
+        close_mcp(run, initial)?;
+    }
+    Ok(())
 }
 fn capabilities(run: &mut Run<'_>) -> Result<(), Abort> {
     let r1 = open(run, "/capabilities", "capabilities", 40)?;

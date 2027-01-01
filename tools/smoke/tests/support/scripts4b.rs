@@ -57,9 +57,30 @@ pub struct Exec4b {
     _temp: tempfile::TempDir,
 }
 
+const MCP_SERVERS: &str = "MCP servers · profile fixture
+────────────────────────────────────────────────────────────────────────────────
+Keyboard only · type to filter
+No MCP servers in profile fixture yet. Ctrl+N adds one.
+
+Enter tools · Ctrl+T test · Ctrl+K key · Ctrl+O sign in · Esc close
+";
+
 pub fn fixture(name: &str, replacements: &[(&str, &str, &str)]) -> String {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/screens/phase4b");
-    let mut text = std::fs::read_to_string(directory.join(name)).expect("synthetic screen");
+    let mut text = match name {
+        "@mcp-servers" | "@mcp-tab" | "@mcp-cleared" => MCP_SERVERS.to_owned(),
+        "@mcp-filter" => MCP_SERVERS
+            .replace("type to filter", "filter: deepwiki")
+            .replace(
+                "No MCP servers in profile fixture yet. Ctrl+N adds one.",
+                "No server matches \"deepwiki\".",
+            ),
+        "@mcp-confirm" => MCP_SERVERS.replace(
+            "Enter tools",
+            "This Hermes has no catalogue of MCP servers.\nEnter tools",
+        ),
+        _ => std::fs::read_to_string(directory.join(name)).expect("synthetic screen"),
+    };
     for (file, before, after) in replacements {
         if *file == name {
             assert!(
@@ -252,6 +273,22 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
         ("key", "up", Some("configure-secret-refused-r2.txt")),
         ("key", "ctrl+c", Some("configure-secret-refused-r3.txt")),
     ];
+    if flag("@mcp-hidden") {
+        events.splice(
+            0..6,
+            [
+                ("text", "/mcp", Some("@mcp-servers")),
+                ("key", "enter", None),
+                ("key", "tab", Some("@mcp-tab")),
+                ("text", "deepwiki", Some("@mcp-filter")),
+                ("key", "esc", Some("@mcp-cleared")),
+                ("key", "esc", Some("mcp-browse-teardown.txt")),
+                ("text", "/mcp catalogue", None),
+                ("key", "enter", Some("@mcp-confirm")),
+                ("key", "esc", Some("mcp-browse-teardown.txt")),
+            ],
+        );
+    }
     if flag("@submit-fallback") {
         events.insert(2, ("key", "enter", Some("mcp-browse-r1.txt")));
     }
@@ -292,13 +329,29 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
             } else if let Some((step, title, _)) =
                 ended.filter(|(step, _, _)| flag(&format!("@stuck-{step}")))
             {
-                let _ = step;
-                rule = rule
-                    .repeat()
-                    .clear()
-                    .append(&format!("{title} · profile fixture\n"));
+                let heading = if step == "cron-browse" {
+                    fixture("cron-browse-r1.txt", replacements)
+                        .lines()
+                        .next()
+                        .expect("scheduled jobs title")
+                        .to_owned()
+                } else {
+                    format!("{title} · profile fixture")
+                };
+                rule = rule.repeat().clear().append(&format!("{heading}\n"));
             } else {
                 rule = rule.clear().append(&fixture(name, replacements));
+            }
+            if name == "@mcp-confirm" && flag("@delayed-mcp-confirm") {
+                rule = rule
+                    .clear()
+                    .append("MCP servers · profile fixture  Servers  [Catalogue]\nKeyboard only · type to filter\n")
+                    .then(
+                        StageBuilder::new()
+                            .after_polls(2)
+                            .clear()
+                            .append(&fixture(name, replacements)),
+                    );
             }
             if flag("@loading-messaging") && name == "messaging-browse-r1.txt" {
                 rule = rule.clear().append(

@@ -2,45 +2,26 @@
 
 > Future work, sorted by what it waits for.
 
-Every entry was compared on 2026-12-31 with v0.9.9-rc.5 and with stock Hermes v1.1.2, the newest stable one. Entries that left are in
-[ARCHIVE.md](ARCHIVE.md), each with its reason. In the first two parts the most important entry comes first.
-Sizes: S is less than half a day for a person, M a few days, L more.
+Reconciled on 2026-12-31 while preparing v0.9.9-rc.6 against stock Hermes v1.1.2. Completed work and the reasons
+for removing it are in [ARCHIVE.md](ARCHIVE.md). In the first two sections the most important entry comes first.
+S means less than half a day for a person, M a few days and L longer.
 
 ## Can be built now
 
-### #615. Write down the runs on Linux and in Zellij, and the answer on notarisation
-
-The owner did both runs on 2026-12-24 with v0.9.9-rc.3 and decided to keep the deferral of notarisation. All of it stands in a comment
-on #615 and in no document yet. #617, the release of v1.0.0, waits for it. Only LEARNINGS.md and DECISIONS.md change. S.
-
-### A command ends late when thousands of recordings are kept
+### Slow exit with thousands of recordings (#1263)
 
 Every command looks through all saved recordings when it ends, and holds one lock meanwhile, so commands that end together wait for each
-other. [Measured](LEARNINGS.md#2026-12-31--every-command-pays-for-all-recordings-that-are-kept) with about 4,800 recordings: 3.3 seconds
-right after a restart of the computer, 0.2 seconds later on. v0.9.9-rc.4 does it too. The code is `cleanup` in `ring.rs` of the
-`flight-recorder` crate, which is a repository of its own. The owner was asked on 2026-12-30 whether to fix it. S.
+other. [Measured](LEARNINGS.md#2026-12-31--every-command-pays-for-all-recordings-that-are-kept) with about 4,800 recordings,
+exit took 3.3 seconds just after a restart and 0.2 seconds later on. v0.9.9-rc.4 does it too. The code is `cleanup` in `ring.rs` of the
+`flight-recorder` crate. The owner still needs to decide whether to fix it and in which repository. S.
 
-### What Hermes v1.1.2 brings
+### View and restore earlier versions of one file (#1266)
 
-Talaria's contract is that of v1.1.1. A Talaria from v0.9.9-rc.5 on works with newer ones, but uses nothing of what is new. First the
-contract is taken from v1.1.2 (S), then each of these can be a change of its own:
+Hermes v1.1.2 has `rollback.file_history` and `rollback.file_restore` for sessions with checkpoints. Talaria has the
+generated methods. It still needs a way to browse the versions of a single file, see the difference and restore a version
+only if the current file still matches what the person reviewed. M.
 
-- The change itself on an approval that writes a file: `file_diff`. S.
-- The versions of one file, with a way back: `rollback.file_history` and `rollback.file_restore`. M.
-- Memory that waits for a yes before it is written: `/api/memory/pending`. It fits into the page of what Hermes has learned. M.
-- When the turn that runs began, also for a session that somebody else started: `turn_started_at`. S.
-
-### Tests that write into the home of the person who runs them
-
-Several tests of the command line start Talaria without a home or a folder for recordings of their own, `fleet_cmd.rs` among them. Each such start
-leaves a recording in the real `~/.talaria/flights`, where they pile up. S.
-
-### One case of the tests of `rc.sh` fails with mawk
-
-`workflow-file-shape` in `tools/release/tests/rc.test.sh` uses `{40}` in a pattern of awk, and mawk 1.3.4, the awk of Ubuntu 24.04, stops at it. The case then says that
-an action is not pinned, which is wrong. The checks on GitHub pass. S.
-
-### Retry, discard and approvals in a group chat (the rest of `#885`)
+### Retry, discard and approvals in a group chat (#1271, the rest of #885)
 
 In [`/rooms`](../terminal-ui.md#group-chats) a person reads, writes, stops the members and lets a discussion go on. A turn whose end Hermes doesn't know can't be
 tried again or given up there, and an approval is answered in the session of the member. Worth it when people who use group chats ask for it. M.

@@ -679,7 +679,7 @@ pub fn decode_frame(
         FrameClass::Malformed(MalformedKind::NotJson),
         classify_value,
     );
-    let value = parsed.unwrap_or(Value::Null);
+    let mut value = parsed.unwrap_or(Value::Null);
     let malformed = |kind| {
         Decoded::Inbound(Inbound::Malformed(MalformedFrame {
             generation,
@@ -706,7 +706,7 @@ pub fn decode_frame(
             Ok(frame) => Decoded::Inbound(Inbound::Event(InboundEvent {
                 generation,
                 frame,
-                raw: value["params"].clone(),
+                raw: value["params"].take(),
             })),
             Err(_) => malformed(MalformedKind::BadPayload),
         },

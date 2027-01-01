@@ -3,6 +3,7 @@
 // Server management: profile title, empty list, and catalogue transport labels.
 pub const MCP_TITLE_FMT: &str = "MCP servers · profile <name>";
 pub const MCP_EMPTY_FMT: &str = "No MCP servers in profile <name> yet.";
+pub(crate) const MCP_NO_CATALOGUE: &str = "This Hermes has no catalogue of MCP servers.";
 pub const MCP_REMOTE: &str = "remote";
 pub const MCP_BAD_TRANSPORT: &str = "TransportSpec(";
 pub const MCP_KINDS: [&str; 2] = [MCP_REMOTE, "local"];
@@ -46,6 +47,8 @@ pub const NEXT_STEP: &str = "Next step:";
 
 // Memory: profile title and the ordered section headings.
 pub const MEMORY_TITLE_FMT: &str = "Memory · profile <name>";
+pub(crate) const MEMORY_SETTINGS_TAB: &str = "Tab: [Settings]  Learned   ";
+pub(crate) const MEMORY_LEARNED_TAB: &str = "Tab:  Settings  [Learned]  ";
 pub const MEMORY_SECTIONS: [&str; 3] = ["MEMORY PROVIDER", "BUILT-IN MEMORY", "SKILL CURATOR"];
 // Memory: built-in provider, empty files, file labels, and curator states.
 pub const MEMORY_BUILT_IN: &str = "built-in only";
@@ -61,6 +64,7 @@ pub const UNKNOWN_COMMAND_PREFIX: &str = "Hermes refused /";
 
 // Scheduled jobs: profile title, empty list, and visible state words.
 pub const CRON_TITLE_FMT: &str = "Scheduled jobs · profile <name>";
+pub(crate) const CRON_INBOX_PREFIX: &str = "Scheduled jobs · Inbox: ";
 pub const CRON_EMPTY_FMT: &str = "No scheduled jobs in profile <name>. ctrl+n creates one.";
 pub const CRON_STATES: [&str; 2] = ["next in", "paused"];
 

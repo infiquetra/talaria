@@ -369,6 +369,12 @@ async fn each_replays_recorded_inbound_sequence() {
                 item.text.as_bytes(),
                 &mut |_id| Responder::detached(Arc::clone(&counter)),
             );
+            if let Decoded::Inbound(Inbound::Event(event)) = &decoded {
+                assert_eq!(
+                    event.raw, frame["params"],
+                    "{name}: frame {number} lost raw event data"
+                );
+            }
             let is_response = frame.get("method").is_none()
                 && !frame["id"].is_null()
                 && (frame.get("result").is_some() || frame.get("error").is_some());

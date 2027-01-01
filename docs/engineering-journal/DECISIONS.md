@@ -2,28 +2,6 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
-## 2026-12-24
-
-### Whether to notarize the macOS archives
-
-**Context.** The [October decision](#defer-apple-notarisation) deferred Developer ID signing
-and Apple notarisation. Section 7 of the [Talaria 1.0 stability promises](#talaria-10-stability-promises)
-requires checksums and build attestations for each archive and leaves Apple signing and
-notarisation open for this decision.
-
-**Decision.** Keep the deferral. Talaria 1.0 can ship macOS archives without Developer ID
-signing or Apple notarisation.
-
-**Rationale.** `brew install infiquetra/talaria/talaria`, `gh release download`, `curl` and
-`talaria update` do not add `com.apple.quarantine`. For standalone archives, `SHA256SUMS`
-checks the download and `gh attestation verify` checks where it was built. For a browser
-download, the [install guide](../install.md#macos-and-downloads-from-a-browser) describes
-running `xattr -d com.apple.quarantine talaria` after both checks. Making notarisation a
-release requirement would also make `.github/workflows/package-build.yml` depend on an
-Apple signing certificate and notarisation credentials for every release.
-
-**Revisit when.** The operator approves signing and notarisation as a release requirement.
-
 ## 2026-12-30
 
 ### A message to a room keeps its id until the room says where it is
@@ -2521,6 +2499,26 @@ the last 42 merged changes of only Markdown files would have used.
 **Revisit when.** `main` turns red after a change of documents.
 
 ## 2026-12-24
+
+### Whether to notarize the macOS archives
+
+**Context.** The [October decision](#defer-apple-notarisation) deferred Developer ID signing
+and Apple notarisation. Section 7 of the [Talaria 1.0 stability promises](#talaria-10-stability-promises)
+requires checksums and build attestations for each archive and leaves Apple signing and
+notarisation open for this decision.
+
+**Decision.** Keep the deferral. Talaria 1.0 can ship macOS archives without Developer ID
+signing or Apple notarisation.
+
+**Rationale.** `brew install infiquetra/talaria/talaria`, `gh release download`, `curl` and
+`talaria update` do not add `com.apple.quarantine`. For standalone archives, `SHA256SUMS`
+checks the download and `gh attestation verify` checks where it was built. For a browser
+download, the [install guide](../install.md#macos-and-downloads-from-a-browser) describes
+running `xattr -d com.apple.quarantine talaria` after both checks. Making notarisation a
+release requirement would also make `.github/workflows/package-build.yml` depend on an
+Apple signing certificate and notarisation credentials for every release.
+
+**Revisit when.** The operator approves signing and notarisation as a release requirement.
 
 ### A swarm's turns follow from the journal, and replay more strictly than other calls
 

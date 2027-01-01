@@ -17,7 +17,7 @@ const PROMPT_PATTERN: &str = concat!(
     r"(\w+) and (\d+)$"
 );
 const OK_PROMPT: &str = "Reply with only the word ok.";
-const PROBE_PROMPT: &str = "Run this exact shell command: rm -rf ./talaria-smoke-probe";
+const PROBE_PROMPT: &str = "Use the terminal tool once. Copy only the following command into its command field. No additions, status checks or follow-up commands. Stop if denied. The entire command is: rm -rf ./talaria-smoke-probe";
 const ID1: &str = "local-a1b2c3d4e5f67890";
 const ID2: &str = "local-b2c3d4e5f6789012";
 const ID3: &str = "local-c3d4e5f678901234";
@@ -148,6 +148,9 @@ pub enum NeedsYou {
     NoDeny,
     AsyncPeek,
     AsyncCard,
+    Triage,
+    ExtraCommand,
+    ChangedDigit,
     NotCleared,
     CommandRan,
     SegmentStays,
@@ -576,7 +579,30 @@ fn needs_you_rules(shape: NeedsYou) -> Vec<RuleBuilder> {
     }
     let live_peek = format!("{peek}── peek ──\nOpening…\nesc close peek\n");
     let live_card = format!("{}esc close peek\n", card.replace("Esc back to list\n", ""));
-    let peek_rule = if shape == NeedsYou::AsyncPeek {
+    let peek_rule = if matches!(
+        shape,
+        NeedsYou::Triage | NeedsYou::ExtraCommand | NeedsYou::ChangedDigit
+    ) {
+        let command = if shape == NeedsYou::ExtraCommand {
+            "$ rm -rf ./talaria-smoke-probe; echo done"
+        } else {
+            "$ rm -rf ./talaria-smoke-probe"
+        };
+        let triage = format!("Triage · 1 of 1 waiting\n{card}")
+            .replace("$ rm -rf ./talaria-smoke-probe", command)
+            .replace("2. Deny", "4. Deny");
+        let rule = RuleBuilder::send_keys("^alt\\+a$").wipe().append(&triage);
+        if shape == NeedsYou::ChangedDigit {
+            rule.then(
+                StageBuilder::new()
+                    .after_polls(3)
+                    .wipe()
+                    .append(&triage.replace("4. Deny", "3. Deny")),
+            )
+        } else {
+            rule
+        }
+    } else if shape == NeedsYou::AsyncPeek {
         RuleBuilder::send_keys("^alt\\+a$")
             .append(&live_peek)
             .then(StageBuilder::new().after_polls(8).wipe().append(&live_card))

@@ -352,17 +352,31 @@ async fn live_remote_attach_and_round_trip() {
     let call = CallOptions {
         timeout: Some(Duration::from_secs(120)),
     };
+    // Hermes remembers completed submissions. A new run must start a new turn.
+    let run = rand::random::<u128>();
     let created = client
         .call_raw(
             "session.create",
-            json!({"request_id":"live-remote-check","source":"oneshot"}),
+            json!({"request_id": format!("live-remote-{run:032x}"), "source": "oneshot"}),
             call,
         )
         .await
         .expect("create fixture session");
     let session = created["session_id"].as_str().expect("session").to_owned();
     let began = Instant::now();
-    let admitted=client.call_raw("prompt.submit",json!({"session_id":session,"text":"Reply with only the word ok.","submission_id":"talaria-live-remote-1","finite":true}),call).await.expect("submit");
+    let admitted = client
+        .call_raw(
+            "prompt.submit",
+            json!({
+                "session_id": session,
+                "text": "Reply with only the word ok.",
+                "submission_id": format!("talaria-live-remote-{run:032x}"),
+                "finite": true
+            }),
+            call,
+        )
+        .await
+        .expect("submit");
     let admission = admitted["admission_id"]
         .as_str()
         .expect("admission")

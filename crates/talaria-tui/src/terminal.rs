@@ -1305,6 +1305,8 @@ pub struct InlineTerminal<W: io::Write> {
     placed: bool,
     /// The last live frame drawn.
     previous: Buffer,
+    /// Spare live frame, reset before drawing so shorter lines leave no old cells.
+    spare: Buffer,
     frame_revision: u64,
     /// The next live frame paints every cell.
     repaint: bool,
@@ -1389,6 +1391,7 @@ impl<W: io::Write> InlineTerminal<W> {
             spilled: 0,
             placed: false,
             previous: Buffer::empty(Rect::new(0, 0, cols, 0)),
+            spare: Buffer::default(),
             frame_revision: 0,
             repaint: true,
             live_canvas: None,
@@ -1876,7 +1879,12 @@ impl<W: io::Write> InlineTerminal<W> {
             .fold(0u16, |sum, rect| sum.saturating_add(rect.height))
             .max(1);
         let area = Rect::new(0, 0, self.cols, wanted);
-        let mut frame = Buffer::empty(area);
+        let mut frame = std::mem::take(&mut self.spare);
+        if frame.area == area {
+            frame.reset();
+        } else {
+            frame = Buffer::empty(area);
+        }
         let mut gap = None;
         for (section, rect) in view.sections.iter().zip(&rects) {
             if rect.height > 0 {
@@ -1904,6 +1912,7 @@ impl<W: io::Write> InlineTerminal<W> {
         let resized = wanted != self.height || self.previous.area != area;
         let reanchor = mouse && !self.anchored;
         if !resized && !self.repaint && !reanchor && frame == self.previous {
+            self.spare = frame;
             return Ok(FrameStats::default());
         }
 
@@ -1929,25 +1938,15 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.clear {
             self.clear_from_top_relative(&mut batch);
         }
-        let blank = Buffer::empty(area);
-        let previous = std::mem::replace(&mut self.previous, blank);
-        let base = if self.repaint {
-            &self.previous
+        let changed = if self.repaint {
+            Buffer::empty(area).diff(&frame)
         } else {
-            &previous
+            self.previous.diff(&frame)
         };
-        let changed: Vec<(u16, u16, ratatui::buffer::Cell)> = base
-            .diff(&frame)
-            .into_iter()
-            .map(|(x, y, cell)| (x, y, cell.clone()))
-            .collect();
-        self.write_cells(
-            &mut batch,
-            changed.iter().map(|(x, y, cell)| (*x, *y, cell)),
-        )?;
+        self.write_cells(&mut batch, changed.into_iter())?;
         self.park(&mut batch);
         self.sync_off(&mut batch);
-        self.previous = frame;
+        self.spare = std::mem::replace(&mut self.previous, frame);
         self.repaint = false;
         self.clear = false;
         let bytes = self.send(batch)?;
@@ -2400,6 +2399,7 @@ impl<W: io::Write> InlineTerminal<W> {
     /// After a size change no earlier frame can be diffed against.
     fn forget_frames(&mut self) {
         self.previous = Buffer::empty(Rect::new(0, 0, self.cols, 0));
+        self.spare = Buffer::default();
         let screen = self.full_area();
         if let Some(overlay) = &mut self.overlay {
             overlay.previous = Buffer::empty(screen);

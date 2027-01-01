@@ -26,6 +26,7 @@ test-group = 'trybuild'
 filter = """
   (package(talaria-app) & (
     test(/voice_client_transport::/)
+    | test(=voice_helper_commands::the_recorder_of_the_guide_ends_on_stop_on_a_closed_input_and_when_it_is_killed)
     | binary(review_timing)
     | test(/keystroke_with_list_open_stays_in_budget/)
     | test(/app_wiring_and_config/)

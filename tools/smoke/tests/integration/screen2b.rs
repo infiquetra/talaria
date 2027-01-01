@@ -29,6 +29,26 @@ fn approvals_and_folder_in_the_current_status_bar() {
 }
 
 #[test]
+fn approvals_and_folder_follow_a_saved_remote_alias() {
+    for mode in ["manual", "off (this session)"] {
+        let status = format!(
+            " @local · profile fixture · minimax-m3.1-flash · approvals: {mode} · F3 help · Enter submit · /resume sessions · Alt+P models       …/b (main)"
+        );
+        assert_eq!(status_approvals(&status).as_deref(), Some(mode));
+        assert_eq!(folder_segment(&status).as_deref(), Some("…/b (main)"));
+        for prefix in ["> ", "› ", "$ ", "You ", "│ › ", "· "] {
+            let prompt = format!("{prefix}{status}");
+            assert_eq!(status_approvals(&prompt), None, "{prompt}");
+            assert_eq!(folder_segment(&prompt), None, "{prompt}");
+        }
+        for alias in ["@", "@-name", "@two words", "@local · @other"] {
+            let fake = status.replace("@local", alias);
+            assert_eq!(status_approvals(&fake), None, "{fake}");
+        }
+    }
+}
+
+#[test]
 fn status_approvals_reads_manual_and_off() {
     assert_eq!(
         status_approvals(&screens("approvals_manual.txt")),
@@ -182,6 +202,54 @@ fn context_rows_finds_categories_free_space_and_source() {
         },
         "a stale shell read holds no rows"
     );
+}
+
+#[test]
+fn usage_card_reads_only_the_session_section() {
+    let card = "┌─ Usage ──────────────────────────────────────────────────────────────────────┐
+│ Session                                                                      │
+│ Model        minimax-m3.1-flash (ollama-cloud)                               │
+│ Tokens       input 30,210 · output 410 · reasoning 0 · total 30,620          │
+│ API calls    3 · average latency 1.2 s                                       │
+│ Cost         not reported by Hermes for this session                         │
+└──────────────────────────────────────────────────────────────────────────────┘";
+    let screen = format!("/usage\n{card}\n│ › Type a message │");
+    assert_eq!(
+        usage_block(&screen),
+        Some(UsageBlock {
+            title_index: 1,
+            tokens_row: true,
+            cost_row: true,
+        })
+    );
+    for missing in ["Tokens", "Cost"] {
+        let incomplete = card.replace(missing, "Other");
+        let stale = screens("usage_block.txt");
+        let text = format!("{stale}\n/usage\n{incomplete}\n{missing} elsewhere");
+        let block = usage_block(&text).unwrap();
+        assert_eq!(block.tokens_row, missing != "Tokens");
+        assert_eq!(block.cost_row, missing != "Cost");
+        for section in ["Subscription & Model Quota", "Other Accounts"] {
+            let other = card.replace(
+                &format!("│ {missing}"),
+                &format!("│ \n│ {section} │\n│ {missing}"),
+            );
+            for text in [other.replace("│ \n", ""), other] {
+                let block = usage_block(&text).unwrap();
+                assert!(!block.tokens_row || !block.cost_row);
+            }
+        }
+    }
+    for wrong in [
+        "Other Accounts",
+        "Subscription & Model Quota",
+        "Session totals",
+    ] {
+        assert_eq!(usage_block(&card.replace("Session", wrong)), None);
+    }
+    for prefix in ["> ", "› ", "│ › ", "You "] {
+        assert_eq!(usage_block(&format!("{prefix}{card}")), None);
+    }
 }
 
 #[test]

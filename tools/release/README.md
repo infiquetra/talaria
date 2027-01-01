@@ -14,6 +14,11 @@ sh tools/release/rc.sh allowed-diff CANDIDATE TAG_COMMIT
 
 `--list` prints the gate catalogue without running any gate. For runs, the class filter applies before `--only`; an empty selection is a usage error.
 
+Run the gate runner in the foreground. Bash can start background jobs with interrupts and quit
+signals ignored. This also affects programs launched by the process tests. When a Linux job must
+run in the background, start it with `env --default-signal=INT,QUIT sh tools/release/rc.sh run`
+before adding the output options, redirections and final `&`.
+
 The required `long-session` gate drives 1,000 turns through a real Talaria terminal session and a
 local test gateway. It exercises delegation, approval, compaction and reconnection, and checks the
 Talaria process's resident memory against `long_session_max` in

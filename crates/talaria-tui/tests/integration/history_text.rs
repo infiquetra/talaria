@@ -286,6 +286,24 @@ fn render_section_rows(section: &dyn LiveSection, width: u16, height: u16) -> Ve
 }
 
 #[test]
+fn plain_rows_match_ratatui_at_an_offset_with_styles_and_wide_text() {
+    let area = Rect::new(4, 2, 7, 3);
+    let mut expected = Buffer::empty(Rect::new(1, 1, 12, 5));
+    expected.set_style(
+        expected.area,
+        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+    );
+    let mut actual = expected.clone();
+    let text = " a b~! \n你e\u{301}\n\tb";
+    let section = PlainTextSection::new(text);
+    section.render(area, &mut actual);
+    for (y, line) in (2..5).zip([" a b~! ", "你e\u{301}", "    b"]) {
+        expected.set_line(4, y, &Line::from(line), 7);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn wrap_lines_borrows_unsplit_ascii_spans_and_plain_text_reuses_width() {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let red = Style::default().fg(Color::Red);

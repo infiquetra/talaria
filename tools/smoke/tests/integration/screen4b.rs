@@ -29,6 +29,28 @@ fn keyboard_only_title_keeps_the_profile_and_blocks_idle() {
 }
 
 #[test]
+fn the_memory_settings_tab_identifies_the_exact_profile() {
+    let title = "Tab: [Settings]  Learned   Memory · profile fixture";
+    assert!(overlay_title_found(title, MEMORY_TITLE_FMT, "fixture"));
+    assert!(!overlay_title_found(title, MEMORY_TITLE_FMT, "default"));
+    for wrong in [
+        "Tab:  Settings  [Learned]  Memory · profile fixture",
+        "Tab: [Settings]  Learned   Memory · profile fixture-extra",
+        "Tab: [Settings]  Learned   Memory · profile fixture  other",
+        "> Tab: [Settings]  Learned   Memory · profile fixture",
+        "notice: Tab: [Settings]  Learned   Memory · profile fixture",
+    ] {
+        assert!(
+            !overlay_title_found(wrong, MEMORY_TITLE_FMT, "fixture"),
+            "{wrong}"
+        );
+    }
+    for header in [title, "Tab:  Settings  [Learned]  Memory · profile fixture"] {
+        assert!(!idle_screen(&format!("{header}\n>")));
+    }
+}
+
+#[test]
 fn overlay_title_found_with_profile() {
     for (file, title, exact) in [
         (
@@ -236,6 +258,29 @@ fn cron_rows_parsed_with_state() {
     assert_eq!(CRON_STATES, ["next in", "paused"]);
     assert!(cron_rows(&screen("cron-no-state.txt")).is_empty());
     assert!(cron_rows("NAME  SCHEDULE  STATE\nctrl+r reload · esc close").is_empty());
+}
+
+#[test]
+fn cron_title_requires_a_numeric_inbox_and_exact_profile() {
+    for count in ["0", "12"] {
+        let title = format!("Scheduled jobs · Inbox: {count} unread · profile fixture");
+        assert!(overlay_title_found(&title, CRON_TITLE_FMT, "fixture"));
+        assert!(!overlay_title_found(&title, CRON_TITLE_FMT, "default"));
+        assert!(!idle_screen(&format!("{title}\n>")));
+    }
+    for wrong in [
+        "Scheduled jobs · Inbox:  unread · profile fixture",
+        "Scheduled jobs · Inbox: -1 unread · profile fixture",
+        "Scheduled jobs · Inbox: 1x unread · profile fixture",
+        "Scheduled jobs · Inbox: 1 unread · profile fixture-extra",
+        "Scheduled jobs · Inbox: 1 unread · profile fixture  extra",
+        "> Scheduled jobs · Inbox: 1 unread · profile fixture",
+    ] {
+        assert!(
+            !overlay_title_found(wrong, CRON_TITLE_FMT, "fixture"),
+            "{wrong}"
+        );
+    }
 }
 
 #[test]

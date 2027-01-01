@@ -99,6 +99,24 @@ async fn the_recorder_of_the_guide_ends_on_stop_on_a_closed_input_and_when_it_is
         eprintln!("skipped: {missing} is not installed, so the recorder of the guide was not run");
         return;
     }
+    // Check that FFmpeg can record a tone on first launch. Loading it for the first
+    // time can otherwise consume the entire recording window before the stop test.
+    let probe = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=0.1",
+        ])
+        .args(["-ar", "16000", "-ac", "1", "-f", "wav", "-"])
+        .output()
+        .expect("the tone generator starts");
+    assert!(probe.status.success(), "FFmpeg could not record a tone");
+    assert!(probe.stdout.starts_with(b"RIFF") && probe.stdout.len() > 3_200);
+
     let mut tone = 20_000 + std::process::id() % 20_000;
     for (system, microphone) in SYSTEMS {
         // `stop`, as Talaria sends it. An exit code other than 0 would be an error here.

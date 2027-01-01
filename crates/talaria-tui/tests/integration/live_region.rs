@@ -747,6 +747,23 @@ fn synchronized_output_only_when_supported() {
 }
 
 #[test]
+fn same_height_draws_clear_old_text_across_changed_and_idle_frames() {
+    let mut rig = Rig::new(false, 2);
+    let mut vt = Vt::new(COLS, ROWS);
+    vt.feed(&rig.setup);
+    for lines in [
+        ["first long row", "second long row"],
+        ["new", "short"],
+        ["x", "y"],
+    ] {
+        let view = texts(&lines);
+        assert!(rig.draw_into(&mut vt, &view).drew);
+        assert_eq!(vt.rows(), screen_of(22, &lines));
+        assert!(!rig.draw_into(&mut vt, &view).drew);
+    }
+}
+
+#[test]
 fn shrinking_live_region_leaves_no_stale_rows() {
     let mut rig = Rig::new(false, 8);
     let mut vt = Vt::new(COLS, ROWS);

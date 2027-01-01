@@ -62,6 +62,21 @@ define the tier ladder. Every phase ends with an operator check before the next 
 
 ## Checks
 
+Verify FFmpeg can produce a tone before timing the recorder's stop. Keep the timed test
+with the other isolated voice checks in `.config/nextest.toml`.
+
+Run process tests with normal interrupt handling. A shell background job can inherit ignored
+interrupts and let a signalled child report success. See the [release guide](tools/release/README.md).
+
+Before detaching a live delegation test, wait for the parent turn and its children to finish.
+Detached work still contributes to the working count seen by the next test.
+
+In live approval checks, ask for a single command with no additions. A model can append
+status checks, so verify the exact command and focused choice immediately before answering.
+
+Use fresh request and submission IDs for each independent live test run. Reuse them only to retry
+the same operation because Hermes remembers finished turns.
+
 When a file first shows a letter shortcut, register its key handler in `PAGES` in
 `crates/talaria-tui/tests/integration/key_hints.rs` and run the `key_hints` tests.
 

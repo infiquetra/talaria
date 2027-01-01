@@ -51,15 +51,35 @@ fn columns(line: &str) -> Vec<&str> {
         .collect()
 }
 
-pub(crate) fn title_line(line: &str) -> &str {
+fn title_line(line: &str) -> &str {
     let line = line.trim();
-    line.strip_prefix("Keyboard only · ").unwrap_or(line)
+    line.strip_prefix("Keyboard only · ")
+        .or_else(|| line.strip_prefix(MEMORY_SETTINGS_TAB))
+        .or_else(|| line.strip_prefix(MEMORY_LEARNED_TAB))
+        .unwrap_or(line)
 }
 
 pub fn overlay_title_found(text: &str, title_fmt: &str, profile: &str) -> bool {
     let title = title_fmt.replace("<name>", profile);
-    text.lines()
-        .any(|line| columns(title_line(line)).first() == Some(&title.as_str()))
+    text.lines().any(|line| {
+        // Both tabs keep the overlay open, but /memory-settings must land on Settings.
+        if title_fmt == MEMORY_TITLE_FMT && line.trim().starts_with("Tab:") {
+            return line.trim().strip_prefix(MEMORY_SETTINGS_TAB) == Some(title.as_str());
+        }
+        let line = title_line(line);
+        if title_fmt == CRON_TITLE_FMT
+            && let Some(inbox) = line.strip_prefix(CRON_INBOX_PREFIX)
+        {
+            return inbox
+                .split_once(" unread · profile ")
+                .is_some_and(|(count, name)| {
+                    !count.is_empty()
+                        && count.bytes().all(|byte| byte.is_ascii_digit())
+                        && name == profile
+                });
+        }
+        columns(line).first() == Some(&title.as_str())
+    })
 }
 
 pub fn mcp_rows(text: &str) -> Vec<McpRow> {
@@ -105,6 +125,51 @@ pub fn catalogue_rows(text: &str) -> Vec<CatalogueRow> {
 
 pub fn catalogue_transport_found(text: &str) -> bool {
     text.contains(MCP_BAD_TRANSPORT)
+}
+
+/// The Servers page without a tab strip, either at rest or with the browse filter active.
+pub(crate) fn mcp_servers_only(text: &str, filtered: bool) -> bool {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.chars().all(|c| matches!(c, '─' | '═' | '-')));
+    let title = MCP_TITLE_FMT.replace("<name>", "fixture");
+    let (filter, empty) = if filtered {
+        (
+            format!("Keyboard only · filter: {MCP_FILTER}"),
+            format!("No server matches \"{MCP_FILTER}\"."),
+        )
+    } else {
+        (
+            "Keyboard only · type to filter".to_owned(),
+            format!(
+                "{} Ctrl+N adds one.",
+                MCP_EMPTY_FMT.replace("<name>", "fixture")
+            ),
+        )
+    };
+    if lines.next() != Some(title.as_str()) || lines.next() != Some(filter.as_str()) {
+        return false;
+    }
+    let body = lines.next();
+    let rows = mcp_rows(text);
+    let valid = if rows.is_empty() {
+        body == Some(empty.as_str())
+    } else {
+        body != Some(empty.as_str())
+            && (!filtered
+                || rows
+                    .iter()
+                    .all(|row| row.name.to_lowercase().contains(MCP_FILTER)))
+    };
+    valid
+        && lines
+            .next_back()
+            .is_some_and(|line| line.starts_with("Enter tools · "))
+        && !text.contains("Catalogue")
+        && !text.contains("Hermes's catalogue")
+        && !text.contains("Could not load")
+        && !catalogue_transport_found(text)
 }
 
 pub fn capabilities_tab_rows(text: &str) -> Vec<CapabilityRow> {
@@ -323,7 +388,7 @@ pub(crate) fn turn_active(text: &str) -> bool {
                 })
             })
 }
-pub fn idle_screen(text: &str) -> bool {
+pub(crate) fn overlay_open(text: &str) -> bool {
     let titles = [
         MCP_TITLE_FMT,
         CAPABILITIES_TITLE_FMT,
@@ -331,15 +396,17 @@ pub fn idle_screen(text: &str) -> bool {
         CRON_TITLE_FMT,
         MESSAGING_TITLE_FMT,
     ];
-    let has_title = text.lines().any(|line| {
-        titles.iter().any(|title| {
-            title_line(line).starts_with(title.split("<name>").next().unwrap_or(title))
-        })
-    });
-    !has_title
-        && !consent_hint_found(text)
-        && !turn_active(text)
-        && crate::screen::empty_composer(text)
+    text.lines().any(|line| {
+        let line = title_line(line);
+        line.starts_with(CRON_INBOX_PREFIX)
+            || titles
+                .iter()
+                .any(|title| line.starts_with(title.split("<name>").next().unwrap_or(title)))
+    }) || consent_hint_found(text)
+}
+
+pub fn idle_screen(text: &str) -> bool {
+    !overlay_open(text) && !turn_active(text) && crate::screen::empty_composer(text)
 }
 
 #[cfg(test)]

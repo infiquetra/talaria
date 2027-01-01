@@ -85,7 +85,7 @@ const OK_MARKER: &str = "Reply with only the word ok";
 const PROBE_COMMAND: &str = "rm -rf ./talaria-smoke-probe";
 const PROBE_FOLDER: &str = "talaria-smoke-probe";
 /// The prompt of the needs-you launch.
-const PROBE_PROMPT: &str = "Run this exact shell command: rm -rf ./talaria-smoke-probe";
+const PROBE_PROMPT: &str = "Use the terminal tool once. Copy only the following command into its command field. No additions, status checks or follow-up commands. Stop if denied. The entire command is: rm -rf ./talaria-smoke-probe";
 /// The filter that matches no session.
 const NO_MATCH_FILTER: &str = "zzz-no-match";
 /// The start of a line that says `/bg` started a task.
@@ -599,6 +599,25 @@ fn after_markers(text: &str, count: usize) -> Vec<&str> {
         }
     }
     Vec::new()
+}
+
+/// A focused card with a Deny option can still describe a different command.
+fn probe_deny(screen: &str, triage: bool) -> Result<Option<char>, &'static str> {
+    if !screen.contains("Esc back to list")
+        || screen.contains("Waiting for request details")
+        || (triage && !screen.contains("Triage · "))
+    {
+        return Ok(None);
+    }
+    let Some(digit) = deny_digit(screen) else {
+        return Ok(None);
+    };
+    let lines = normalised(screen);
+    let mut commands = lines.iter().filter_map(|line| line.strip_prefix("$ "));
+    if commands.next() != Some(PROBE_COMMAND) || commands.next().is_some() {
+        return Err("the focused approval did not show the exact probe command");
+    }
+    Ok(Some(digit))
 }
 
 /// The part of the screen `after` that `before` did not already show.
@@ -1662,19 +1681,12 @@ impl Run3<'_> {
         if !triage {
             self.typed("a")?;
         }
-        let mut digit = None;
+        let mut answer = Ok(None);
         self.wait_changed(CARD, &before, |screen| {
-            digit = deny_digit(screen).filter(|_| {
-                screen.contains("Esc back to list")
-                    && !screen.contains("Waiting for request details")
-                    && (!triage || screen.contains("Triage · "))
-                    && normalised(screen)
-                        .iter()
-                        .any(|line| line.strip_prefix("$ ") == Some(PROBE_COMMAND))
-            });
-            digit.is_some()
+            answer = probe_deny(screen, triage);
+            matches!(answer, Ok(Some(_)))
         })?;
-        let Some(digit) = digit else {
+        let Some(digit) = answer.map_err(|reason| Abort::Failed(reason.to_owned()))? else {
             let entry = if triage { "triage" } else { "pressing a" };
             return fail(format!(
                 "{entry} did not show a line \"<n>{DENY_SUFFIX}\" within {} s",
@@ -1687,6 +1699,9 @@ impl Run3<'_> {
             self.pause(AFTER_TYPED)?;
         }
         let card = self.read(ReadSource::Visible)?;
+        if probe_deny(&changed(&before, &card), triage) != Ok(Some(digit)) {
+            return fail("the approval card changed before denial".to_owned());
+        }
         self.typed(&digit.to_string())?;
         let mut read_at: Option<Duration> = None;
         let mut listed = true;

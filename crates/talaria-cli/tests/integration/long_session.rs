@@ -14,6 +14,28 @@ const MAX_ELAPSED: Duration = Duration::from_secs(300);
 const BATCH_INTERVAL: usize = 100;
 const UNEXPECTED: &str = "unexpected soak error";
 
+#[tokio::test]
+async fn gateway_answers_only_an_empty_heartbeat() {
+    use hermes_client::rpc::{CallError, CallOptions};
+
+    let (gateway, client, _inbound) = crate::mock_gateway::MockGateway::start().await;
+    let options = CallOptions {
+        timeout: Some(LIMIT),
+    };
+    let reply = client
+        .call_raw("gateway.ping", json!({}), options)
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"ok": true}));
+    gateway.assert_no_violations();
+
+    let error = client
+        .call_raw("gateway.ping", json!({"extra": true}), options)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CallError::Rpc(e) if e.reason.as_deref() == Some("invalid_params")));
+}
+
 #[test]
 fn short_session_survives_faults() {
     soak(20, None, false).unwrap();
