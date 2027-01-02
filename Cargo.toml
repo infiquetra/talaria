@@ -74,7 +74,7 @@ http-body-util = "=0.1.5"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "=0.8.5"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
-rcgen = "=0.14.10"
+rcgen = "=0.14.12"
 bytes = "=1.12.1"
 url = "=2.5.9"
 regex = "=1.13.1"
